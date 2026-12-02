@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.naivety.zhicolor.bridge.HomeCardLyricBridge
 import com.naivety.zhicolor.bridge.ZhiBridgeRuntime
 import io.github.proify.lyricon.central.BridgeCentral
 import io.github.proify.lyricon.lyric.model.Song
@@ -21,7 +22,12 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
     private val handler=Handler(Looper.getMainLooper())
     private data class SourceSnapshot(val player:String?=null,val song:Song?=null,val encoded:String?=null)
     @Volatile private var source=SourceSnapshot()
-    private data class SessionSnapshot(val player:String?=null,val title:String?=null,val artist:String?=null,val trackKey:String="")
+    private data class SessionSnapshot(
+        val player:String?=null,
+        val title:String?=null,
+        val artist:String?=null,
+        val trackKey:String="",
+        val durationMs:Long=0L)
     @Volatile private var session=SessionSnapshot()
     private data class TimedAvailability(val source:SourceSnapshot?=null,val session:SessionSnapshot?=null,val available:Boolean=false)
     @Volatile private var timedAvailability=TimedAvailability()
@@ -82,11 +88,50 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
             ?: controllers.firstOrNull {ZhiBridgeRuntime.enabledFor(it.packageName)}
             ?: controllers.firstOrNull()
         val metadata=active?.metadata
-        val next=if(active!=null && metadata!=null)SessionSnapshot(
-            active.packageName,
-            metadataText(metadata,MediaMetadata.METADATA_KEY_TITLE,MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
-            metadataText(metadata,MediaMetadata.METADATA_KEY_ARTIST,MediaMetadata.METADATA_KEY_ALBUM_ARTIST,MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE),
-            sessionIdentity(metadata,active.packageName)) else SessionSnapshot(player=active?.packageName)
+        val next=if(active!=null && metadata!=null) {
+            val rawTitle=metadataText(metadata,MediaMetadata.METADATA_KEY_TITLE,MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            val rawArtist=metadataText(metadata,MediaMetadata.METADATA_KEY_ARTIST,MediaMetadata.METADATA_KEY_ALBUM_ARTIST,MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            val rawAlbum=metadataText(metadata,MediaMetadata.METADATA_KEY_ALBUM)
+            val rawMediaId=metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+            val rawDuration=metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+            val currentSong=source.song.takeIf { source.player==active.packageName }
+            val stableMatched=currentSong!=null && LyriconPayloadEncoder.matches(currentSong,rawTitle,rawArtist,rawAlbum)
+            val durationOk=rawDuration<=0L || session.durationMs<=0L || kotlin.math.abs(rawDuration-session.durationMs)<=3_000L
+            val sessionLyricMutation=!stableMatched &&
+                session.player==active.packageName &&
+                !session.title.isNullOrBlank() &&
+                session.trackKey.isNotEmpty() &&
+                durationOk &&
+                (HomeCardLyricBridge.isLiveLyricInTitleForSong(session.title,session.artist,rawTitle,rawArtist) ||
+                    HomeCardLyricBridge.isBlankTitleSameTrackMutation(session.title,session.artist,rawTitle,rawArtist))
+            val effectiveTitle=when {
+                stableMatched && !currentSong.name.isNullOrBlank() -> currentSong.name
+                sessionLyricMutation -> session.title
+                else -> rawTitle
+            }
+            val effectiveArtist=when {
+                stableMatched && !currentSong.artist.isNullOrBlank() -> currentSong.artist
+                sessionLyricMutation -> session.artist
+                else -> rawArtist
+            }
+            val effectiveDuration=when {
+                rawDuration>0L -> rawDuration
+                stableMatched || sessionLyricMutation -> session.durationMs
+                else -> 0L
+            }
+            val effectiveKey=when {
+                sessionLyricMutation -> session.trackKey
+                stableMatched && session.player==active.packageName && session.title==effectiveTitle && session.artist==effectiveArtist && session.trackKey.isNotEmpty() && (rawMediaId.isNullOrBlank() || rawDuration<=0L) -> session.trackKey
+                stableMatched -> LyricSourceIdentityPolicy.trackKey(
+                    active.packageName,
+                    rawMediaId,
+                    effectiveTitle,
+                    effectiveArtist,
+                    rawDuration)
+                else -> sessionIdentity(metadata,active.packageName)
+            }
+            SessionSnapshot(active.packageName,effectiveTitle,effectiveArtist,effectiveKey,effectiveDuration)
+        } else SessionSnapshot(player=active?.packageName)
         val trackChanged=next.trackKey!=session.trackKey
         session=next
         refreshTimedAvailability()
@@ -214,9 +259,15 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
         if(packageName!=snapshot.player)return null
         val title=metadataText(metadata,MediaMetadata.METADATA_KEY_TITLE,MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
         val artist=metadataText(metadata,MediaMetadata.METADATA_KEY_ARTIST,MediaMetadata.METADATA_KEY_ALBUM_ARTIST,MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+        val album=metadataText(metadata,MediaMetadata.METADATA_KEY_ALBUM)
         val current=snapshot.song
         if(current!=null && !current.lyrics.isNullOrEmpty()) return snapshot.encoded.takeIf {
-            LyricSourceIdentityPolicy.timedPayloadAvailable(current,it,title,artist)
+            LyricSourceIdentityPolicy.timedPayloadAvailable(current,it,title,artist,album)
+        }
+        val currentSession=session
+        if(currentSession.player==packageName && !currentSession.title.isNullOrBlank() && currentSession.trackKey.isNotEmpty() &&
+            HomeCardLyricBridge.doesSongMatchTrack(currentSession.title,currentSession.artist,title,artist)) {
+            return textWindow.encode(currentSession.title,currentSession.artist,currentSession.trackKey)
         }
         return textWindow.encode(title,artist,sessionIdentity(metadata,packageName))
     }

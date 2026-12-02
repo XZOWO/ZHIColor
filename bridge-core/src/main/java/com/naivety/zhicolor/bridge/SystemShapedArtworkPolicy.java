@@ -63,6 +63,19 @@ public final class SystemShapedArtworkPolicy {
         for (Update update : updates) publish(update);
     }
 
+    /** Updates the cached policy flag without publishing on background coroutine threads. */
+    void setEnabledWithoutPublish(boolean next) {
+        synchronized (models) {
+            enabled = next;
+        }
+    }
+
+    boolean hasTrackedModels() {
+        synchronized (models) {
+            return !models.isEmpty();
+        }
+    }
+
     /** Drops old plugin objects while retaining the user's current selection. */
     public void reset() { synchronized (models) { models.clear(); } }
 

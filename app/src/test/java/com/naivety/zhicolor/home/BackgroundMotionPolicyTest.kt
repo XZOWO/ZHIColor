@@ -83,4 +83,40 @@ class BackgroundMotionPolicyTest {
         assertEquals(sequential.update(reports.last(), 1f / 60f, 4L), batched.update(snapshot, 1f / 60f, 4L))
         assertEquals(sequential.update(reports.last(), 1f / 60f, 4L), batched.update(snapshot, 1f / 60f, 4L))
     }
+
+    @Test fun twentyHzReportShiftsSingleFifoSlotMatchingIos27ProcessAudioTapCadence() {
+        val policy = BackgroundMotionPolicy(AmBackgroundEnvelope.DEFAULT_TICKS_PER_SECOND)
+        policy.update(frame(1f, 50_000_000L), 0f, 50_000_000L)
+        // One 50ms beat report shifts exactly one FIFO slot (weight 0.4), matching iOS 27's
+        // 23.44 Hz (2048-sample / 42.67 ms) MPCProcessAudioTap callback into the 4-slot FIFO.
+        val afterOneReport = policy.update(frame(1_000_000f, 100_000_000L), 1f / 60f, 100_000_000L)
+        assertEquals(AmBackgroundEnvelope.curve(0.2f), afterOneReport.low, 0.00001f)
+    }
+
+    @Test fun promotionBehindLyricsCadenceSeparatesBeatsCleanerThanSixtyHz() {
+        fun beatTrough(ticksPerSecond: Double): Float {
+            val policy = BackgroundMotionPolicy(ticksPerSecond)
+            var minTrough = 1f
+            // 120 BPM = 500ms period (10 reports at 20 Hz): kick on slot 0..1, off-beat on 2..9.
+            for (cycle in 0 until 6) {
+                for (step in 0 until 10) {
+                    val now = ((cycle * 10 + step) + 1L) * 50_000_000L
+                    val isKick = step < 2
+                    val report = BackgroundAudioFrame(
+                        low = if (isKick) 0.78f else 0.16f,
+                        mid = if (isKick) 0.18f else 0.74f,
+                        high = 0.04f,
+                        level = if (isKick) 900_000f else 180_000f,
+                        timestampNanos = now,
+                    )
+                    val out = policy.update(report, 0.05f, now)
+                    if (cycle >= 2 && step == 9) minTrough = minOf(minTrough, out.low)
+                }
+            }
+            return minTrough
+        }
+        val promoTrough = beatTrough(AmBackgroundEnvelope.PROMOTION_TICKS_PER_SECOND)
+        val sixtyTrough = beatTrough(AmBackgroundEnvelope.DEFAULT_TICKS_PER_SECOND)
+        assertTrue("120 Hz ProMotion trough ($promoTrough) should recover lower than 60 Hz ($sixtyTrough)", promoTrough < sixtyTrough - 0.10f)
+    }
 }

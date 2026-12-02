@@ -3,7 +3,6 @@
     <string name="scr_back">返回</string>
     <string name="scr_more">更多</string>
     <string name="scr_translation">翻译</string>
-    <string name="scr_player_translations">各应用翻译</string>
     <string name="scr_cleanup">开头清理</string>
     <string name="scr_logs">日志</string>
     <string name="scr_import">导入设置</string>
@@ -20,7 +19,6 @@
     <string name="scr_import_failed">导入失败</string>
     <string name="scr_unlimited">不限时</string>
     <string name="scr_seconds">%1$d 秒</string>
-    <string name="scr_default_translation">默认显示翻译</string>
     <string name="scr_default_translation_button">默认显示翻译按钮</string>
     <string name="scr_translation_button">翻译按钮</string>
     <string name="scr_follow_global">跟随全局</string>
@@ -28,8 +26,6 @@
     <string name="scr_status">状态</string>
     <string name="scr_connected">已连接</string>
     <string name="scr_disconnected">未连接</string>
-    <string name="scr_waiting">等待连接</string>
-    <string name="scr_inactive">未激活</string>
     <string name="scr_initialization">初始化</string>
     <string name="scr_media">媒体</string>
     <string name="scr_renderer">渲染</string>
@@ -64,25 +60,14 @@
     <string name="scr_invalid_prefix_rule">前缀需为 2～40 个字符</string>
     <string name="scr_invalid_exact_rule">完整格式需为 1～160 个字符</string>
     <string name="scr_lyric_bridge">歌词接管</string>
-    <string name="scr_music_apps">音乐应用</string>
+    <string name="scr_music_apps">音乐插件</string>
     <string name="scr_no_music_apps">暂无音乐应用</string>
-    <string name="scr_install_provider">请安装歌词数据源</string>
-    <string name="scr_device_info">设备信息</string>
-    <string name="scr_device">设备</string>
-    <string name="scr_android_version">Android 版本</string>
-    <string name="scr_coloros_version">ColorOS 版本</string>
-    <string name="scr_app_version">应用版本</string>
-    <string name="scr_framework_permission">LSPosed 权限</string>
-    <string name="scr_lyric_source">歌词数据源</string>
     <string name="scr_cover">歌曲封面</string>
     <string name="scr_no_track">暂无播放歌曲</string>
     <string name="scr_unknown_artist">未知歌手</string>
-    <string name="scr_playing">播放中</string>
-    <string name="scr_paused">已暂停</string>
     <string name="scr_restarting">正在重启…</string>
     <string name="scr_restart_scope">重启作用域</string>
     <string name="scr_restart_failed">重启作用域失败，请稍后重试</string>
-    <string name="scr_unrecognized">未识别</string>
     <string name="scr_root_required">未获得 Root 权限，请在 Root 管理器中授予 ZHIColor 权限后重试</string>
     <string name="scr_framework_required">请先在 LSPosed 中启用 ZHIColor，再重新打开应用</string>
     <string name="scr_scope_empty">未选择可重启的应用作用域</string>
@@ -91,6 +76,7 @@
     <string name="scr_scope_system">系统框架作用域请重启设备生效</string>
     <string name="scr_separator">；</string>
     <string name="scr_background">背景</string>
+    <string name="scr_background_style">背景样式</string>
     <string name="scr_font">字体</string>
     <string name="scr_lyric_position">歌词位置</string>
     <string name="scr_follow_system">跟随系统</string>
@@ -99,4 +85,9 @@
     <string name="scr_romanization">音译</string>
     <string name="scr_background_animation">背景随音频动画</string>
     <string name="scr_background_animation_summary">可能影响功耗</string>
+    <string name="scr_card_glow_sync">卡片流光同步</string>
+    <string name="scr_adaptive_text_color">文字颜色自适应</string>
+    <string name="scr_system_media_whitelist">系统媒体白名单</string>
+    <string name="scr_aod_media_support">息屏媒体支持</string>
+    <string name="scr_empty_title_fallback">空标题显示歌名</string>
 </resources>

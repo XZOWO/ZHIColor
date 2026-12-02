@@ -33,7 +33,7 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "ZHICOLOR_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - run: chmod +x gradlew
-      - run: ./gradlew :bridge-core:testDebugUnitTest :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --console=plain
+      - run: ./gradlew :artwork-contract:testDebugUnitTest :artwork-engine:testDebugUnitTest :bridge-core:testDebugUnitTest :app:testDebugUnitTest :artwork-contract:lintDebug :artwork-engine:lintDebug :app:lintRelease :app:assembleRelease --console=plain
       - name: Verify APK signature
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)

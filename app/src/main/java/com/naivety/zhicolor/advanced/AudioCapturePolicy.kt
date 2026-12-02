@@ -10,16 +10,41 @@ internal data class PlaybackCaptureRequest(
 /** Requests are leases: a retiring screen cannot stop a newer visible consumer. */
 internal class AudioCapturePolicy<K> {
     private val requests = LinkedHashMap<K, PlaybackCaptureRequest>()
-    val selected: PlaybackCaptureRequest? get() = requests.values.lastOrNull()
+    private val bandDemand = LinkedHashMap<K, Boolean>()
+    private fun matchesCapture(a: PlaybackCaptureRequest, b: PlaybackCaptureRequest): Boolean =
+        a.sessionId == b.sessionId && a.route == b.route && a.playerPackage == b.playerPackage
 
-    fun update(owner: K, request: PlaybackCaptureRequest?) {
+    val selected: PlaybackCaptureRequest?
+        get() {
+            val latest = requests.values.lastOrNull() ?: return null
+            if (latest.trackKey.isNotEmpty()) return latest
+            return requests.values.lastOrNull { it.trackKey.isNotEmpty() && matchesCapture(it, latest) } ?: latest
+        }
+
+    val needsSpectrumBands: Boolean
+        get() = selected != null && requests.keys.any { owner -> receives(owner) && bandDemand[owner] != false }
+
+    fun update(owner: K, request: PlaybackCaptureRequest?, needsBands: Boolean = true) {
+        val activeRequest = request?.takeIf { it.sessionId > 0 }
         // Heartbeats and recomposition do not steal priority from a later subscriber.
-        if (requests[owner] == request) return
+        if (requests[owner] == activeRequest) {
+            if (activeRequest == null) bandDemand.remove(owner)
+            else bandDemand[owner] = needsBands
+            return
+        }
         requests.remove(owner)
-        if (request != null && request.sessionId > 0) requests[owner] = request
+        bandDemand.remove(owner)
+        if (activeRequest != null) {
+            requests[owner] = activeRequest
+            bandDemand[owner] = needsBands
+        }
     }
 
-    fun receives(owner: K): Boolean = requests[owner] != null && requests[owner] == selected
+    fun receives(owner: K): Boolean {
+        val req = requests[owner] ?: return false
+        val active = selected ?: return false
+        return if (req.trackKey.isEmpty()) matchesCapture(req, active) else req == active
+    }
 }
 
 internal object AudioFramePolicy {

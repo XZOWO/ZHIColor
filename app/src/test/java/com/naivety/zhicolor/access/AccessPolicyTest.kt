@@ -127,4 +127,59 @@ class AccessPolicyTest {
             previouslyGranted = false, attemptedInProcess = false, busy = false,
         ))
     }
+
+    @Test fun gateStaysHiddenDuringSilentStartupCheckAndOnlyShowsWhenPermissionMissing() {
+        assertFalse(AccessState(AccessStatus.UNKNOWN, AccessStatus.UNKNOWN).showGate)
+        assertFalse(AccessState(AccessStatus.CHECKING, AccessStatus.CHECKING).showGate)
+        assertFalse(AccessState(AccessStatus.GRANTED, AccessStatus.CHECKING).showGate)
+        assertFalse(AccessState(AccessStatus.CHECKING, AccessStatus.GRANTED).showGate)
+        assertFalse(AccessState(AccessStatus.GRANTED, AccessStatus.GRANTED).showGate)
+
+        assertTrue(AccessState(AccessStatus.REQUIRED, AccessStatus.CHECKING).showGate)
+        assertTrue(AccessState(AccessStatus.CHECKING, AccessStatus.REQUIRED).showGate)
+        assertTrue(AccessState(AccessStatus.REQUIRED, AccessStatus.GRANTED).showGate)
+        assertTrue(AccessState(AccessStatus.GRANTED, AccessStatus.REQUIRED).showGate)
+    }
+
+    @Test fun latchedGateDoesNotFlickerClosedDuringRecheckUntilBothPermissionsAreRestored() {
+        var state = AccessState().updated(root = AccessStatus.CHECKING, framework = AccessStatus.CHECKING)
+        assertFalse(state.showGate)
+        assertFalse(state.gateLatched)
+
+        // Confirmed missing LSPosed permission opens and latches the gate.
+        state = state.updated(root = AccessStatus.GRANTED, framework = AccessStatus.REQUIRED)
+        assertTrue(state.showGate)
+        assertTrue(state.gateLatched)
+
+        // Returning to foreground re-enters CHECKING; the gate must stay stably visible instead of flashing AppShell.
+        state = state.updated(framework = AccessPolicy.statusDuringCheck(state.framework))
+        assertEquals(AccessStatus.CHECKING, state.framework)
+        assertTrue(state.showGate)
+        assertTrue(state.gateLatched)
+
+        // Once LSPosed is restored and both permissions are GRANTED, the gate closes and unlatches.
+        state = state.updated(framework = AccessStatus.GRANTED)
+        assertTrue(state.allowed)
+        assertFalse(state.showGate)
+        assertFalse(state.gateLatched)
+    }
+
+    @Test fun initialUnboundFrameworkDoesNotRevokeAccessWhileRealDisconnectDoes() {
+        assertEquals(
+            AccessStatus.UNKNOWN,
+            AccessPolicy.frameworkStatusOnDisconnect(AccessStatus.UNKNOWN, wasConnected = false),
+        )
+        assertEquals(
+            AccessStatus.CHECKING,
+            AccessPolicy.frameworkStatusOnDisconnect(AccessStatus.CHECKING, wasConnected = false),
+        )
+        assertEquals(
+            AccessStatus.REQUIRED,
+            AccessPolicy.frameworkStatusOnDisconnect(AccessStatus.GRANTED, wasConnected = true),
+        )
+        assertEquals(
+            AccessStatus.REQUIRED,
+            AccessPolicy.frameworkStatusOnDisconnect(AccessStatus.CHECKING, wasConnected = true),
+        )
+    }
 }

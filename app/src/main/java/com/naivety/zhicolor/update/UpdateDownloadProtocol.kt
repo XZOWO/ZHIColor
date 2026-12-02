@@ -23,6 +23,8 @@ internal object UpdateDownloadProtocol {
         readTimeoutMs: Int,
         openConnection: (String) -> HttpURLConnection,
         onProgress: (UpdateDownloadProgress) -> Unit,
+        allowStartUrl: (String) -> Boolean = UpdateUrlPolicy::githubDownload,
+        allowRedirectUrl: (String, String) -> Boolean = UpdateUrlPolicy::githubDownloadRedirect,
     ): Result {
         require(maxBytes > 0)
         require(expectedSha256.matches(Regex("[a-fA-F0-9]{64}")))
@@ -31,11 +33,11 @@ internal object UpdateDownloadProtocol {
         var connection: HttpURLConnection? = null
         var complete = false
         try {
-            if (!UpdateUrlPolicy.githubDownload(startUrl)) {
+            if (!allowStartUrl(startUrl)) {
                 throw UpdateOperationException(UpdateOperationFailureCode.INVALID_DOWNLOAD_URL)
             }
             repeat(MAX_REDIRECTS + 1) { redirectCount ->
-                if (!UpdateUrlPolicy.githubDownloadRedirect(currentUrl, startUrl)) {
+                if (!allowRedirectUrl(currentUrl, startUrl)) {
                     throw UpdateOperationException(UpdateOperationFailureCode.INVALID_DOWNLOAD_URL)
                 }
                 onProgress(UpdateDownloadProgress(UpdateDownloadStage.CONNECTING, received))

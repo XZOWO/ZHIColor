@@ -2,18 +2,18 @@ package com.naivety.zhicolor.ui.screen
 
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import com.naivety.zhicolor.ui.components.GlassSectionTitle
 import com.naivety.zhicolor.ui.components.GlassCard
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -26,22 +26,24 @@ import androidx.compose.ui.unit.sp
 import com.naivety.zhicolor.R
 import com.naivety.zhicolor.bridge.BridgeSettings
 import com.naivety.zhicolor.bridge.LyricAppearanceSettings
+import com.naivety.zhicolor.bridge.systemui.artwork.ArtworkSettingsRepository
+import com.naivety.zhicolor.provider.ProviderManagerController
 import com.naivety.zhicolor.ui.components.ActionPreference
+import com.naivety.zhicolor.ui.components.AppSlider
+import com.naivety.zhicolor.ui.components.AppSwitchPreference
+import com.naivety.zhicolor.ui.components.AppVerticalScrollbar
 import com.naivety.zhicolor.ui.components.DialogBody
 import com.naivety.zhicolor.ui.components.DialogAction
 import com.naivety.zhicolor.ui.components.DialogActions
 import com.naivety.zhicolor.ui.components.AppDialog
+import com.naivety.zhicolor.ui.components.ScopeRestartActionButton
 import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActive
 import com.naivety.zhicolor.ui.components.motion.PredictiveBackPage
 import com.naivety.zhicolor.ui.theme.*
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.*
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import kotlin.math.roundToInt
@@ -56,39 +58,61 @@ fun LyricsScreen(bottomInnerPadding:Dp=0.dp,onChildPageActiveChanged:(Boolean)->
     val groups=lyricGroups()
     val draft=remember {mutableStateMapOf<String,Any>().apply {putAll(BridgeSettings.values(context))}}
     LaunchedEffect(revision){draft.clear();draft.putAll(BridgeSettings.values(context))}
+    LaunchedEffect(Unit){ProviderManagerController.ensureLoaded(context)}
     var page by rememberSaveable {mutableStateOf("root")}
-    var reset by remember {mutableStateOf(false)}
-    val coroutine=rememberCoroutineScope()
     fun save(){runCatching{BridgeSettings.save(context,draft.toMap())}.onFailure{draft.clear();draft.putAll(BridgeSettings.values(context));Toast.makeText(context,resources.getString(R.string.scr_save_failed),Toast.LENGTH_SHORT).show()}}
-    val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")){uri->
-        if(uri!=null)coroutine.launch {val result=withContext(Dispatchers.IO){runCatching{context.contentResolver.openOutputStream(uri)?.use {it.write(BridgeSettings.exportSettings(context).toByteArray())} ?: error("stream")}};Toast.makeText(context,if(result.isSuccess)resources.getString(R.string.scr_exported) else resources.getString(R.string.scr_export_failed),Toast.LENGTH_SHORT).show()}
+    fun updateAppearance(block: () -> Unit) {
+        runCatching(block).onFailure {
+            Toast.makeText(context, resources.getString(R.string.scr_save_failed), Toast.LENGTH_SHORT).show()
+        }
     }
-    val import=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)coroutine.launch {val result=withContext(Dispatchers.IO){runCatching{val bytes=context.contentResolver.openInputStream(uri)?.use {readBackupBytes(it)}?:error("stream");require(bytes.size<=4*1024*1024);BridgeSettings.importSettings(context,bytes.toString(Charsets.UTF_8))}};Toast.makeText(context,if(result.isSuccess)resources.getString(R.string.scr_imported) else resources.getString(R.string.scr_import_failed),Toast.LENGTH_SHORT).show()}
-    }
-    val titles=mapOf("root" to stringResource(R.string.scr_lyrics),"translation" to stringResource(R.string.scr_translation),"cleanup" to stringResource(R.string.scr_cleanup),"debug" to stringResource(R.string.scr_logs),"bridge" to stringResource(R.string.scr_music_apps))
+    val titles=mapOf("root" to stringResource(R.string.scr_lyrics),"media" to stringResource(R.string.scr_media),"translation" to stringResource(R.string.scr_translation),"cleanup" to stringResource(R.string.scr_cleanup))
     PredictiveBackPage(targetState=page,backTarget="root",onBack={page="root"},label="lyric-settings-page",onChildActiveChanged=onChildPageActiveChanged) {destination->
-    key(destination) {
+    when(destination) {
+    "artwork" -> DynamicArtworkScreen(bottomInnerPadding=bottomInnerPadding,onBack={page="root"})
+    "bridge" -> MusicPluginsScreen(bottomInnerPadding=bottomInnerPadding,onBack={page="root"})
+    else -> {
     val scroll=MiuixScrollBehavior();val haze=rememberHeaderBlurState();val hazeStyle=rememberHeaderBlurStyle()
     Scaffold(containerColor=if(LocalArtworkBackgroundActive.current)Color.Transparent else MiuixTheme.colorScheme.background,topBar={
-        TopAppBar(title=titles[destination]?:stringResource(R.string.scr_lyrics),scrollBehavior=scroll,color=Color.Transparent,modifier=Modifier.headerBlur(haze,hazeStyle),
-            navigationIcon={if(destination!="root")IconButton(onClick={page="root"},minHeight=48.dp,minWidth=48.dp){Icon(Icons.Rounded.ChevronLeft,contentDescription=stringResource(R.string.scr_back),tint=MiuixTheme.colorScheme.onBackground,modifier=Modifier.size(28.dp))}})
+        val headerFg=rememberHeaderForegroundColor()
+        TopAppBar(title=titles[destination]?:stringResource(R.string.scr_lyrics),actions={ScopeRestartActionButton(iconTint=headerFg)},scrollBehavior=scroll,color=Color.Transparent,titleColor=headerFg,largeTitleColor=headerFg,subtitleColor=headerFg.copy(alpha=0.72f),modifier=Modifier.headerBlur(haze,hazeStyle),
+            navigationIcon={if(destination!="root")IconButton(onClick={page="root"},minHeight=48.dp,minWidth=48.dp){Icon(Icons.Rounded.ChevronLeft,contentDescription=stringResource(R.string.scr_back),tint=headerFg,modifier=Modifier.size(28.dp))}})
     }) {padding->
-            LazyColumn(modifier=Modifier.fillMaxSize().overScrollVertical().nestedScroll(scroll.nestedScrollConnection).headerBlurSource(haze),
+            val listState=rememberLazyListState()
+            Box(Modifier.fillMaxSize()) {
+            LazyColumn(state=listState,modifier=Modifier.fillMaxSize().overScrollVertical().nestedScroll(scroll.nestedScrollConnection).headerBlurSource(haze),
                 contentPadding=PaddingValues(top=padding.calculateTopPadding()+12.dp,bottom=padding.calculateBottomPadding()+bottomInnerPadding+12.dp),overscrollEffect=null) {
                 if(destination=="root") {
-                    item(key="lyric_takeover") {GlassCard(Modifier.padding(start=12.dp,end=12.dp,bottom=12.dp)){
-                        SwitchPreference(title=stringResource(R.string.scr_lyric_bridge),checked=takeover,onCheckedChange={enabled->
+                    item(key="lyric_takeover") {GlassCard(Modifier.padding(horizontal=12.dp)){
+                        val updatablePluginsCount=ProviderManagerController.updatableCount
+                        AppSwitchPreference(title=stringResource(R.string.scr_lyric_bridge),checked=takeover,onCheckedChange={enabled->
                             runCatching{BridgeSettings.setEnabled(context,enabled)}.onFailure{Toast.makeText(context,resources.getString(R.string.scr_save_failed),Toast.LENGTH_SHORT).show()}
                         })
+                        ActionPreference(title=stringResource(R.string.scr_music_apps),summary=if(updatablePluginsCount>0)stringResource(R.string.plg_updates_summary,updatablePluginsCount) else null,onClick={page="bridge"})
+                        ActionPreference(title=stringResource(R.string.scr_media),onClick={page="media"})
                     }}
-                    item {GlassCard(Modifier.padding(horizontal=12.dp)){
-                        AppearanceChoice(R.string.scr_background,appearance.background,includeSystemShapedArtwork=true){LyricAppearanceSettings.setChoice(context,LyricAppearanceSettings.BACKGROUND,it)}
-                        if(appearance.background==LyricAppearanceSettings.APPLE) {
-                            SwitchPreference(title=stringResource(R.string.scr_background_animation),summary=stringResource(R.string.scr_background_animation_summary),checked=appearance.backgroundAnimation,onCheckedChange={enabled->
-                                runCatching{LyricAppearanceSettings.setBackgroundAnimation(context,enabled)}.onFailure{Toast.makeText(context,resources.getString(R.string.scr_save_failed),Toast.LENGTH_SHORT).show()}
-                            })
+                    item(key="header_background") {GlassSectionTitle(stringResource(R.string.scr_background))}
+                    item(key="background_card") {GlassCard(Modifier.padding(horizontal=12.dp)){
+                        AppearanceChoice(R.string.scr_background_style,appearance.background,includeSystemShapedArtwork=true){LyricAppearanceSettings.setChoice(context,LyricAppearanceSettings.BACKGROUND,it)}
+                        AnimatedVisibility(
+                            visible = appearance.background == LyricAppearanceSettings.APPLE,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(160)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                        ) {
+                            Column {
+                                AppSwitchPreference(title=stringResource(R.string.scr_background_animation),summary=stringResource(R.string.scr_background_animation_summary),checked=appearance.backgroundAnimation,onCheckedChange={enabled->
+                                    updateAppearance { LyricAppearanceSettings.setBackgroundAnimation(context, enabled) }
+                                })
+                                AppSwitchPreference(title=stringResource(R.string.scr_card_glow_sync),checked=appearance.cardGlowSync,onCheckedChange={enabled->
+                                    updateAppearance { LyricAppearanceSettings.setCardGlowSync(context, enabled) }
+                                })
+                                AppSwitchPreference(title=stringResource(R.string.scr_adaptive_text_color),checked=appearance.adaptiveTextColor,onCheckedChange={enabled->
+                                    updateAppearance { LyricAppearanceSettings.setAdaptiveTextColor(context, enabled) }
+                                })
+                            }
                         }
+                        val artworkEnabled=remember(revision){ArtworkSettingsRepository.load(context).enabled()}
+                        ActionPreference(title=stringResource(R.string.art_title),summary=stringResource(if(artworkEnabled)R.string.art_status_on else R.string.art_status_off),onClick={page="artwork"})
                     }}
                         groups.forEach {group->
                             item(key="header_"+group.title){GlassSectionTitle(group.title)}
@@ -104,32 +128,27 @@ fun LyricsScreen(bottomInnerPadding:Dp=0.dp,onChildPageActiveChanged:(Boolean)->
                         }
                         item {GlassSectionTitle(stringResource(R.string.scr_more))}
                         item {GlassCard(Modifier.padding(horizontal=12.dp)){
-                            ActionPreference(title=stringResource(R.string.scr_music_apps),onClick={page="bridge"})
                             ActionPreference(title=stringResource(R.string.scr_translation),onClick={page="translation"})
                             ActionPreference(title=stringResource(R.string.scr_cleanup),onClick={page="cleanup"})
-                            ActionPreference(title=stringResource(R.string.scr_import),onClick={import.launch(arrayOf("text/plain","application/octet-stream","*/*"))})
-                            ActionPreference(title=stringResource(R.string.scr_export),onClick={export.launch("ZHIColor-settings.txt")})
-                            ActionPreference(title=stringResource(R.string.scr_logs),onClick={page="debug"})
-                            ActionPreference(title=stringResource(R.string.scr_reset),onClick={reset=true})
                         }}
+                } else if(destination=="media") {
+                    item {MediaSettings(appearance,::updateAppearance)}
                 } else if(destination=="translation") {
                     item {TranslationSettings()}
                 } else if(destination=="cleanup") {
                     item {CleanupSettings()}
-                } else if(destination=="debug") {
-                    item {DebugSettings()}
-                } else if(destination=="bridge") {
-                    item {LyricBridgeSettings()}
                 }
             }
-        }
+            AppVerticalScrollbar(
+                state=listState,
+                topPadding=padding.calculateTopPadding()+8.dp,
+                bottomPadding=padding.calculateBottomPadding()+bottomInnerPadding+8.dp,
+                modifier=Modifier.align(Alignment.CenterEnd),
+            )
+            }
     }
     }
-    AppDialog(show=reset,title=stringResource(R.string.scr_reset),onDismissRequest={reset=false}) {
-        Text(stringResource(R.string.scr_reset_summary),color=MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        DialogActions {
-            DialogAction(text=stringResource(R.string.scr_confirm),destructive=true,onClick={runCatching{BridgeSettings.reset(context);reset=false}.onFailure{Toast.makeText(context,resources.getString(R.string.scr_reset_failed),Toast.LENGTH_SHORT).show()}})
-        }
+    }
     }
 }
 
@@ -158,7 +177,7 @@ private fun LyricFieldEditor(field:LyricField,draft:MutableMap<String,Any>,onCom
 private fun LyricFieldRow(field:LyricField,value:Any?,onChange:(Any)->Unit,onCommit:()->Unit) {
     val number=(value as? Number)?.toInt()?:0
     when(field.kind) {
-        "switch" -> SwitchPreference(title=field.title,checked=value==true,onCheckedChange={onChange(it);onCommit()})
+        "switch" -> AppSwitchPreference(title=field.title,checked=value==true,onCheckedChange={onChange(it);onCommit()})
         "choice" -> {
             val index=if(field.optionValues.isEmpty())number.coerceIn(0,field.options.lastIndex) else field.optionValues.indexOf(number).coerceAtLeast(0)
             ChoiceRow(field.title,field.options[index],field.options,index){onChange(if(field.optionValues.isEmpty())it else field.optionValues[it]);onCommit()}
@@ -167,7 +186,7 @@ private fun LyricFieldRow(field:LyricField,value:Any?,onChange:(Any)->Unit,onCom
         "number" -> TextInputRow(field.title,number.toString(),numeric=true,displayValue=if(number==0)stringResource(R.string.scr_unlimited) else stringResource(R.string.scr_seconds,number)){onChange(BridgeSettings.parseTimeout(it));onCommit()}
         else -> Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
             Row {Text(field.title,fontSize=17.sp,modifier=Modifier.weight(1f));val amount=number/field.factor;Text((if(amount%1f==0f)amount.toInt().toString() else "%.1f".format(amount))+field.unit,color=MiuixTheme.colorScheme.onSurfaceVariantSummary,fontSize=14.sp)}
-            Slider(value=number.toFloat().coerceIn(field.min.toFloat(),field.max.toFloat()),onValueChange={onChange(((it/field.step).roundToInt()*field.step).coerceIn(field.min,field.max))},onValueChangeFinished=onCommit,valueRange=field.min.toFloat()..field.max.toFloat(),steps=((field.max-field.min)/field.step-1).coerceAtLeast(0),modifier=Modifier.padding(top=8.dp).fillMaxWidth())
+            AppSlider(value=number.toFloat().coerceIn(field.min.toFloat(),field.max.toFloat()),onValueChange={onChange(((it/field.step).roundToInt()*field.step).coerceIn(field.min,field.max))},onValueChangeFinished=onCommit,valueRange=field.min.toFloat()..field.max.toFloat(),steps=((field.max-field.min)/field.step-1).coerceAtLeast(0),modifier=Modifier.padding(top=8.dp).fillMaxWidth())
         }
     }
 }
@@ -185,10 +204,10 @@ private fun TranslationSettings() {
     fun update(action:()->Unit){runCatching(action).onFailure{Toast.makeText(context,resources.getString(R.string.scr_save_failed),Toast.LENGTH_SHORT).show()}}
     Column {
         GlassCard(Modifier.padding(horizontal=12.dp)) {
-            SwitchPreference(title=stringResource(R.string.scr_romanization),checked=appearance.romanization,onCheckedChange={update{LyricAppearanceSettings.setRomanization(context,it)}})
+            AppSwitchPreference(title=stringResource(R.string.scr_romanization),checked=appearance.romanization,onCheckedChange={update{LyricAppearanceSettings.setRomanization(context,it)}})
             fields.forEach {field->key(field.key){
                 LyricFieldEditor(field,draft,onCommit={save()})
-                if(field.key=="default_translation_enabled")SwitchPreference(title=stringResource(R.string.scr_default_translation_button),checked=BridgeSettings.defaultTranslationButton(context),onCheckedChange={update{BridgeSettings.setDefaultTranslationButton(context,it)}})
+                if(field.key=="default_translation_enabled")AppSwitchPreference(title=stringResource(R.string.scr_default_translation_button),checked=BridgeSettings.defaultTranslationButton(context),onCheckedChange={update{BridgeSettings.setDefaultTranslationButton(context,it)}})
             }}
         }
         apps.forEach {app->key(app.packageName){
@@ -201,35 +220,6 @@ private fun TranslationSettings() {
             }
         }}
     }
-}
-
-@Composable
-private fun DebugSettings() {
-    val resources=LocalResources.current
-    val context=LocalContext.current;val revision=rememberSettingsRevision()
-    val values=remember(revision){BridgeSettings.debug(context)}
-    val labels=listOf(stringResource(R.string.scr_logs),stringResource(R.string.scr_initialization),stringResource(R.string.scr_media),stringResource(R.string.scr_lyrics),stringResource(R.string.scr_renderer),stringResource(R.string.scr_aod),stringResource(R.string.scr_player_support),stringResource(R.string.scr_performance))
-    var connected by remember {mutableStateOf(false)}
-    var pending by remember {mutableStateOf(false)}
-    var generation by remember {mutableIntStateOf(0)}
-    var timedOut by remember {mutableStateOf(false)}
-    fun requestStatus(){
-        if(pending)return
-        val current=++generation
-        pending=true;connected=false;timedOut=false
-        runCatching{BridgeSettings.requestStatus(context){result->
-            if(current==generation&&pending){connected=result.getInt("module_version_code",0)>0;pending=false}
-        }}.onFailure{if(current==generation){pending=false;connected=false;timedOut=true}}
-    }
-    DisposableEffect(Unit){onDispose{generation++;pending=false}}
-    LaunchedEffect(revision){requestStatus()}
-    LaunchedEffect(generation,pending){
-        if(pending){val current=generation;delay(5000);if(current==generation&&pending){generation++;pending=false;connected=false;timedOut=true}}
-    }
-    Column {GlassCard(Modifier.padding(horizontal=12.dp)) {
-        ActionPreference(title=stringResource(R.string.scr_status),summary=when{pending->stringResource(R.string.scr_loading);timedOut->stringResource(R.string.scr_request_timeout);connected->stringResource(R.string.scr_connected);else->stringResource(R.string.scr_disconnected)},enabled=!pending,onClick={requestStatus()})
-        BridgeSettings.debugKeys().forEachIndexed {index,key -> SwitchPreference(title=labels[index],checked=values[key]==true,onCheckedChange={runCatching{BridgeSettings.setDebug(context,key,it)}.onFailure{Toast.makeText(context,resources.getString(R.string.scr_save_failed),Toast.LENGTH_SHORT).show()}})}
-    }}
 }
 
 @Composable
@@ -276,7 +266,7 @@ private fun CleanupSettings() {
     Column {
         GlassCard(Modifier.padding(horizontal=12.dp)) {
             listOf("copyright" to stringResource(R.string.scr_copyright),"production" to stringResource(R.string.scr_production),"titleArtist" to stringResource(R.string.scr_title_artist)).forEach { (key,label)->
-                SwitchPreference(title=label,checked=config.optBoolean(key),onCheckedChange={persist(JSONObject(config.toString()).put(key,it))})
+                AppSwitchPreference(title=label,checked=config.optBoolean(key),onCheckedChange={persist(JSONObject(config.toString()).put(key,it))})
             }
         }
         GlassSectionTitle(stringResource(R.string.scr_current_song))
@@ -337,4 +327,33 @@ private fun CleanupSettings() {
     }
 }
 
-private fun readBackupBytes(input:java.io.InputStream):ByteArray { val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<=4*1024*1024);out.write(buffer,0,n)};return out.toByteArray() }
+@Composable
+private fun MediaSettings(
+    appearance: LyricAppearanceSettings,
+    updateAppearance: (() -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    GlassCard(Modifier.padding(horizontal = 12.dp)) {
+        AppSwitchPreference(
+            title = stringResource(R.string.scr_system_media_whitelist),
+            checked = appearance.systemMediaWhitelist,
+            onCheckedChange = { enabled ->
+                updateAppearance { LyricAppearanceSettings.setSystemMediaWhitelist(context, enabled) }
+            },
+        )
+        AppSwitchPreference(
+            title = stringResource(R.string.scr_aod_media_support),
+            checked = appearance.aodMediaSupport,
+            onCheckedChange = { enabled ->
+                updateAppearance { LyricAppearanceSettings.setAodMediaSupport(context, enabled) }
+            },
+        )
+        AppSwitchPreference(
+            title = stringResource(R.string.scr_empty_title_fallback),
+            checked = appearance.emptyTitleFallback,
+            onCheckedChange = { enabled ->
+                updateAppearance { LyricAppearanceSettings.setEmptyTitleFallback(context, enabled) }
+            },
+        )
+    }
+}

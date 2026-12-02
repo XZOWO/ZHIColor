@@ -1,7 +1,6 @@
 package com.naivety.zhicolor.update
 
 import android.app.Application
-import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +22,8 @@ import kotlinx.coroutines.withContext
 
 enum class UpdateFeedback { CURRENT, FAILED, OPEN_FAILED, OPERATION_FAILED, INSTALLED }
 
+enum class UpdateCheckStatus { IDLE, CURRENT, FAILED }
+
 enum class UpdateTaskPhase { DOWNLOADING, INSTALLING, SCHEDULED, FAILED }
 
 data class UpdateTaskUiState(
@@ -33,18 +34,15 @@ data class UpdateTaskUiState(
 
 data class UpdateUiState(
     val checking: Boolean = false,
-    val release: UpdateRelease? = null,
+    val availableRelease: UpdateRelease? = null,
+    val lastCheckStatus: UpdateCheckStatus = UpdateCheckStatus.IDLE,
     val feedback: UpdateFeedback? = null,
     val feedbackId: Long = 0,
     val feedbackMessageRes: Int? = null,
     val task: UpdateTaskUiState? = null,
-    val taskDialogDismissed: Boolean = false,
-) {
-    val showDialog: Boolean get() = release != null || (task != null && !taskDialogDismissed)
-}
+)
 
 class UpdateViewModel(application: Application) : AndroidViewModel(application) {
-    private val preferences = application.getSharedPreferences("zhicolor_updates", Context.MODE_PRIVATE)
     private val session = UpdateCheckSession()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val repository = UpdateRepository(
@@ -57,7 +55,6 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     private var checkJob: Job? = null
     private var updateJob: Job? = null
     private var receiptJob: Job? = null
-    private var taskRelease: UpdateRelease? = null
     private var operationGeneration = 0L
 
     var state by mutableStateOf(UpdateUiState())
@@ -86,16 +83,25 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         receiptJob?.cancel()
         checkJob = null
         updateJob = null
-        taskRelease = null
-        state = state.copy(checking = false, release = null, task = null)
+        state = state.copy(
+            checking = false,
+            availableRelease = null,
+            lastCheckStatus = UpdateCheckStatus.IDLE,
+            task = null,
+        )
+    }
+
+    fun checkIfIdle() {
+        if (!accessAvailable || state.checking || state.availableRelease != null ||
+            state.lastCheckStatus != UpdateCheckStatus.IDLE || state.task != null
+        ) return
+        checkManually()
     }
 
     fun checkManually() {
         if (!accessAvailable) return
         val phase = state.task?.phase
         if (phase == UpdateTaskPhase.DOWNLOADING || phase == UpdateTaskPhase.INSTALLING || phase == UpdateTaskPhase.SCHEDULED) {
-            val release = taskRelease
-            state = state.copy(release = release, taskDialogDismissed = false)
             return
         }
         if (session.requestManual()) check()
@@ -126,31 +132,29 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
             state = state.copy(checking = false)
             val release = result.getOrNull()
             if (release == null) {
+                state = state.copy(lastCheckStatus = UpdateCheckStatus.FAILED)
                 if (manual) feedback(UpdateFeedback.FAILED)
-            } else if (UpdateVersionPolicy.shouldOffer(
-                    remoteCode = release.versionCode,
-                    installedCode = BuildConfig.VERSION_CODE.toLong(),
-                    ignoredCode = preferences.getLong(IGNORED_VERSION, -1),
-                    manual = manual,
-                )) {
-                taskRelease = release
+            } else if (release.versionCode > BuildConfig.VERSION_CODE.toLong()) {
                 state = state.copy(
-                    release = release,
+                    availableRelease = release,
+                    lastCheckStatus = UpdateCheckStatus.IDLE,
                     task = state.task.takeIf { it?.phase == UpdateTaskPhase.SCHEDULED },
-                    taskDialogDismissed = false,
                 )
-            } else if (manual) {
-                feedback(UpdateFeedback.CURRENT)
+            } else {
+                state = state.copy(
+                    availableRelease = null,
+                    lastCheckStatus = UpdateCheckStatus.CURRENT,
+                )
+                if (manual) feedback(UpdateFeedback.CURRENT)
             }
         }
     }
 
     fun downloadAndInstall() {
-        val release = state.release ?: return
+        val release = state.availableRelease ?: return
         if (!accessAvailable || updateJob?.isActive == true || state.task?.phase == UpdateTaskPhase.SCHEDULED) return
-        taskRelease = release
         val generation = ++operationGeneration
-        state = state.copy(task = UpdateTaskUiState(UpdateTaskPhase.DOWNLOADING, R.string.update_connecting), taskDialogDismissed = false)
+        state = state.copy(task = UpdateTaskUiState(UpdateTaskPhase.DOWNLOADING, R.string.update_connecting))
         updateJob = scope.launch {
             var apk: java.io.File? = null
             try {
@@ -213,7 +217,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         operationGeneration++
         updateJob?.cancel()
         updateJob = null
-        state = state.copy(task = null, taskDialogDismissed = false)
+        state = state.copy(task = null)
     }
 
     private fun reconcileInstallation() {
@@ -230,23 +234,23 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 } ?: return@launch
                 if (receipt.status == UpdateReceiptStatus.PENDING) {
                     if (updateJob?.isActive != true) {
-                        val firstPending = state.task?.phase != UpdateTaskPhase.SCHEDULED
                         state = state.copy(
                             task = UpdateTaskUiState(UpdateTaskPhase.SCHEDULED, R.string.update_install_scheduled),
-                            taskDialogDismissed = if (firstPending) false else state.taskDialogDismissed,
                         )
                     }
                     delay(2_000)
                     continue
                 }
                 if (receipt.status == UpdateReceiptStatus.INSTALLED) {
-                    state = state.copy(release = null, task = null, taskDialogDismissed = false)
-                    taskRelease = null
+                    state = state.copy(
+                        availableRelease = null,
+                        lastCheckStatus = UpdateCheckStatus.CURRENT,
+                        task = null,
+                    )
                     feedback(UpdateFeedback.INSTALLED)
                 } else {
                     state = state.copy(
                         task = UpdateTaskUiState(UpdateTaskPhase.FAILED, R.string.update_install_result_failed),
-                        taskDialogDismissed = false,
                     )
                 }
                 withContext(NonCancellable + Dispatchers.IO) { apkUpdater.clearReceipt() }
@@ -274,16 +278,6 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         UpdateOperationFailureCode.DISPATCH_FAILED -> R.string.update_install_failed
     }
 
-    fun dismiss() {
-        state = state.copy(release = null, taskDialogDismissed = true)
-    }
-
-    fun ignore() {
-        val release = state.release ?: return
-        preferences.edit().putLong(IGNORED_VERSION, release.versionCode).apply()
-        dismiss()
-    }
-
     fun feedback(value: UpdateFeedback, messageRes: Int? = null) {
         state = state.copy(feedback = value, feedbackId = state.feedbackId + 1, feedbackMessageRes = messageRes)
     }
@@ -294,9 +288,5 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         scope.cancel()
-    }
-
-    private companion object {
-        const val IGNORED_VERSION = "ignored_version_code"
     }
 }

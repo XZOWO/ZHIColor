@@ -32,6 +32,7 @@ final class LyricUiConfigCodec {
     static final String GLOW_COLOR = "glow_color";
     static final String MOTION_MODE = "motion_mode";
     static final String SECONDARY_MOTION_MODE = "secondary_motion_mode";
+    static final String LYRIC_ENTER_SPRING_ENABLED = "lyric_enter_spring_enabled";
     static final String WRAPPED_WINDOW_MOTION_ENABLED = "wrapped_window_motion_enabled";
     static final String TRANSLATION_MARQUEE = "translation_marquee_enabled";
     static final String TRANSLATION_MARQUEE_RETURN_ENABLED = "translation_marquee_return_enabled";
@@ -46,6 +47,7 @@ final class LyricUiConfigCodec {
     static final String CHAR_LIFT_STRENGTH = "char_lift_strength_percent";
     static final String WORD_EMPHASIS_ENABLED = "word_emphasis_enabled";
     static final String CHINESE_TAIL_EMPHASIS_ENABLED = "chinese_tail_emphasis_enabled";
+    static final String WAITING_DOTS_ENABLED = "waiting_dots_enabled";
     static final String SCREEN_TIMEOUT_ENABLED = "screen_timeout_enabled";
     static final String SCREEN_TIMEOUT_SECONDS = "screen_timeout_seconds";
     static final String MAIN_FONT_SIZE = "main_font_tenths_sp";
@@ -90,6 +92,7 @@ final class LyricUiConfigCodec {
         values.put(GLOW_COLOR, config.glowColor);
         values.put(MOTION_MODE, config.motionMode);
         values.put(SECONDARY_MOTION_MODE, config.secondaryMotionMode);
+        values.put(LYRIC_ENTER_SPRING_ENABLED, config.lyricEnterSpringEnabled);
         values.put(WRAPPED_WINDOW_MOTION_ENABLED, config.wrappedWindowMotionEnabled);
         values.put(TRANSLATION_MARQUEE, config.translationMarqueeEnabled);
         values.put(TRANSLATION_MARQUEE_RETURN_ENABLED, config.translationMarqueeReturnEnabled);
@@ -104,6 +107,7 @@ final class LyricUiConfigCodec {
         values.put(CHAR_LIFT_STRENGTH, config.charLiftStrengthPercent);
         values.put(WORD_EMPHASIS_ENABLED, config.wordEmphasisEnabled);
         values.put(CHINESE_TAIL_EMPHASIS_ENABLED, config.chineseTailEmphasisEnabled);
+        values.put(WAITING_DOTS_ENABLED, config.waitingDotsEnabled);
         values.put(SCREEN_TIMEOUT_ENABLED, config.screenTimeoutEnabled);
         values.put(SCREEN_TIMEOUT_SECONDS, config.screenTimeoutSeconds);
         values.put(MAIN_FONT_SIZE, config.mainFontTenthsSp);
@@ -176,6 +180,7 @@ final class LyricUiConfigCodec {
         if (values.containsKey(GLOW_COLOR)) builder.glowColor(string(values.get(GLOW_COLOR), base.glowColor));
         if (values.containsKey(MOTION_MODE)) builder.motionMode(integer(values.get(MOTION_MODE), base.motionMode));
         if (values.containsKey(SECONDARY_MOTION_MODE)) builder.secondaryMotionMode(integer(values.get(SECONDARY_MOTION_MODE), base.secondaryMotionMode));
+        if (values.containsKey(LYRIC_ENTER_SPRING_ENABLED)) builder.lyricEnterSpringEnabled(bool(values.get(LYRIC_ENTER_SPRING_ENABLED), base.lyricEnterSpringEnabled));
         if (values.containsKey(WRAPPED_WINDOW_MOTION_ENABLED)) builder.wrappedWindowMotionEnabled(bool(values.get(WRAPPED_WINDOW_MOTION_ENABLED), base.wrappedWindowMotionEnabled));
         if (values.containsKey(TRANSLATION_MARQUEE)) builder.translationMarqueeEnabled(bool(values.get(TRANSLATION_MARQUEE), base.translationMarqueeEnabled));
         if (values.containsKey(TRANSLATION_MARQUEE_RETURN_ENABLED)) builder.translationMarqueeReturnEnabled(bool(values.get(TRANSLATION_MARQUEE_RETURN_ENABLED), base.translationMarqueeReturnEnabled));
@@ -190,6 +195,7 @@ final class LyricUiConfigCodec {
         if (values.containsKey(CHAR_LIFT_STRENGTH)) builder.charLiftStrengthPercent(integer(values.get(CHAR_LIFT_STRENGTH), base.charLiftStrengthPercent));
         if (values.containsKey(WORD_EMPHASIS_ENABLED)) builder.wordEmphasisEnabled(bool(values.get(WORD_EMPHASIS_ENABLED), base.wordEmphasisEnabled));
         if (values.containsKey(CHINESE_TAIL_EMPHASIS_ENABLED)) builder.chineseTailEmphasisEnabled(bool(values.get(CHINESE_TAIL_EMPHASIS_ENABLED), base.chineseTailEmphasisEnabled));
+        if (values.containsKey(WAITING_DOTS_ENABLED)) builder.waitingDotsEnabled(bool(values.get(WAITING_DOTS_ENABLED), base.waitingDotsEnabled));
         if (values.containsKey(SCREEN_TIMEOUT_ENABLED)) builder.screenTimeoutEnabled(bool(values.get(SCREEN_TIMEOUT_ENABLED), base.screenTimeoutEnabled));
         if (values.containsKey(SCREEN_TIMEOUT_SECONDS)) builder.screenTimeoutSeconds(integer(values.get(SCREEN_TIMEOUT_SECONDS), base.screenTimeoutSeconds));
         if (values.containsKey(MAIN_FONT_SIZE)) builder.mainFontTenthsSp(integer(values.get(MAIN_FONT_SIZE), base.mainFontTenthsSp));

@@ -90,4 +90,36 @@ class WaveformSpectrumTest {
         val frame=fft.analyze(wave(48_000,187.5 to .8),48_000_000)
         assertTrue(frame.bands[band(10000.0)] < .005f)
     }
+
+    @Test fun backgroundOnlyModeSkipsBandsWhileKeepingExactRmsAndBackgroundAudio() {
+        val spectrum = WaveformSpectrum()
+        val bytes = wave(48_000, 93.75 to .5, 900.0 to .35, 8000.0 to .15)
+        val fullBytes = spectrum.analyze(bytes, 48_000_000, computeBands = true)
+        val bgOnlyBytes = spectrum.analyze(bytes, 48_000_000, computeBands = false)
+        assertSame(WaveformSpectrum.ZERO_BANDS, bgOnlyBytes.bands)
+        assertEquals(48, bgOnlyBytes.bands.size)
+        assertTrue(bgOnlyBytes.bands.all { it == 0f })
+        assertEquals(fullBytes.rms, bgOnlyBytes.rms, 0f)
+        assertEquals(fullBytes.backgroundAudio, bgOnlyBytes.backgroundAudio)
+
+        val pcm2048 = FloatArray(2048) { (0.3 * sin(2 * PI * 187.5 * it / 48_000) + 0.2 * sin(2 * PI * 6000.0 * it / 48_000)).toFloat() }
+        val fullPcm = spectrum.analyze(pcm2048, 48_000_000, computeBands = true)
+        val bgOnlyPcm = spectrum.analyze(pcm2048, 48_000_000, computeBands = false)
+        assertSame(WaveformSpectrum.ZERO_BANDS, bgOnlyPcm.bands)
+        assertEquals(fullPcm.rms, bgOnlyPcm.rms, 1e-6f)
+        assertEquals(fullPcm.backgroundAudio, bgOnlyPcm.backgroundAudio)
+    }
+
+    @Test fun reusedByteScratchAndTwiddleTablesSurviveSizeChanges() {
+        val spectrum = WaveformSpectrum()
+        val f1024 = spectrum.analyze(wave(48_000, 750.0 to .6), 48_000_000)
+        assertEquals(band(750.0), f1024.bands.indices.maxByOrNull { f1024.bands[it] })
+
+        val pcm2048 = FloatArray(2048) { (0.4 * sin(2 * PI * 3000.0 * it / 48_000)).toFloat() }
+        val f2048 = spectrum.analyze(pcm2048, 48_000_000)
+        assertEquals(band(3000.0), f2048.bands.indices.maxByOrNull { f2048.bands[it] })
+
+        val f1024Again = spectrum.analyze(wave(48_000, 750.0 to .6), 48_000_000)
+        assertEquals(f1024, f1024Again)
+    }
 }

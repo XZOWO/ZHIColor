@@ -260,6 +260,30 @@ public class SystemShapedArtworkPolicyTest {
         assertTrue(state.value instanceof FlowLight);
     }
 
+    @Test public void setEnabledWithoutPublishUpdatesFutureBuildsWithoutWritingToStateFlow() {
+        SystemShapedArtworkPolicy policy = policy();
+        assertFalse(policy.hasTrackedModels());
+
+        Builder firstBuilder = new Builder();
+        FullScreen firstOriginal = new FullScreen();
+        Mutable firstState = firstBuilder.this$0.mutable();
+        firstState.value = policy.modelBuilt(firstBuilder, firstOriginal);
+        assertTrue(policy.hasTrackedModels());
+        assertSame(firstOriginal, firstState.value);
+
+        policy.setEnabledWithoutPublish(true);
+        assertSame(firstOriginal, firstState.value);
+        assertEquals(0, firstState.writes);
+
+        Builder secondBuilder = new Builder();
+        FullScreen secondOriginal = new FullScreen();
+        Object built = policy.modelBuilt(secondBuilder, secondOriginal);
+        assertTrue(built instanceof FlowLight);
+
+        policy.reset();
+        assertFalse(policy.hasTrackedModels());
+    }
+
     static final class Builder {
         final Owner this$0 = new Owner();
         Object L$0;

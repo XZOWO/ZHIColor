@@ -4,13 +4,21 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.widget.ImageView
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.naivety.zhicolor.bridge.BridgeSettings
 import com.naivety.zhicolor.bridge.ToolsSettings
@@ -23,7 +31,7 @@ import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Independent card icon tools; native media content and animation stay intact. */
+/** Independent card icon tools; hides or replaces app icons with shared audio-reactive bars. */
 object LockscreenMusicAppHook {
     private const val TAG = "ZHIColorMusicApp"
     private const val PLUGIN_PACKAGE = "com.oplus.systemui.plugins"
@@ -45,15 +53,44 @@ object LockscreenMusicAppHook {
     private val records = WeakHashMap<View, Indicator>()
     private val sectionTypes = WeakHashMap<Class<*>, Boolean>()
     private val controlCenterTypes = WeakHashMap<Class<*>, Boolean>()
+    private val pauseMethodCache = WeakHashMap<Class<*>, Method?>()
     private val internalVisibility = ThreadLocal.withInitial { false }
     private val settingsLock = Any()
+    private val RETRY_DELAYS_MS = longArrayOf(1500L, 3000L, 6000L, 12000L, 20000L)
     private var revision = -1L
+    private var revisionFromCache = true
+
+    @Volatile private var appContext: Context? = null
     @Volatile private var enabled = false
     @Volatile private var controlCenterEnabled = false
     @Volatile private var fluidCloudEnabled = false
+    @Volatile private var replaceLockscreenAudio = false
+    @Volatile private var replaceControlCenterAudio = false
+    @Volatile private var replaceFluidCloudAudio = false
+
+    private val audioConsumer = object : FluidCloudAudioEngine.Consumer {
+        override fun wantsAudioCapture(): Boolean = synchronized(records) {
+            records.entries.any { (view, record) -> isAudioTargetActive(view, record) }
+        }
+
+        override fun hasVisibleTargets(): Boolean = wantsAudioCapture()
+
+        override fun invalidateTargets() {
+            val active = synchronized(records) {
+                records.entries.mapNotNull { (view, record) ->
+                    if (isAudioTargetActive(view, record)) view to record.audioDrawable else null
+                }
+            }
+            for ((view, drawable) in active) {
+                drawable?.invalidateSelf()
+                view.invalidate()
+            }
+        }
+    }
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         if (!installed.compareAndSet(false, true)) return
+        FluidCloudAudioEngine.registerConsumer(audioConsumer)
         try {
             module.hook(View::class.java.getDeclaredMethod("setVisibility", Int::class.javaPrimitiveType))
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
@@ -63,11 +100,18 @@ object LockscreenMusicAppHook {
                     val record = if (tracking.get() && internalVisibility.get() != true && view != null) {
                         synchronized(records) { records[view] }
                     } else null
-                    val effective = if (record != null) {
+                    val effective = if (view != null && record != null) {
+                        val previousNative = record.nativeVisibility
                         record.nativeVisibility = requested
-                        val hide = runCatching { shouldHide(record) }.getOrDefault(false)
-                        record.overridden = hide
-                        LockscreenMusicAppPolicy.visibility(requested, hide)
+                        val mode = runCatching { resolveMode(record) }
+                            .getOrDefault(LockscreenMusicAppPolicy.CardIconMode.NATIVE)
+                        record.overridden = mode != LockscreenMusicAppPolicy.CardIconMode.NATIVE
+                        if (mode == LockscreenMusicAppPolicy.CardIconMode.AUDIO_ANIMATION &&
+                            (previousNative != requested || !record.audioOverlayAttached)
+                        ) {
+                            onMain { applyMode(view, record) }
+                        }
+                        LockscreenMusicAppPolicy.visibility(requested, mode)
                     } else requested
                     // Keep the original invocation outside recovery: a failing OEM method runs once.
                     if (effective == requested) chain.proceed()
@@ -116,20 +160,32 @@ object LockscreenMusicAppHook {
     fun initialize(context: Context) {
         if (!initialized.compareAndSet(false, true)) return
         val app = context.applicationContext ?: context
+        appContext = app
+        FluidCloudAudioEngine.initialize(app)
+        FluidCloudAudioEngine.registerConsumer(audioConsumer)
         try {
             ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
                     if (intent.action == ToolsSettings.CHANGED) {
-                        runCatching { updateSettings(intent.extras) }
+                        runCatching { updateSettings(intent.extras, persist = true, fromCache = false) }
                             .onFailure { Log.w(TAG, "tool settings update failed", it) }
                     }
                 }
             }, IntentFilter(ToolsSettings.CHANGED), BridgeSettings.PERMISSION, main,
                 ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    loadSettings(app, 0)
+                }
+            }, IntentFilter(Intent.ACTION_USER_UNLOCKED), null, main, ContextCompat.RECEIVER_EXPORTED)
         } catch (t: Throwable) {
             initialized.set(false)
             Log.w(TAG, "tool settings receiver failed", t)
             return
+        }
+        worker.execute {
+            runCatching { ToolsSettings.cachedSnapshot(app)?.let { updateSettings(it, persist = false, fromCache = true) } }
+                .onFailure { Log.w(TAG, "cached tool settings unavailable", it) }
         }
         loadSettings(app, 0)
     }
@@ -140,10 +196,10 @@ object LockscreenMusicAppHook {
                 checkNotNull(context.contentResolver.call(
                     Uri.parse("content://${BridgeSettings.CONFIG_AUTHORITY}"),
                     ToolsSettings.SNAPSHOT_METHOD, null, null
-                )).also(::updateSettings)
+                )).also { updateSettings(it, persist = true, fromCache = false) }
             }
-            if (result.isFailure && attempt < 2) {
-                main.postDelayed({ loadSettings(context, attempt + 1) }, (attempt + 1) * 1500L)
+            if (result.isFailure && attempt < RETRY_DELAYS_MS.size) {
+                main.postDelayed({ loadSettings(context, attempt + 1) }, RETRY_DELAYS_MS[attempt])
             } else if (result.isFailure) {
                 Log.w(TAG, "tool settings snapshot failed", result.exceptionOrNull())
             }
@@ -237,6 +293,7 @@ object LockscreenMusicAppHook {
     }
 
     private fun track(view: View, state: StateAccess?, controlCenter: Boolean) {
+        FluidCloudAudioEngine.updateContext(view.context)
         val record = synchronized(records) {
             records[view]?.also { it.state = state } ?: Indicator(view.visibility, state, controlCenter).also {
                 records[view] = it
@@ -250,18 +307,22 @@ object LockscreenMusicAppHook {
                     override fun onViewAttachedToWindow(v: View) {
                         runCatching {
                             watch(v, record)
-                            applyVisibility(v, record)
+                            applyMode(v, record)
+                            FluidCloudAudioEngine.refreshState()
                         }.onFailure { Log.w(TAG, "indicator attachment failed", it) }
                     }
 
                     override fun onViewDetachedFromWindow(v: View) {
-                        runCatching { unwatch(record) }
-                            .onFailure { Log.w(TAG, "indicator detachment failed", it) }
+                        runCatching {
+                            unwatch(record)
+                            FluidCloudAudioEngine.refreshState()
+                        }.onFailure { Log.w(TAG, "indicator detachment failed", it) }
                     }
                 })
             }
             if (view.isAttachedToWindow) watch(view, record)
-            applyVisibility(view, record)
+            applyMode(view, record)
+            FluidCloudAudioEngine.refreshState()
         }
     }
 
@@ -271,7 +332,15 @@ object LockscreenMusicAppHook {
         unwatch(record)
         val target = WeakReference(view)
         val listener = ViewTreeObserver.OnPreDrawListener {
-            target.get()?.let { applyVisibility(it, record) }
+            target.get()?.let { v ->
+                applyMode(v, record)
+                if (isAudioTargetActive(v, record) &&
+                    FluidCloudAudioEngine.isInteractive() &&
+                    !FluidCloudAudioEngine.isMonitoring()
+                ) {
+                    FluidCloudAudioEngine.requestRefresh()
+                }
+            }
             true
         }
         record.preDraw = listener
@@ -287,42 +356,133 @@ object LockscreenMusicAppHook {
         record.preDraw = null
     }
 
-    private fun shouldHide(record: Indicator): Boolean =
-        if (record.controlCenter) controlCenterEnabled
-        else {
-            val state = record.state
-            (fluidCloudEnabled && state?.isFluidCloudCard() == true) ||
-                (enabled && state?.isLockscreenCard() == true)
+    private fun resolveMode(record: Indicator): LockscreenMusicAppPolicy.CardIconMode {
+        if (record.controlCenter) {
+            return LockscreenMusicAppPolicy.iconMode(controlCenterEnabled, replaceControlCenterAudio)
         }
+        val state = record.state ?: return LockscreenMusicAppPolicy.CardIconMode.NATIVE
+        return when {
+            state.isFluidCloudCard() -> LockscreenMusicAppPolicy.iconMode(fluidCloudEnabled, replaceFluidCloudAudio)
+            state.isLockscreenCard() -> LockscreenMusicAppPolicy.iconMode(enabled, replaceLockscreenAudio)
+            else -> LockscreenMusicAppPolicy.CardIconMode.NATIVE
+        }
+    }
 
-    private fun applyVisibility(view: View, record: Indicator) {
+    private fun applyMode(view: View, record: Indicator) {
         runCatching {
-            val hide = runCatching { shouldHide(record) }.getOrDefault(false)
-            if (!hide && !record.overridden) return
-            val desired = LockscreenMusicAppPolicy.visibility(record.nativeVisibility, hide)
-            record.overridden = hide
+            val mode = runCatching { resolveMode(record) }
+                .getOrDefault(LockscreenMusicAppPolicy.CardIconMode.NATIVE)
+            if (mode == LockscreenMusicAppPolicy.CardIconMode.NATIVE && !record.overridden) return
+
+            val showAudio = mode == LockscreenMusicAppPolicy.CardIconMode.AUDIO_ANIMATION &&
+                record.nativeVisibility == View.VISIBLE
+            var overlayChanged = false
+
+            if (showAudio) {
+                suppressNativeIcon(view, suppress = true)
+                val drawable = record.audioDrawable
+                    ?: CardAudioBarsDrawable(WeakReference(view)).also { record.audioDrawable = it }
+                drawable.setBounds(0, 0, view.width, view.height)
+                if (!record.audioOverlayAttached) {
+                    view.overlay.add(drawable)
+                    record.audioOverlayAttached = true
+                    overlayChanged = true
+                }
+            } else {
+                if (record.audioOverlayAttached) {
+                    record.audioDrawable?.let { view.overlay.remove(it) }
+                    record.audioOverlayAttached = false
+                    overlayChanged = true
+                }
+                if (record.suppressed) {
+                    suppressNativeIcon(view, suppress = false)
+                }
+            }
+
+            val desired = LockscreenMusicAppPolicy.visibility(record.nativeVisibility, mode)
+            record.overridden = mode != LockscreenMusicAppPolicy.CardIconMode.NATIVE
             if (view.visibility != desired) {
                 internalVisibility.set(true)
                 try { view.visibility = desired } finally { internalVisibility.set(false) }
             }
-        }.onFailure { Log.w(TAG, "indicator visibility update failed", it) }
+            if (overlayChanged) {
+                FluidCloudAudioEngine.requestRefresh()
+            }
+        }.onFailure { Log.w(TAG, "indicator mode update failed", it) }
     }
 
-    private fun updateSettings(snapshot: Bundle?) {
+    private fun suppressNativeIcon(view: View, suppress: Boolean) {
+        var changed = false
+        if (view is ImageView) {
+            val desiredAlpha = if (suppress) 0 else 255
+            if (view.imageAlpha != desiredAlpha) {
+                view.imageAlpha = desiredAlpha
+                changed = true
+            }
+        }
+        if (view is ViewGroup) {
+            val desiredChildAlpha = if (suppress) 0f else 1f
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                if (child.alpha != desiredChildAlpha) {
+                    child.alpha = desiredChildAlpha
+                    changed = true
+                }
+            }
+            if (suppress && view.javaClass.name == INDICATOR_CLASS) {
+                resolvePauseMethod(view.javaClass)?.let { method ->
+                    runCatching { method.invoke(view) }
+                }
+            }
+        }
+        viewRecordsSuppressed(view, suppress)
+        if (changed) view.invalidate()
+    }
+
+    private fun viewRecordsSuppressed(view: View, suppress: Boolean) {
+        synchronized(records) { records[view] }?.suppressed = suppress
+    }
+
+    private fun resolvePauseMethod(type: Class<*>): Method? {
+        synchronized(pauseMethodCache) {
+            if (pauseMethodCache.containsKey(type)) return pauseMethodCache[type]
+        }
+        val method = runCatching { type.getMethod("pauseAnimation").apply { isAccessible = true } }.getOrNull()
+        synchronized(pauseMethodCache) { pauseMethodCache[type] = method }
+        return method
+    }
+
+    private fun isAudioTargetActive(view: View, record: Indicator): Boolean =
+        record.audioOverlayAttached &&
+            record.nativeVisibility == View.VISIBLE &&
+            view.visibility == View.VISIBLE &&
+            view.isAttachedToWindow &&
+            view.isShown &&
+            view.windowVisibility == View.VISIBLE
+
+    private fun updateSettings(snapshot: Bundle?, persist: Boolean = false, fromCache: Boolean = false) {
         if (snapshot == null || !snapshot.containsKey(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP)) return
         val nextRevision = snapshot.getLong(ToolsSettings.REVISION, -1L)
         if (nextRevision < 0L) return
         synchronized(settingsLock) {
             // The provider read may finish after a newer live broadcast.
-            if (!LockscreenMusicAppPolicy.acceptRevision(revision, nextRevision)) return
+            if (!LockscreenMusicAppPolicy.acceptRevision(revision, nextRevision, revisionFromCache, fromCache)) return
             revision = nextRevision
-            enabled = snapshot.getBoolean(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP, false)
-            controlCenterEnabled = snapshot.getBoolean(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP, false)
-            fluidCloudEnabled = snapshot.getBoolean(ToolsSettings.HIDE_FLUID_CLOUD_MUSIC_APP, false)
+            revisionFromCache = fromCache
+            enabled = snapshot.getBoolean(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP, true)
+            controlCenterEnabled = snapshot.getBoolean(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP, true)
+            fluidCloudEnabled = snapshot.getBoolean(ToolsSettings.HIDE_FLUID_CLOUD_MUSIC_APP, true)
+            replaceLockscreenAudio = snapshot.getBoolean(ToolsSettings.REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO, true)
+            replaceControlCenterAudio = snapshot.getBoolean(ToolsSettings.REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO, true)
+            replaceFluidCloudAudio = snapshot.getBoolean(ToolsSettings.REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO, true)
+        }
+        if (persist) {
+            appContext?.let { ctx -> worker.execute { ToolsSettings.applySnapshot(ctx, snapshot) } }
         }
         onMain {
             val current = synchronized(records) { records.entries.map { it.key to it.value } }
-            current.forEach { (view, record) -> applyVisibility(view, record) }
+            current.forEach { (view, record) -> applyMode(view, record) }
+            FluidCloudAudioEngine.refreshState()
         }
     }
 
@@ -330,10 +490,76 @@ object LockscreenMusicAppHook {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post { action() }
     }
 
+    private class CardAudioBarsDrawable(private val viewRef: WeakReference<View>) : Drawable() {
+        override fun draw(canvas: Canvas) {
+            val view = viewRef.get() ?: return
+            val w = view.width
+            val h = view.height
+            if (w <= 0 || h <= 0) return
+            val left = view.paddingLeft.toFloat()
+            val top = view.paddingTop.toFloat()
+            val availW = (w - view.paddingLeft - view.paddingRight).toFloat()
+            val availH = (h - view.paddingTop - view.paddingBottom).toFloat()
+            FluidCloudAudioEngine.drawBars(
+                canvas = canvas,
+                left = left,
+                top = top,
+                availW = availW,
+                availH = availH,
+                color = resolveCardBarColor(view),
+                colorFilter = null,
+            )
+        }
+
+        override fun setAlpha(alpha: Int) {}
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+        private fun resolveCardBarColor(view: View): Int {
+            var ancestor = view.parent as? ViewGroup
+            for (depth in 0 until 2) {
+                val group = ancestor ?: break
+                val textColor = findVisibleCardTextColor(group)
+                if (textColor != null) {
+                    return LockscreenMusicAppPolicy.resolveBarColorFromLuminance(textColor)
+                }
+                ancestor = group.parent as? ViewGroup
+            }
+            val imageTint = (view as? ImageView)?.imageTintList
+            if (imageTint != null) {
+                return LockscreenMusicAppPolicy.resolveBarColorFromLuminance(
+                    imageTint.getColorForState(view.drawableState, Color.WHITE),
+                )
+            }
+            return Color.WHITE
+        }
+
+        private fun findVisibleCardTextColor(root: ViewGroup): Int? {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                if (child.visibility != View.VISIBLE) continue
+                if (child is TextView && !child.text.isNullOrBlank()) {
+                    return child.currentTextColor
+                }
+                if (child is ViewGroup) {
+                    val nested = findVisibleCardTextColor(child)
+                    if (nested != null) return nested
+                }
+            }
+            return null
+        }
+    }
+
     private class Indicator(nativeVisibility: Int, state: StateAccess?, val controlCenter: Boolean) {
         @Volatile var nativeVisibility = nativeVisibility
         @Volatile var state = state
         @Volatile var overridden = false
+        @Volatile var suppressed = false
+        @Volatile var audioOverlayAttached = false
+        var audioDrawable: CardAudioBarsDrawable? = null
         var listening = false
         var observer: WeakReference<ViewTreeObserver>? = null
         var preDraw: ViewTreeObserver.OnPreDrawListener? = null
@@ -396,6 +622,12 @@ object LockscreenMusicAppHook {
 
 /** Pure decisions shared by the live hook and its local JVM checks. */
 internal object LockscreenMusicAppPolicy {
+    internal enum class CardIconMode {
+        NATIVE,
+        HIDDEN,
+        AUDIO_ANIMATION,
+    }
+
     internal data class SectionSpec(
         val sectionClass: String,
         val indicatorField: String,
@@ -453,8 +685,36 @@ internal object LockscreenMusicAppPolicy {
     fun fluidCloudHidden(enabled: Boolean, notificationCard: Boolean): Boolean =
         enabled && !notificationCard
 
+    fun iconMode(hide: Boolean, replaceWithAudio: Boolean): CardIconMode = when {
+        !hide -> CardIconMode.NATIVE
+        replaceWithAudio -> CardIconMode.AUDIO_ANIMATION
+        else -> CardIconMode.HIDDEN
+    }
+
     fun visibility(nativeVisibility: Int, hidden: Boolean): Int =
-        if (hidden && nativeVisibility == 0) 4 /* View.INVISIBLE */ else nativeVisibility
+        visibility(nativeVisibility, iconMode(hidden, replaceWithAudio = false))
+
+    fun visibility(nativeVisibility: Int, mode: CardIconMode): Int =
+        if (mode == CardIconMode.HIDDEN && nativeVisibility == 0) 4 /* View.INVISIBLE */ else nativeVisibility
+
+    fun resolveBarColorFromLuminance(textArgb: Int): Int {
+        val r = ((textArgb ushr 16) and 0xFF) / 255f
+        val g = ((textArgb ushr 8) and 0xFF) / 255f
+        val b = (textArgb and 0xFF) / 255f
+        val luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        return if (luminance >= 0.45f) Color.WHITE else 0xE61C1C1E.toInt()
+    }
 
     fun acceptRevision(current: Long, incoming: Long): Boolean = incoming >= 0L && incoming > current
+
+    fun acceptRevision(
+        current: Long,
+        incoming: Long,
+        currentFromCache: Boolean,
+        incomingFromCache: Boolean,
+    ): Boolean {
+        if (incoming < 0L) return false
+        if (incomingFromCache) return currentFromCache && incoming > current
+        return incoming > current || (currentFromCache && incoming == current)
+    }
 }

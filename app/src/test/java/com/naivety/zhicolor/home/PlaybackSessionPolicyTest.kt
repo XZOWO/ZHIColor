@@ -84,6 +84,39 @@ class PlaybackSessionPolicyTest {
         ))
     }
 
+    @Test
+    fun unmutedMediaIsPreferredOverEarlierMutedMedia() {
+        assertEquals(313, select(
+            candidate(sessionId = 297, muted = true),
+            candidate(sessionId = 313, muted = false),
+        ))
+    }
+
+    @Test
+    fun mutedMediaStillTakesPrecedenceOverUnmutedUnknown() {
+        assertEquals(313, select(
+            candidate(sessionId = 297, usage = 0, muted = false),
+            candidate(sessionId = 313, usage = 1, muted = true),
+        ))
+    }
+
+    @Test
+    fun unmutedUnknownIsPreferredOverEarlierMutedUnknown() {
+        assertEquals(313, select(
+            candidate(sessionId = 297, usage = 0, muted = true),
+            candidate(sessionId = 313, usage = 0, muted = false),
+        ))
+    }
+
+    @Test
+    fun formatRouteKeyFiltersRemoteSubmixAndSortsDistinctIds() {
+        val route = PlaybackSessionPolicy.formatRouteKey(
+            listOf(9 to 2, 11 to 34, 3 to 3, 9 to 2),
+            remoteSubmixType = 34,
+        )
+        assertEquals("3,9", route)
+    }
+
     private fun select(vararg candidates: PlaybackSessionPolicy.Candidate): Int =
         PlaybackSessionPolicy.select(playerUid, candidates.asList())
 
@@ -91,6 +124,7 @@ class PlaybackSessionPolicyTest {
         clientUid: Int = playerUid,
         active: Boolean = true,
         sessionId: Int = 297,
-        usage: Int = PlaybackSessionPolicy.USAGE_MEDIA
-    ) = PlaybackSessionPolicy.Candidate(clientUid, active, sessionId, usage)
+        usage: Int = PlaybackSessionPolicy.USAGE_MEDIA,
+        muted: Boolean = false,
+    ) = PlaybackSessionPolicy.Candidate(clientUid, active, sessionId, usage, muted)
 }

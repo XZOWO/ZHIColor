@@ -192,7 +192,7 @@ public final class CharLiftRendererContractTest {
         assertTrue(module.contains("charLift.emphasis.glowAmountForCharacter"));
         assertTrue(module.contains("canvas.scale(scale, scale, pivotX, pivotY)"));
         assertTrue(module.contains("emphasisGlowSegmentCaches"));
-        assertTrue(module.contains("charLift.emphasisGlowRadius = dp(textView.getContext(), WordEmphasisGeometry.EMPHASIS_GLOW_RADIUS_DP)"));
+        assertTrue(module.contains("charLift.emphasisGlowRadius = OfficialLyricViewportSupport.dp(textView.getContext(), WordEmphasisGeometry.EMPHASIS_GLOW_RADIUS_DP)"));
         assertTrue(module.contains("line.wordEmphasis.reset()"));
     }
 
@@ -224,7 +224,7 @@ public final class CharLiftRendererContractTest {
 
     private static String module() throws Exception {
         return readProjectFile(
-                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LockscreenLyricsModule.java");
+                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/OfficialLyricTextRenderer.java");
     }
 
     private static String readProjectFile(String relativePath) throws Exception {

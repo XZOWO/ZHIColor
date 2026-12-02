@@ -9,20 +9,45 @@ internal object PlaybackSessionPolicy {
         val clientUid: Int,
         val active: Boolean,
         val sessionId: Int,
-        val usage: Int
+        val usage: Int,
+        val muted: Boolean = false,
     )
 
-    /** Prefers explicit media usage; unknown usage is only a fallback for vendor players. */
+    /** Prefers unmuted explicit media usage; falls back through muted media and unknown usage. */
     fun select(playerUid: Int, candidates: Iterable<Candidate>): Int {
         if (playerUid <= 0) return 0
-        var unknownSession = 0
+        var mutedMediaSession = 0
+        var unmutedUnknownSession = 0
+        var mutedUnknownSession = 0
         for (candidate in candidates) {
             if (candidate.clientUid != playerUid || !candidate.active || candidate.sessionId <= 0) continue
             when (candidate.usage) {
-                USAGE_MEDIA -> return candidate.sessionId
-                USAGE_UNKNOWN -> if (unknownSession == 0) unknownSession = candidate.sessionId
+                USAGE_MEDIA -> {
+                    if (!candidate.muted) return candidate.sessionId
+                    if (mutedMediaSession == 0) mutedMediaSession = candidate.sessionId
+                }
+                USAGE_UNKNOWN -> {
+                    if (!candidate.muted) {
+                        if (unmutedUnknownSession == 0) unmutedUnknownSession = candidate.sessionId
+                    } else if (mutedUnknownSession == 0) {
+                        mutedUnknownSession = candidate.sessionId
+                    }
+                }
             }
         }
-        return unknownSession
+        return when {
+            mutedMediaSession > 0 -> mutedMediaSession
+            unmutedUnknownSession > 0 -> unmutedUnknownSession
+            else -> mutedUnknownSession
+        }
     }
+
+    /** Formats physical output device IDs while excluding virtual remote-submix loopback ports. */
+    fun formatRouteKey(devices: Iterable<Pair<Int, Int>>, remoteSubmixType: Int): String =
+        devices.asSequence()
+            .filter { (_, type) -> type != remoteSubmixType }
+            .map { (id, _) -> id }
+            .distinct()
+            .sorted()
+            .joinToString(",")
 }

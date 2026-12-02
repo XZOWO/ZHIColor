@@ -10,6 +10,9 @@ public final class ZhiBridgeRuntime {
     private static volatile Input input;
     private static volatile Context context;
     private static volatile boolean enabled;
+    private static volatile boolean systemMediaWhitelist;
+    private static volatile boolean aodMediaSupport;
+    private static volatile boolean emptyTitleFallback;
     private static volatile Set<String> packages=Collections.emptySet();
     private static volatile String currentPackage="";
     private static volatile boolean started;
@@ -25,8 +28,12 @@ public final class ZhiBridgeRuntime {
     public static void setInput(Input value){input=value;if(value==null)lyricHandoff.reset();}
     public static void setCurrentPackage(String value){String next=value==null?"":value;if(!next.equals(currentPackage)){currentPackage=next;lyricHandoff.reset();new Handler(Looper.getMainLooper()).post(()->{if(!active())restoreViews();lyricsChanged();});}}
     public static boolean enabledFor(String pkg){return enabled&&packages.contains(pkg);}
+    public static boolean isPlayerSelected(String pkg){return pkg!=null&&packages.contains(pkg);}
     public static boolean isCurrentPlayerPackage(String pkg){return pkg!=null&&!pkg.isEmpty()&&pkg.equals(currentPackage)&&enabledFor(pkg);}
     public static boolean enabled(){return enabled;}
+    public static boolean systemMediaWhitelistEnabled(){return systemMediaWhitelist;}
+    public static boolean aodMediaSupportEnabled(){return aodMediaSupport;}
+    public static boolean emptyTitleFallbackEnabled(){return emptyTitleFallback;}
     public static Set<String> packages(){return new LinkedHashSet<>(packages);}
     public static boolean hasCurrentPayload(){Input i=input;String pkg=currentPackage;return enabledFor(pkg)&&i!=null&&i.hasPayload(pkg);}
     public static boolean active(){
@@ -85,14 +92,39 @@ public final class ZhiBridgeRuntime {
         // Both content styles share the provider and native media-session contract.
         boolean next=snapshot.getBoolean(BridgeSettings.MASTER,false);
         ArrayList<String> list=snapshot.getStringArrayList(BridgeSettings.APPS);Set<String> allowed=list==null?Collections.emptySet():new LinkedHashSet<>(list);
+        Bundle controls=snapshot.getBundle("controls");
+        boolean nextSystemMediaWhitelist=controls==null||controls.getBoolean(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,true);
+        boolean nextAodMediaSupport=controls==null||controls.getBoolean(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,true);
+        boolean nextEmptyTitleFallback=controls==null||controls.getBoolean(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,true);
         Bundle main=snapshot.getBundle("main");int hash=Objects.hash(next,allowed,stableHash(main),
-                stableHash(snapshot.getBundle("debug")),stableHash(snapshot.getBundle("controls")));
+                stableHash(snapshot.getBundle("debug")),stableHash(controls));
         boolean explicitTranslationReset=snapshot.getBoolean(LyricUiSettings.EXTRA_CLEAR_TRANSLATION_OVERRIDES,false)
                 ||snapshot.containsKey(LyricUiSettings.EXTRA_CLEAR_TRANSLATION_PACKAGES);
         if(!snapshotLoaded||hash!=snapshotHash||explicitTranslationReset){
             BridgeSettings.applySnapshot(c,snapshot);LyriconPlayerRegistry.refresh(c);
-            enabled=next;packages=Collections.unmodifiableSet(allowed);snapshotHash=hash;snapshotLoaded=true;
+            enabled=next;
+            systemMediaWhitelist=nextSystemMediaWhitelist;
+            aodMediaSupport=nextAodMediaSupport;
+            emptyTitleFallback=nextEmptyTitleFallback;
+            packages=Collections.unmodifiableSet(allowed);snapshotHash=hash;snapshotLoaded=true;
             new Handler(Looper.getMainLooper()).post(()->{Input observer=input;if(observer!=null)observer.onSettingsChanged();if(!next||!active())restoreViews();SystemUiMetadataPublisher.requestRefresh();android.util.Log.i("ZHIColorDelivery","settings applied enabled="+next+" players="+allowed.size()+" source="+source);LockscreenLyricsModule m=LockscreenLyricsModule.zhiInstance;if(m!=null)m.refreshFromZhiRuntime(next);});}
+    }
+
+    static void setStateForTesting(boolean nextEnabled, Set<String> nextPackages) {
+        setStateForTesting(nextEnabled, nextEnabled, nextEnabled, nextEnabled, nextPackages);
+    }
+
+    static void setStateForTesting(
+            boolean nextEnabled,
+            boolean nextSystemMediaWhitelist,
+            boolean nextAodMediaSupport,
+            boolean nextEmptyTitleFallback,
+            Set<String> nextPackages) {
+        enabled = nextEnabled;
+        systemMediaWhitelist = nextSystemMediaWhitelist;
+        aodMediaSupport = nextAodMediaSupport;
+        emptyTitleFallback = nextEmptyTitleFallback;
+        packages = nextPackages == null ? Collections.emptySet() : Collections.unmodifiableSet(new LinkedHashSet<>(nextPackages));
     }
     private static int stableHash(Bundle b){if(b==null)return 0;int h=1;List<String> keys=new ArrayList<>(b.keySet());Collections.sort(keys);for(String key:keys){Object value=b.get(key);h=31*h+Objects.hash(key,value instanceof Bundle?stableHash((Bundle)value):value);}return h;}
     public static void lyricsChanged(){
@@ -130,6 +162,13 @@ public final class ZhiBridgeRuntime {
         Object value=chain.getThisObject();if(value instanceof View&&lyricView((View)value)){View v=(View)value;synchronized(views){if(!views.containsKey(v))views.put(v,new ViewState(v));}}
         return hooker.intercept(chain);
     };}
+    static void captureLyricViewState(View v) {
+        if (v != null && lyricView(v)) {
+            synchronized (views) {
+                if (!views.containsKey(v)) views.put(v, new ViewState(v));
+            }
+        }
+    }
     private static boolean lyricView(View v){for(int i=0;i<12&&v!=null;i++){if(v.getClass().getName().contains("LyricsRecyclerView"))return true;android.view.ViewParent p=v.getParent();v=p instanceof View?(View)p:null;}return false;}
     private static void restoreViews(){restoreMetadata();OfficialLyricMotionController.restoreAll();synchronized(views){for(Map.Entry<View,ViewState> e:views.entrySet())if(e.getKey()!=null)e.getValue().restore(e.getKey());views.clear();}}
     private static final class ViewState{

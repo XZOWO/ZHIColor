@@ -10,34 +10,34 @@ import android.graphics.Shader
 import android.os.Build
 import android.provider.Settings
 import androidx.annotation.RequiresApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlin.math.exp
-import kotlin.math.floor
-import kotlin.math.sin
-import kotlin.math.abs
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.sin
 
+/**
+ * Restored official v1.0.5 AGSL cover burn transition (`1150ms` diagonal ember edge),
+ * mapping full image bounds so shaped rectangular covers animate without square center-cropping.
+ */
 @Composable
-fun BurningCover(bitmap: ImageBitmap, rotation: () -> Float, size: Dp) {
-    val modifier = Modifier.size(size).graphicsLayer { rotationZ = rotation() }.clip(CircleShape)
+internal fun BurningCover(bitmap: ImageBitmap, modifier: Modifier = Modifier) {
     if (Build.VERSION.SDK_INT >= 33) {
         BurnCanvas(bitmap, modifier)
     } else {
@@ -73,7 +73,7 @@ private class BurnPainter(initial: ImageBitmap) {
         private set
     private val shader = RuntimeShader(SOURCE)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = this@BurnPainter.shader }
-    private var current = crop(initial)
+    private var current = scaleTo256(initial)
     private var previous = current
     private var direction = 0f
 
@@ -82,7 +82,7 @@ private class BurnPainter(initial: ImageBitmap) {
     data class Prepared(val old: Bitmap, val next: Bitmap, val target: ImageBitmap)
 
     fun prepare(next: ImageBitmap, progress: Float): Prepared =
-        Prepared(snapshot(progress), crop(next), next)
+        Prepared(snapshot(progress), scaleTo256(next), next)
 
     fun replace(prepared: Prepared) {
         previous = prepared.old
@@ -147,13 +147,15 @@ private class BurnPainter(initial: ImageBitmap) {
         canvas.drawRect(0f, 0f, width, height, paint)
     }
 
-    private fun crop(image: ImageBitmap): Bitmap {
+    private fun scaleTo256(image: ImageBitmap): Bitmap {
         val bitmap = image.asAndroidBitmap()
-        val side = minOf(bitmap.width, bitmap.height)
-        val x = (bitmap.width - side) / 2
-        val y = (bitmap.height - side) / 2
         return Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also {
-            AndroidCanvas(it).drawBitmap(bitmap, Rect(x, y, x + side, y + side), Rect(0, 0, 256, 256), Paint(Paint.FILTER_BITMAP_FLAG))
+            AndroidCanvas(it).drawBitmap(
+                bitmap,
+                Rect(0, 0, bitmap.width, bitmap.height),
+                Rect(0, 0, 256, 256),
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
         }
     }
 

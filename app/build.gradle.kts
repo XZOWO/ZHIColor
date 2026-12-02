@@ -78,6 +78,8 @@ dependencies {
     debugRuntimeOnly(project(":libxposed-api-stubs"))
     implementation(project(":bridge-core"))
     implementation(project(":lyricon-central"))
+    implementation(project(":artwork-contract"))
+    implementation(project(":artwork-engine"))
     implementation("io.github.proify.lyricon:subscriber:0.1.70")
     implementation("io.github.proify.lyricon.lyric:model:0.1.70")
     testImplementation("junit:junit:4.13.2")

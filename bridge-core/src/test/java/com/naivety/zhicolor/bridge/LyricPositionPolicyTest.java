@@ -40,4 +40,23 @@ public final class LyricPositionPolicyTest {
         assertEquals(topInset, LyricPositionPolicy.scrollerTopOffsetPx(true, 1, desiredCenter, 0, 42f));
         assertEquals(792, LyricPositionPolicy.scrollerTopOffsetPx(false, 0, 834, 0, 42f));
     }
+
+    @Test
+    public void inAppAppleTopInsetCapsTopFadeAndKeepsActiveLineClear() {
+        // 868px home viewport @4x density with default 51.9dp (208px) fade request:
+        // top fade caps at 16% (139px), leaving active line top at 147px (above old 224px).
+        int topFade = InAppLyricViewportView.resolveInAppFadeLengthPx(868, true, true, true, 208);
+        assertEquals(139, topFade);
+        int topInset = InAppLyricViewportView.resolveInAppAppleTopInsetPx(868, topFade, 72, 8);
+        assertEquals(147, topInset);
+
+        // Bottom fade retains 36% cap and preserves requested 208px.
+        int bottomFade = InAppLyricViewportView.resolveInAppFadeLengthPx(868, false, true, true, 208);
+        assertEquals(208, bottomFade);
+
+        // When vertical fade is disabled, anchor falls back to 12% proportional floor (104px).
+        int disabledFade = InAppLyricViewportView.resolveInAppFadeLengthPx(868, true, true, false, 208);
+        assertEquals(0, disabledFade);
+        assertEquals(104, InAppLyricViewportView.resolveInAppAppleTopInsetPx(868, disabledFade, 72, 8));
+    }
 }

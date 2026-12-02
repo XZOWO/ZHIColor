@@ -11,11 +11,17 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import androidx.compose.ui.graphics.ImageBitmap
+import android.os.Build
+import android.os.SystemClock
 import androidx.compose.ui.graphics.asImageBitmap
+import com.naivety.zhicolor.bridge.AppleBackdropGlowColorPolicy
+import com.naivety.zhicolor.bridge.LockscreenAppleContrastPolicy
 import com.naivety.zhicolor.bridge.advanced.AdvancedBackdrop
 import com.naivety.zhicolor.home.BackgroundAudioFrame
 import com.naivety.zhicolor.ui.components.background.ArtworkGlRenderer
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.IntConsumer
+import kotlin.math.abs
 
 /**
  * Native content surface for an existing SystemUI view. It can be attached normally or be
@@ -38,6 +44,7 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     private var artworkWorker: ArtworkPreparationWorker? = null
     @Volatile private var image: ImageBitmap? = null
     private var displayed: Bitmap? = null
+    private var retiring: Bitmap? = null
     @Volatile private var ready = false
     private var playing = false
     private var playback = PlaybackCaptureRequest(0, "", "", "")
@@ -45,7 +52,9 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     private var audioReactive = true
     private var reducedMotion = false
     @Volatile private var active = false
+    @Volatile private var staticVisible = false
     @Volatile private var released = false
+    private val canPrepareOrDeliver: Boolean get() = active || staticVisible
     @Volatile private var rendererGeneration = 0L
     private var renderer: ArtworkGlRenderer? = null
     private var rendererWidth = 0
@@ -54,6 +63,22 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     private var bands = List(AudioFramePolicy.BAND_COUNT) { 0f }
     private var backgroundAudio = BackgroundAudioFrame.SILENT
     private var invalidateCallback: Runnable? = null
+    private var glowColorCallback: IntConsumer? = null
+    private var luminanceCallback: AdvancedBackdrop.BackdropLuminanceCallback? = null
+    private var prepareRetryCount = 0
+    private var lastGlowColor = 0
+    private var lastGlowSampledAtMs = 0L
+    private var glowSampleSource: Bitmap? = null
+    private var lastLyricsLuminance = -1f
+    private var lastCardLuminance = -1f
+    private var lastLuminanceSampledAtMs = 0L
+    private var luminanceSampleSource: Bitmap? = null
+    private val glowSamples = IntArray(AppleBackdropGlowColorPolicy.SAMPLE_COUNT)
+    private val retryPrepare = Runnable {
+        if (!released && canPrepareOrDeliver) {
+            prepareArtwork()
+        }
+    }
     private data class Prepared(val bitmap: Bitmap, val artwork: ImageBitmap, val generation: Long)
     private val pending = AtomicReference<Prepared?>(null)
     private val audio = AudioDynamicsClient(hostContext, moduleContext.applicationInfo.uid) { values, _, background ->
@@ -65,13 +90,20 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     private val deliver = Runnable {
         val prepared = pending.getAndSet(null)
         if (prepared != null) {
-            if (!released && active && prepared.generation == rendererGeneration && prepared.artwork === image) {
-                // Displayed bitmaps may still be referenced by a recorded hardware Canvas;
-                // let its native reference and GC retire them instead of recycling in flight.
+            if (!released && canPrepareOrDeliver && prepared.generation == rendererGeneration && prepared.artwork === image) {
+                val previousDisplayed = displayed
+                val previousRetiring = retiring
                 displayed = prepared.bitmap
+                retiring = if (previousDisplayed !== prepared.bitmap) previousDisplayed else null
+                if (previousRetiring != null && previousRetiring !== displayed && previousRetiring !== retiring) {
+                    renderer?.recycleFrame(previousRetiring)
+                }
                 ready = true
                 invalidateContent()
-            } else prepared.bitmap.recycle()
+                sampleAndDispatchBackdropMetrics(prepared.bitmap)
+            } else {
+                renderer?.recycleFrame(prepared.bitmap)
+            }
         }
     }
 
@@ -96,12 +128,16 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
             offeredGeneration = generation
             offeredTrack = identity
             offeredRevision++
+            prepareRetryCount = 0
+            main.removeCallbacks(retryPrepare)
             if (valid == null) {
                 stopArtworkPreparation()
                 sourceArtwork = null
                 image = null
                 stopRenderer()
                 displayed = null
+                retiring = null
+                clearBackdropMetrics()
                 invalidateContent()
             }
         }
@@ -114,7 +150,18 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
         if (active) reducedMotion = !ValueAnimator.areAnimatorsEnabled()
         synchronize()
         renderer?.setActive(active)
-        if (!active) {
+        if (!canPrepareOrDeliver) {
+            stopArtworkPreparation()
+            failedArtwork = null
+        }
+    }
+
+    override fun setStaticVisible(visible: Boolean) = onMain {
+        if (released || this.staticVisible == visible) return@onMain
+        this.staticVisible = visible
+        if (visible) reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+        synchronize()
+        if (!canPrepareOrDeliver) {
             stopArtworkPreparation()
             failedArtwork = null
         }
@@ -130,12 +177,40 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
 
     override fun setInvalidateCallback(callback: Runnable?) = onMain { invalidateCallback = callback }
 
+    override fun setGlowColorCallback(callback: IntConsumer?) = onMain {
+        glowColorCallback = callback
+        if (callback != null && canPrepareOrDeliver && !released) {
+            val current = displayed
+            if (current != null && !current.isRecycled) {
+                lastGlowSampledAtMs = 0L
+                glowSampleSource = null
+                sampleAndDispatchBackdropMetrics(current)
+            }
+        }
+    }
+
+    override fun setBackdropLuminanceCallback(
+        callback: AdvancedBackdrop.BackdropLuminanceCallback?
+    ) = onMain {
+        luminanceCallback = callback
+        if (callback != null && canPrepareOrDeliver && !released) {
+            val current = displayed
+            if (current != null && !current.isRecycled) {
+                lastLuminanceSampledAtMs = 0L
+                luminanceSampleSource = null
+                lastLyricsLuminance = -1f
+                lastCardLuminance = -1f
+                sampleAndDispatchBackdropMetrics(current)
+            }
+        }
+    }
+
     override fun isReady(): Boolean = !released && displayed?.isRecycled == false
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         destination.set(0, 0, w, h)
-        if (active && renderer != null) {
+        if (canPrepareOrDeliver && renderer != null) {
             renderer?.resize(w, h)
             rendererWidth = w; rendererHeight = h
         }
@@ -151,7 +226,7 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
         audio.update(if (active && playing && dynamicBackground && audioReactive && !reducedMotion &&
                 image != null && image !== failedArtwork && playback.sessionId > 0) playback else null)
         prepareArtwork()
-        if (active && renderer == null && image != null && image !== failedArtwork &&
+        if (canPrepareOrDeliver && renderer == null && image != null && image !== failedArtwork &&
             preparedRevision == offeredRevision && width > 0 && height > 0) {
             val generation = ++rendererGeneration
             rendererWidth = width; rendererHeight = height
@@ -159,32 +234,55 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
             // applicationContext; this renderer intentionally uses the supplied context.
             // Use the same rendered-frame transition as ArtworkMusicBackground, not the
             // former advanced-mode pre-blur artwork blend.
-            renderer = ArtworkGlRenderer(moduleContext, width, height, resources.displayMetrics.density) { bitmap, artwork, _ ->
-                if (released || !active || generation != rendererGeneration || artwork !== image) bitmap.recycle()
-                else {
-                    pending.getAndSet(Prepared(bitmap, artwork, generation))?.bitmap?.recycle()
+            var created: ArtworkGlRenderer? = null
+            created = ArtworkGlRenderer(
+                moduleContext,
+                width,
+                height,
+                resources.displayMetrics.density,
+                initialRunning = active,
+            ) { bitmap, artwork, _ ->
+                if (released || !canPrepareOrDeliver || generation != rendererGeneration || artwork !== image) {
+                    created?.recycleFrame(bitmap)
+                } else {
+                    pending.getAndSet(Prepared(bitmap, artwork, generation))?.bitmap?.let { created?.recycleFrame(it) }
                     main.removeCallbacks(deliver)
                     main.post(deliver)
                 }
             }
+            renderer = created
         }
         updateRenderer()
     }
 
     private fun prepareArtwork() {
         val offered = offeredArtwork ?: return
-        if (!active || released || preparedRevision == offeredRevision || queuedRevision == offeredRevision) return
+        if (!canPrepareOrDeliver || released || preparedRevision == offeredRevision || queuedRevision == offeredRevision) return
         val worker = artworkWorker ?: ArtworkPreparationWorker(sourceArtwork, sourceTrack) { revision, bitmap, track ->
-            if (!released && active && revision == offeredRevision) {
-                preparedRevision = revision
-                queuedRevision = -1L
-                if (sourceArtwork !== bitmap) {
-                    sourceArtwork = bitmap
-                    image = bitmap.asImageBitmap()
-                    pending.getAndSet(null)?.bitmap?.recycle()
+            if (!released && revision == offeredRevision) {
+                if (queuedRevision == revision) {
+                    queuedRevision = -1L
                 }
-                sourceTrack = track
-                synchronize()
+                if (canPrepareOrDeliver) {
+                    if (bitmap != null) {
+                        prepareRetryCount = 0
+                        preparedRevision = revision
+                        if (sourceArtwork !== bitmap) {
+                            sourceArtwork = bitmap
+                            image = bitmap.asImageBitmap()
+                            pending.getAndSet(null)?.bitmap?.let { renderer?.recycleFrame(it) }
+                        }
+                        sourceTrack = track
+                        synchronize()
+                        if (!active) stopArtworkPreparation()
+                    } else if (prepareRetryCount < 3 && offeredArtwork != null) {
+                        prepareRetryCount++
+                        main.removeCallbacks(retryPrepare)
+                        main.postDelayed(retryPrepare, 200L)
+                    }
+                }
+            } else if (queuedRevision == revision) {
+                queuedRevision = -1L
             }
         }.also { artworkWorker = it }
         queuedRevision = offeredRevision
@@ -192,22 +290,107 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     }
 
     private fun stopArtworkPreparation() {
+        main.removeCallbacks(retryPrepare)
+        prepareRetryCount = 0
         artworkWorker?.close()
         artworkWorker = null
         queuedRevision = -1L
     }
 
+    private fun sampleAndDispatchBackdropMetrics(bitmap: Bitmap) {
+        val glowCb = glowColorCallback
+        val lumCb = luminanceCallback
+        if (glowCb == null && lumCb == null) return
+        if (released || !canPrepareOrDeliver || bitmap.isRecycled) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) return
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return
+
+        val now = SystemClock.uptimeMillis()
+        val glowArtworkChanged = glowSampleSource !== sourceArtwork
+        val lumArtworkChanged = luminanceSampleSource !== sourceArtwork
+        val needGlow = glowCb != null && (glowArtworkChanged || lastGlowColor == 0 || now - lastGlowSampledAtMs >= 450L)
+        val needLum = lumCb != null && (lumArtworkChanged || lastLyricsLuminance < 0f || now - lastLuminanceSampledAtMs >= 240L)
+        if (!needGlow && !needLum) return
+
+        val cols = AppleBackdropGlowColorPolicy.GRID_COLS
+        val rows = AppleBackdropGlowColorPolicy.GRID_ROWS
+        var idx = 0
+        for (row in 0 until rows) {
+            val py = (((row + 0.5f) * height) / rows).toInt().coerceIn(0, height - 1)
+            for (col in 0 until cols) {
+                val px = (((col + 0.5f) * width) / cols).toInt().coerceIn(0, width - 1)
+                glowSamples[idx++] = bitmap.getPixel(px, py)
+            }
+        }
+
+        if (needGlow) {
+            val cb = glowCb!!
+            glowSampleSource = sourceArtwork
+            lastGlowSampledAtMs = now
+            val extracted = AppleBackdropGlowColorPolicy.extractGlowColor(glowSamples, cols, rows)
+            if (extracted != 0) {
+                val immediate = glowArtworkChanged || lastGlowColor == 0
+                if (immediate || AppleBackdropGlowColorPolicy.isSignificantColorChange(lastGlowColor, extracted)) {
+                    val blended = if (immediate) {
+                        extracted
+                    } else {
+                        val candidate = AppleBackdropGlowColorPolicy.blendGlowColor(lastGlowColor, extracted, 0.50f)
+                        if (candidate == lastGlowColor) extracted else candidate
+                    }
+                    lastGlowColor = blended
+                    cb.accept(blended)
+                }
+            }
+        }
+
+        if (needLum) {
+            val cb = lumCb!!
+            luminanceSampleSource = sourceArtwork
+            lastLuminanceSampledAtMs = now
+            val zones = LockscreenAppleContrastPolicy.sampleBackdropZoneLuminance(glowSamples, cols, rows)
+            val immediate = lumArtworkChanged || lastLyricsLuminance < 0f || lastCardLuminance < 0f
+            if (immediate
+                || abs(zones.lyricsLuminance - lastLyricsLuminance) >= 0.02f
+                || abs(zones.cardLuminance - lastCardLuminance) >= 0.02f
+            ) {
+                lastLyricsLuminance = zones.lyricsLuminance
+                lastCardLuminance = zones.cardLuminance
+                cb.onLuminance(zones.lyricsLuminance, zones.cardLuminance)
+            }
+        }
+    }
+
+    private fun clearBackdropMetrics() {
+        glowSampleSource = null
+        lastGlowSampledAtMs = 0L
+        if (lastGlowColor != 0) {
+            lastGlowColor = 0
+            glowColorCallback?.accept(0)
+        }
+        luminanceSampleSource = null
+        lastLuminanceSampledAtMs = 0L
+        if (lastLyricsLuminance >= 0f || lastCardLuminance >= 0f) {
+            lastLyricsLuminance = -1f
+            lastCardLuminance = -1f
+            luminanceCallback?.onLuminance(-1f, -1f)
+        }
+    }
+
     private fun updateRenderer() {
-        if (!active) return
+        if (!canPrepareOrDeliver) return
         val artwork = image ?: return
         if (renderer != null && (rendererWidth != width || rendererHeight != height)) {
             renderer?.resize(width, height)
             rendererWidth = width; rendererHeight = height
         }
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        renderer?.update(artwork, if (audioReactive) bands else emptyList(),
-            playing && dynamicBackground, dark, reducedMotion || !dynamicBackground, sourceTrack,
-            if (audioReactive) backgroundAudio else BackgroundAudioFrame.SILENT)
+        val animate = active && playing && dynamicBackground
+        val useAudio = active && audioReactive
+        renderer?.update(artwork, if (useAudio) bands else emptyList(),
+            animate, dark, reducedMotion || !dynamicBackground, sourceTrack,
+            if (useAudio) backgroundAudio else BackgroundAudioFrame.SILENT)
     }
 
     private fun stopRenderer() {
@@ -216,7 +399,8 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
         renderer?.release()
         renderer = null
         main.removeCallbacks(deliver)
-        pending.getAndSet(null)?.bitmap?.recycle()
+        pending.getAndSet(null)
+        retiring = null
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -234,10 +418,16 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
         if (released) return@onMain
         released = true
         active = false
+        staticVisible = false
+        main.removeCallbacks(retryPrepare)
+        clearBackdropMetrics()
+        glowColorCallback = null
+        luminanceCallback = null
         audio.release()
         stopRenderer()
         stopArtworkPreparation()
         displayed = null
+        retiring = null
         image = null
         sourceArtwork = null
         offeredArtwork = null

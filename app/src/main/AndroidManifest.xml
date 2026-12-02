@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Core feature: discover installed audio apps and arbitrary Lyricon Provider manifests locally. -->
@@ -22,7 +23,13 @@
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.ZHIColor">
-        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
+            tools:ignore="LockedOrientationActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -33,6 +40,17 @@
             android:name=".advanced.AudioDynamicsService"
             android:exported="true"
             android:permission="android.permission.STATUS_BAR_SERVICE" />
+        <service
+            android:name="com.naivety.zhicolor.artwork.DynamicArtworkService"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE">
+            <intent-filter>
+                <action android:name="com.naivety.zhicolor.artwork.action.BIND_PROVIDER" />
+            </intent-filter>
+            <meta-data
+                android:name="com.naivety.zhicolor.artwork.PROTOCOL_MAJOR"
+                android:value="1" />
+        </service>
         <provider android:name="com.naivety.zhicolor.bridge.ZhiConfigProvider" android:authorities="com.naivety.zhicolor.bridgeconfig" android:exported="true" />
         <provider android:name="com.naivety.zhicolor.bridge.LyricContentCleanupConfigProvider" android:authorities="com.naivety.zhicolor.contentcleanup" android:exported="false" android:grantUriPermissions="true" />
     </application>

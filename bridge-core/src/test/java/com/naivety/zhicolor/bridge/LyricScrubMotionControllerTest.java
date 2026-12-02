@@ -58,6 +58,23 @@ public final class LyricScrubMotionControllerTest {
             assertTrue("Expected monotonic position at " + ms + "ms", pos >= prev - 1e-9);
             prev = pos;
         }
+
+        // Including waiting dots dwells on intro/interlude rows before gliding across the exit tail.
+        assertEquals(0.0d, LyricScrubMotionController.continuousAdapterPosition(model, 0L, true), 1e-6);
+        assertEquals(0.0d, LyricScrubMotionController.continuousAdapterPosition(model, 5_000L, true), 1e-6);
+        double introExitMid = LyricScrubMotionController.continuousAdapterPosition(model, 9_400L, true);
+        assertTrue("Expected smooth transition out of intro dots near tail", introExitMid > 0.1d && introExitMid < 0.9d);
+        assertEquals(1.0d, LyricScrubMotionController.continuousAdapterPosition(model, 10_000L, true), 1e-6);
+        assertEquals(4.0d, LyricScrubMotionController.continuousAdapterPosition(model, 28_000L, true), 1e-6);
+        double interludeExitMid = LyricScrubMotionController.continuousAdapterPosition(model, 34_400L, true);
+        assertTrue("Expected smooth transition out of interlude dots near tail", interludeExitMid > 4.1d && interludeExitMid < 4.9d);
+        double prevWithDots = -1d;
+        for (long ms = 0L; ms <= 45_000L; ms += 250L) {
+            double pos = LyricScrubMotionController.continuousAdapterPosition(model, ms, true);
+            assertTrue("Expected monotonic position (with waiting dots) at " + ms + "ms",
+                    pos >= prevWithDots - 1e-9);
+            prevWithDots = pos;
+        }
     }
 
     @Test

@@ -58,6 +58,18 @@ public final class LyricScrubMotionController {
      * across an interlude glides steadily without dead zones or abrupt jumps.
      */
     public static double continuousAdapterPosition(WordLyricModel model, long positionMs) {
+        return continuousAdapterPosition(model, positionMs, false);
+    }
+
+    /**
+     * Maps {@code positionMs} continuously across {@code model}. When {@code includeWaitingDots}
+     * is {@code true}, intro and mid-song instrumental waiting-dots rows occupy their own dwell
+     * windows during scrubbing before gliding smoothly to the upcoming vocal line over their exit tail.
+     */
+    public static double continuousAdapterPosition(
+            WordLyricModel model,
+            long positionMs,
+            boolean includeWaitingDots) {
         if (model == null || model.lines.isEmpty()) {
             return 0d;
         }
@@ -67,9 +79,9 @@ public final class LyricScrubMotionController {
         if (adapterCount <= 1) {
             return 0d;
         }
-        int[] rows = new int[adapterCount];
-        long[] times = new long[adapterCount];
-        int count = collectTimelineKeyframes(model, adapterCount, true, rows, times);
+        int[] rows = new int[adapterCount * 2];
+        long[] times = new long[adapterCount * 2];
+        int count = collectTimelineKeyframes(model, adapterCount, !includeWaitingDots, rows, times);
         if (count == 0) {
             count = collectTimelineKeyframes(model, adapterCount, false, rows, times);
         }
@@ -135,6 +147,17 @@ public final class LyricScrubMotionController {
             outTimes[count] = t;
             lastTime = t;
             count++;
+            if (!skipWaitingDots && line.isWaitingDots && line.endTimeMillis > t) {
+                long span = line.endTimeMillis - t;
+                long tailLead = Math.min(1_200L, Math.max(400L, span / 4L));
+                long holdUntil = Math.max(t, line.endTimeMillis - tailLead);
+                if (holdUntil > lastTime) {
+                    outRows[count] = i;
+                    outTimes[count] = holdUntil;
+                    lastTime = holdUntil;
+                    count++;
+                }
+            }
         }
         return count;
     }

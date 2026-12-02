@@ -23,18 +23,27 @@ class AudioDynamicsService : Service() {
     }
 
     private inner class Listener(val callback: IBinder, val ownerUid: Int) : IBinder.DeathRecipient {
-        val capture = AudioCaptureHub.acquire(this@AudioDynamicsService)
+        val capture = AudioCaptureHub.acquire(this@AudioDynamicsService).apply {
+            onPublish = { main.post(onCapturePublished) }
+        }
         var generation = 0L
         var lastRenewedAt = 0L
         var inFlight = 0L
         var inFlightGeneration = 0L
+        var inFlightSinceAt = 0L
         var rawBackground = false
         var nextPublishAt = 0L
+        var lastPublishedSequence = -1L
         override fun binderDied() { main.post { remove(callback) } }
         fun close() {
+            capture.onPublish = null
             runCatching { callback.unlinkToDeath(this, 0) }
             capture.close()
         }
+    }
+
+    private val onCapturePublished = Runnable {
+        if (!destroyed && listeners.isNotEmpty()) schedulePublish()
     }
 
     private val endpoint = object : Binder() {
@@ -72,12 +81,23 @@ class AudioDynamicsService : Service() {
                                 next
                             }
                             if (listener.ownerUid != uid) return@post
-                            listener.generation = generation
+                            val now = SystemClock.elapsedRealtime()
+                            if (listener.generation != generation) {
+                                listener.generation = generation
+                                listener.inFlight = 0L
+                                listener.inFlightSinceAt = 0L
+                                listener.lastPublishedSequence = -1L
+                            } else if (listener.inFlight != 0L && now - listener.inFlightSinceAt >= RENEW_INFLIGHT_RESET_MS) {
+                                listener.inFlight = 0L
+                                listener.inFlightSinceAt = 0L
+                                listener.lastPublishedSequence = -1L
+                            }
                             listener.rawBackground = code == AudioDynamicsProtocol.UPDATE_V2
                             listener.nextPublishAt = 0L
-                            listener.lastRenewedAt = SystemClock.elapsedRealtime()
-                            listener.capture.start(session, route, track, packageName)
-                            schedule()
+                            listener.lastRenewedAt = now
+                            listener.capture.start(session, route, track, packageName, needsBands = !listener.rawBackground)
+                            schedulePublish()
+                            scheduleLeaseCheck()
                         }
                     }
                 }
@@ -92,7 +112,11 @@ class AudioDynamicsService : Service() {
                     main.post {
                         listeners[callback]?.let {
                             if (it.ownerUid == uid && it.inFlight == acknowledged &&
-                                it.inFlightGeneration == generation) it.inFlight = 0L
+                                it.inFlightGeneration == generation) {
+                                it.inFlight = 0L
+                                it.inFlightSinceAt = 0L
+                                if (it.capture.sequence != it.lastPublishedSequence) schedulePublish()
+                            }
                         }
                     }
                 }
@@ -105,14 +129,25 @@ class AudioDynamicsService : Service() {
         override fun run() {
             if (destroyed) return
             val now = SystemClock.elapsedRealtime()
+            var nextDelay = Long.MAX_VALUE
             for (listener in listeners.values.toList()) {
                 if (now - listener.lastRenewedAt > AudioFramePolicy.LEASE_MS) {
                     remove(listener.callback)
                     continue
                 }
-                // One unacknowledged callback per client. A busy SystemUI never queues old frames.
-                if (listener.inFlight != 0L) continue
-                if (now < listener.nextPublishAt) continue
+                // One unacknowledged callback per client. A busy SystemUI never queues old frames,
+                // while an expired in-flight guard prevents a lost oneway ACK from stalling delivery.
+                if (listener.inFlight != 0L) {
+                    if (now - listener.inFlightSinceAt < INFLIGHT_TIMEOUT_MS) continue
+                    listener.inFlight = 0L
+                    listener.inFlightSinceAt = 0L
+                }
+                val currentSequence = listener.capture.sequence
+                if (currentSequence == listener.lastPublishedSequence) continue
+                if (now < listener.nextPublishAt) {
+                    nextDelay = minOf(nextDelay, (listener.nextPublishAt - now).coerceAtLeast(1L))
+                    continue
+                }
                 val parcel = Parcel.obtain()
                 try {
                     val next = ++sequence
@@ -120,7 +155,9 @@ class AudioDynamicsService : Service() {
                     parcel.writeLong(listener.generation)
                     parcel.writeLong(next)
                     parcel.writeLong(now)
-                    parcel.writeFloatArray(listener.capture.bands.value.toFloatArray())
+                    parcel.writeFloatArray(
+                        if (listener.rawBackground) ZERO_BANDS_ARRAY else listener.capture.bands.value.toFloatArray()
+                    )
                     parcel.writeFloat(listener.capture.loudness.value)
                     if (listener.rawBackground) {
                         val background = BackgroundAudioFramePolicy.freshOrSilent(
@@ -131,7 +168,9 @@ class AudioDynamicsService : Service() {
                     }
                     listener.inFlight = next
                     listener.inFlightGeneration = listener.generation
-                    listener.nextPublishAt = now + if (listener.rawBackground) 16L else 33L
+                    listener.inFlightSinceAt = now
+                    listener.lastPublishedSequence = currentSequence
+                    listener.nextPublishAt = now + if (listener.rawBackground) 25L else 33L
                     val frameCode = if (listener.rawBackground) AudioDynamicsProtocol.FRAME_V2 else AudioDynamicsProtocol.FRAME
                     if (!listener.callback.transact(frameCode, parcel, null, IBinder.FLAG_ONEWAY)) remove(listener.callback)
                 } catch (failure: Exception) {
@@ -139,26 +178,52 @@ class AudioDynamicsService : Service() {
                     remove(listener.callback)
                 } finally { parcel.recycle() }
             }
-            if (listeners.isNotEmpty()) {
-                val delay = listeners.values.minOf { listener ->
-                    if (listener.inFlight != 0L) (if (listener.rawBackground) 16L else 33L)
-                    else (listener.nextPublishAt - now).coerceIn(1L, 33L)
-                }
-                main.postDelayed(this, delay)
+            if (listeners.isNotEmpty() && nextDelay < Long.MAX_VALUE) {
+                main.removeCallbacks(this)
+                main.postDelayed(this, nextDelay.coerceIn(1L, 33L))
             }
+            scheduleLeaseCheck()
         }
     }
 
-    private fun schedule() {
-        if (!main.hasCallbacks(publish)) main.post(publish)
+    private val leaseCheck = object : Runnable {
+        override fun run() {
+            if (destroyed || listeners.isEmpty()) return
+            val now = SystemClock.elapsedRealtime()
+            for (listener in listeners.values.toList()) {
+                if (now - listener.lastRenewedAt > AudioFramePolicy.LEASE_MS) {
+                    remove(listener.callback)
+                }
+            }
+            scheduleLeaseCheck()
+        }
     }
+
+    private fun schedulePublish() {
+        main.removeCallbacks(publish)
+        main.post(publish)
+    }
+
+    private fun scheduleLeaseCheck() {
+        main.removeCallbacks(leaseCheck)
+        if (destroyed || listeners.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val delay = listeners.values.minOf { listener ->
+            (AudioFramePolicy.LEASE_MS - (now - listener.lastRenewedAt)).coerceIn(1_000L, AudioFramePolicy.LEASE_MS)
+        }
+        main.postDelayed(leaseCheck, delay)
+    }
+
     private fun Parcel.writeBackgroundReport(frame: BackgroundAudioFrame) {
         writeFloat(frame.low); writeFloat(frame.mid); writeFloat(frame.high); writeFloat(frame.level)
         writeLong(frame.timestampNanos); writeInt(if (frame.calibrated) 1 else 0)
     }
     private fun remove(callback: IBinder) {
         listeners.remove(callback)?.close()
-        if (listeners.isEmpty()) main.removeCallbacks(publish)
+        if (listeners.isEmpty()) {
+            main.removeCallbacks(publish)
+            main.removeCallbacks(leaseCheck)
+        }
     }
 
     override fun onBind(intent: Intent): IBinder = endpoint
@@ -172,5 +237,10 @@ class AudioDynamicsService : Service() {
         listeners.values.toList().forEach { remove(it.callback) }
         super.onDestroy()
     }
-    private companion object { const val TAG = "ZHIColorAdvancedAudio" }
+    private companion object {
+        const val TAG = "ZHIColorAdvancedAudio"
+        const val RENEW_INFLIGHT_RESET_MS = 250L
+        const val INFLIGHT_TIMEOUT_MS = 400L
+        val ZERO_BANDS_ARRAY = FloatArray(AudioFramePolicy.BAND_COUNT)
+    }
 }

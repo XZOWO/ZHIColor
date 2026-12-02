@@ -12,6 +12,8 @@ import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
@@ -22,6 +24,7 @@ import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.max
@@ -41,6 +44,7 @@ internal class ArtworkGlRenderer(
     private val density: Float,
     private val artworkBlend: Boolean = false,
     private val postBlurDp: Float = POST_SIGMA_DP,
+    private val initialRunning: Boolean = true,
     private val onFrame: (Bitmap, ImageBitmap, Boolean) -> Unit,
 ) {
     private data class Input(
@@ -53,12 +57,15 @@ internal class ArtworkGlRenderer(
         val backgroundAudio: BackgroundAudioFrame,
     )
 
-    private val thread = HandlerThread("ArtworkBackground").apply { start() }
+    private val thread = HandlerThread("ArtworkBackground", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
     private val releaseLock = Any()
     @Volatile private var input: Input? = null
     @Volatile private var released = false
-    @Volatile private var running = true
+    @Volatile private var running = initialRunning
+    @Volatile private var thermalThrottled = false
+    private var thermalPowerManager: PowerManager? = null
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var ready = false
     private var width = initialWidth.coerceAtLeast(1)
     private var height = initialHeight.coerceAtLeast(1)
@@ -84,10 +91,13 @@ internal class ArtworkGlRenderer(
     private var uploadedArtwork: ImageBitmap? = null
     private var uploadedTrack: String? = null
     private var transition = 1f
+    private var waveAwaitingDistinctArtwork = false
     private var time = 0f
     private var low = 0f
     private var mid = 0f
     private var high = 0f
+    private var lastAudioScale = 1f
+    @Volatile private var activeAudioFramesRemaining = 0
     private val audioMotion = BackgroundMotionPolicy()
     private val frameClock = ArtworkFrameClock()
     private var nextFrameTime = 0L
@@ -106,6 +116,11 @@ internal class ArtworkGlRenderer(
     private var delivered = false
     private val uniformLocations = HashMap<Int, MutableMap<String, Int>>()
     private var preBlurKernel = GaussianKernel(1f, floatArrayOf())
+    private val poolLock = Any()
+    private val bitmapPool = ArrayDeque<Bitmap>(MAX_POOLED_FRAMES)
+    private var poolWidth = 0
+    private var poolHeight = 0
+    private var poolAllocated = 0
 
     private val frame = object : Runnable {
         override fun run() {
@@ -115,12 +130,18 @@ internal class ArtworkGlRenderer(
                 input?.let { draw(it) }
                 renderCpuNanos += android.os.Debug.threadCpuTimeNanos() - cpuStart
                 if (frameIndex % 120L == 0L && input != null) {
-                    Log.d(TAG, "frame=$frameIndex time=$time low=$low mid=$mid high=$high size=${width}x$height cpuMs=${renderCpuNanos / (frameIndex + 1) / 1_000_000.0} readback=pbo")
+                    Log.d(TAG, "frame=$frameIndex time=$time low=$low mid=$mid high=$high scale=$lastAudioScale size=${width}x$height cpuMs=${renderCpuNanos / (frameIndex + 1) / 1_000_000.0} thermal=$thermalThrottled readback=pbo")
                 }
                 // A monotonic target avoids adding draw duration to every frame interval.
                 frameIndex++
-                nextFrameTime = max(nextFrameTime + if (frameIndex % 3L == 0L) 16L else 17L, SystemClock.uptimeMillis() + 1L)
-                if (!released && running && (input?.let { it.playing && !it.reducedMotion } == true || transition < 1f)) {
+                val delayMs = ArtworkFramePacingPolicy.frameDelayMillis(
+                    frameIndex,
+                    transition,
+                    activeAudioFramesRemaining > 0,
+                    thermalThrottle = thermalThrottled,
+                )
+                nextFrameTime = max(nextFrameTime + delayMs, SystemClock.uptimeMillis() + 1L)
+                if (!released && running && input?.let { ArtworkFramePacingPolicy.shouldContinue(it.playing, it.reducedMotion, transition) } == true) {
                     handler.postAtTime(this, max(SystemClock.uptimeMillis() + 1L, nextFrameTime))
                 }
             } catch (failure: Exception) {
@@ -137,7 +158,7 @@ internal class ArtworkGlRenderer(
                     initialize()
                     ready = true
                     nextFrameTime = SystemClock.uptimeMillis()
-                    if (running) handler.post(frame) else input?.let { draw(it) }
+                    if (running) handler.post(frame) else input?.let { drawSafely(it) }
                 } catch (failure: Exception) {
                     Log.e(TAG, "Artwork renderer initialization failed", failure)
                     release()
@@ -146,20 +167,41 @@ internal class ArtworkGlRenderer(
         }
     }
 
-    fun update(artwork: ImageBitmap, bands: List<Float>, playing: Boolean, dark: Boolean, reducedMotion: Boolean, trackKey: String? = null, backgroundAudio: BackgroundAudioFrame = BackgroundAudioFrame.SILENT) {
+    fun update(artwork: ImageBitmap, bands: List<Float> = emptyList(), playing: Boolean, dark: Boolean, reducedMotion: Boolean, trackKey: String? = null, backgroundAudio: BackgroundAudioFrame = BackgroundAudioFrame.SILENT) {
         if (released) return
         val previous = input
-        if (previous != null && previous.artwork === artwork && previous.bands === bands &&
+        if (previous != null && previous.artwork === artwork &&
             previous.playing == playing && previous.dark == dark && previous.reducedMotion == reducedMotion && previous.trackKey == trackKey && previous.backgroundAudio == backgroundAudio) return
-        input = Input(artwork, bands, playing, dark, reducedMotion, trackKey, backgroundAudio)
-        val staticFrameChanged = previous == null || previous.artwork !== artwork || previous.dark != dark ||
-            previous.reducedMotion != reducedMotion || previous.playing != playing || previous.trackKey != trackKey
-        if (staticFrameChanged) handler.post {
-            if (ready && !released && running) {
-                handler.removeCallbacks(frame)
-                frameClock.reset()
-                nextFrameTime = SystemClock.uptimeMillis()
-                handler.post(frame)
+        input = Input(artwork, emptyList(), playing, dark, reducedMotion, trackKey, backgroundAudio)
+        val staticVisualChanged = previous == null || previous.artwork !== artwork || previous.dark != dark ||
+            previous.reducedMotion != reducedMotion || previous.trackKey != trackKey
+        val staticFrameChanged = staticVisualChanged || previous.playing != playing
+        val audioWoke = previous != null && playing && !reducedMotion &&
+            previous.backgroundAudio.timestampNanos != backgroundAudio.timestampNanos &&
+            backgroundAudio.level > 1f
+        if (staticFrameChanged) {
+            handler.post {
+                if (ready && !released) {
+                    if (running) {
+                        handler.removeCallbacks(frame)
+                        frameClock.reset()
+                        nextFrameTime = SystemClock.uptimeMillis()
+                        handler.post(frame)
+                    } else if (staticVisualChanged || !delivered) {
+                        input?.let { drawSafely(it) }
+                    }
+                }
+            }
+        } else if (audioWoke && activeAudioFramesRemaining == 0 && !thermalThrottled) {
+            handler.post {
+                if (ready && !released && running && activeAudioFramesRemaining == 0) {
+                    val nowUptime = SystemClock.uptimeMillis()
+                    if (nextFrameTime - nowUptime > 18L) {
+                        handler.removeCallbacks(frame)
+                        nextFrameTime = nowUptime
+                        handler.post(frame)
+                    }
+                }
             }
         }
     }
@@ -262,13 +304,39 @@ internal class ArtworkGlRenderer(
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.capacity() * 4, quad, GLES30.GL_STATIC_DRAW)
         createPinchMesh()
         allocateTexture(textures[BLENDED_TEXTURE], ARTWORK_SIZE, ARTWORK_SIZE)
+        bindTexture(0, textures[BLENDED_TEXTURE])
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
         attach(framebuffers[BLEND], textures[BLENDED_TEXTURE])
         hasLut = loadLut()
         check(hasLut) { "Artwork color LUT is missing or malformed" }
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_BLEND)
         check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GLES setup failed" }
-        Log.d(TAG, "created size=${width}x$height lut=$hasLut")
+        registerThermalListener()
+        Log.d(TAG, "created size=${width}x$height lut=$hasLut thermal=$thermalThrottled")
+    }
+
+    private fun registerThermalListener() {
+        runCatching {
+            val manager = context.getSystemService(PowerManager::class.java) ?: return
+            thermalThrottled = ArtworkFramePacingPolicy.shouldThrottleForThermalStatus(manager.currentThermalStatus)
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                thermalThrottled = ArtworkFramePacingPolicy.shouldThrottleForThermalStatus(status)
+            }
+            manager.addThermalStatusListener({ it.run() }, listener)
+            thermalPowerManager = manager
+            thermalListener = listener
+        }
+    }
+
+    private fun unregisterThermalListener() {
+        val listener = thermalListener
+        val manager = thermalPowerManager
+        thermalListener = null
+        thermalPowerManager = null
+        if (listener != null && manager != null) {
+            runCatching { manager.removeThermalStatusListener(listener) }
+        }
     }
 
     private fun draw(state: Input) {
@@ -278,9 +346,9 @@ internal class ArtworkGlRenderer(
         // Texture upload does not consume the beginning of the visible transition.
         val dt = frameClock.step(SystemClock.elapsedRealtimeNanos())
         if (artworkChanged || trackChanged) {
-            val restart = ArtworkTransitionPolicy.restart(uploadedArtwork != null && hasPresented,
+            val restart = running && ArtworkTransitionPolicy.restart(uploadedArtwork != null && hasPresented,
                 artworkChanged, trackChanged, !state.trackKey.isNullOrEmpty(), transition >= 1f)
-            uploadArtwork(state.artwork, restart)
+            uploadArtwork(state.artwork, artworkChanged, restart)
             uploadedTrack = state.trackKey
         }
         // Pause freezes artwork motion; accessibility disables it instead of merely slowing it.
@@ -288,14 +356,36 @@ internal class ArtworkGlRenderer(
         transition = if (state.reducedMotion) 1f else if (artworkChanged) transition else
             (transition + dt / if (artworkBlend) ArtworkBlendTiming.SECONDS else 1.45f).coerceAtMost(1f)
         if (artworkBlend) blendArtwork(ArtworkBlendTiming.amount(transition))
-        if (!state.playing || state.reducedMotion || trackChanged) audioMotion.reset()
-        // Independent analyzer report: the album spectrum's adaptive gain never drives this.
-        val powers = audioMotion.update(
-            if (state.playing && !state.reducedMotion) state.backgroundAudio else BackgroundAudioFrame.SILENT,
-            dt, SystemClock.elapsedRealtimeNanos())
-        low = powers.low
-        mid = powers.mid
-        high = powers.high
+        if (state.reducedMotion || trackChanged) {
+            audioMotion.reset()
+            low = 0f
+            mid = 0f
+            high = 0f
+            lastAudioScale = 1f
+            activeAudioFramesRemaining = 0
+        } else if (state.playing) {
+            // Independent analyzer report: the album spectrum's adaptive gain never drives this.
+            val powers = audioMotion.update(
+                state.backgroundAudio,
+                dt,
+                SystemClock.elapsedRealtimeNanos(),
+            )
+            low = powers.low
+            mid = powers.mid
+            high = powers.high
+        } else {
+            activeAudioFramesRemaining = 0
+        }
+        val currentAudioScale = 1f + .33f * (low * .9f + mid * .1f).pow(2)
+        if (state.playing && !state.reducedMotion && abs(currentAudioScale - lastAudioScale) >= 0.0015f) {
+            activeAudioFramesRemaining = 15
+            lastAudioScale = currentAudioScale
+        } else if (activeAudioFramesRemaining > 0) {
+            activeAudioFramesRemaining--
+            lastAudioScale = currentAudioScale
+        } else {
+            lastAudioScale = currentAudioScale
+        }
         rotateArtwork(state)
         blur(framebuffers[BLUR], textures[ROTATED_TEXTURE], 1f / targetWidth, 0f)
         blur(framebuffers[PINCH], textures[HORIZONTAL_TEXTURE], 0f, 1f / targetHeight)
@@ -306,12 +396,11 @@ internal class ArtworkGlRenderer(
             0f, 1f / postHeight, postVerticalKernel)
         present(state, artworkChanged)
         if (frameIndex == 0L) check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GLES first draw failed" }
-        check(EGL14.eglSwapBuffers(display, eglSurface)) { "EGL swap failed: ${EGL14.eglGetError()}" }
     }
 
     private fun resizeTargets() {
-        val newWidth = (width / 4).coerceAtLeast(1)
-        val newHeight = (height / 4).coerceAtLeast(1)
+        val newWidth = (width / PRE_DOWNSAMPLE).coerceAtLeast(1)
+        val newHeight = (height / PRE_DOWNSAMPLE).coerceAtLeast(1)
         val newPostWidth = (width / POST_DOWNSAMPLE).coerceAtLeast(1)
         val newPostHeight = (height / POST_DOWNSAMPLE).coerceAtLeast(1)
         if (targetWidth == newWidth && targetHeight == newHeight &&
@@ -347,8 +436,9 @@ internal class ArtworkGlRenderer(
         }
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         hasPresented = false
+        waveAwaitingDistinctArtwork = false
         if (!artworkBlend) transition = 1f
-        val sigma = (if (width > height) 120f else 85f) * density / 4f
+        val sigma = (if (width > height) 120f else 85f) * density / PRE_DOWNSAMPLE
         val stride = max(1f, 3f * sigma / 32f)
         val raw = FloatArray(32) { i -> exp(-.5f * ((i + 1) * stride).pow(2) / (sigma * sigma)) }
         val total = 1f + 2f * raw.sum()
@@ -365,7 +455,7 @@ internal class ArtworkGlRenderer(
         Log.d(TAG, "postGaussian sigmaDp=$postBlurDp size=${postWidth}x$postHeight taps=${postHorizontalKernel.tapCount}/${postVerticalKernel.tapCount}")
     }
 
-    private fun uploadArtwork(artwork: ImageBitmap, restartTransition: Boolean) {
+    private fun uploadArtwork(artwork: ImageBitmap, artworkChanged: Boolean, restartTransition: Boolean) {
         val source = artwork.asAndroidBitmap()
         val copy = checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false))
         val size = max(copy.width, copy.height)
@@ -386,17 +476,28 @@ internal class ArtworkGlRenderer(
                 upload(textures[PREVIOUS_TEXTURE], bitmap)
                 transition = 1f
             }
-        } else if (uploadedArtwork == null || !hasPresented) {
-            transition = 1f
-        } else if (restartTransition) {
-            // Save the visible composite, including an interrupted wave, before replacing the source.
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[PRESENTED])
-            bindTexture(0, textures[SNAPSHOT_TEXTURE])
-            GLES30.glCopyTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 0, 0,
-                postWidth, postHeight, 0)
-            directionIndex = (directionIndex + 1) % 4
-            transition = 0f
-            Log.d(TAG, "trackWave direction=$directionIndex duration=1450ms")
+        } else {
+            val waveResolution = ArtworkTransitionPolicy.resolveWaveUpload(
+                hasPresentedArtwork = uploadedArtwork != null && hasPresented,
+                running = running,
+                artworkChanged = artworkChanged,
+                restartTransition = restartTransition,
+                awaitingDistinctArtwork = waveAwaitingDistinctArtwork,
+                currentTransition = transition,
+            )
+            if (restartTransition && uploadedArtwork != null && hasPresented && running) {
+                // Save the visible composite, including an interrupted wave, before replacing the source.
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[PRESENTED])
+                bindTexture(0, textures[SNAPSHOT_TEXTURE])
+                GLES30.glCopyTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 0, 0,
+                    postWidth, postHeight, 0)
+                directionIndex = (directionIndex + 1) % 4
+                Log.d(TAG, "trackWave direction=$directionIndex duration=1450ms awaitingCover=${waveResolution.awaitingDistinctArtwork}")
+            } else if (waveResolution.transition == 0f && !waveResolution.awaitingDistinctArtwork) {
+                Log.d(TAG, "trackWave restarted on decoded cover direction=$directionIndex duration=1450ms")
+            }
+            transition = waveResolution.transition
+            waveAwaitingDistinctArtwork = waveResolution.awaitingDistinctArtwork
         }
         if (!artworkBlend) upload(textures[PREVIOUS_TEXTURE], bitmap)
         upload(textures[CURRENT_TEXTURE], bitmap)
@@ -417,6 +518,9 @@ internal class ArtworkGlRenderer(
         uniform1i(program, "currentArtwork", 1)
         uniform1f(program, "transitionMix", amount)
         drawQuad()
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        bindTexture(0, textures[BLENDED_TEXTURE])
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
     }
 
     private fun rotateArtwork(state: Input) {
@@ -573,9 +677,36 @@ internal class ArtworkGlRenderer(
         }
     }
 
+    fun recycleFrame(bitmap: Bitmap?) {
+        if (bitmap == null || bitmap.isRecycled) return
+        synchronized(poolLock) {
+            if (!released && bitmap.isMutable &&
+                bitmap.width == poolWidth && bitmap.height == poolHeight &&
+                bitmapPool.size < MAX_POOLED_FRAMES && bitmapPool.none { it === bitmap }) {
+                bitmapPool.addLast(bitmap)
+            }
+        }
+    }
+
+    private fun acquireFrameBitmap(): Bitmap? {
+        synchronized(poolLock) {
+            if (released || postWidth <= 0 || postHeight <= 0) return null
+            if (poolWidth != postWidth || poolHeight != postHeight) {
+                bitmapPool.clear()
+                poolWidth = postWidth
+                poolHeight = postHeight
+                poolAllocated = 0
+            }
+            bitmapPool.removeFirstOrNull()?.let { if (!it.isRecycled) return it }
+            if (poolAllocated >= MAX_POOLED_FRAMES) return null
+            poolAllocated++
+        }
+        return Bitmap.createBitmap(postWidth, postHeight, Bitmap.Config.ARGB_8888)
+    }
+
     private fun publishPixels(pixels: java.nio.Buffer, artwork: ImageBitmap, changed: Boolean) {
+        val bitmap = acquireFrameBitmap() ?: return
         pixels.position(0)
-        val bitmap = Bitmap.createBitmap(postWidth, postHeight, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(pixels)
         onFrame(bitmap, artwork, changed)
     }
@@ -621,38 +752,41 @@ internal class ArtworkGlRenderer(
         val pair = shapes.getJSONArray(if (meshWide) "wide" else "compact").getJSONObject(meshIndex)
         val from = pair.getJSONArray("from")
         val to = pair.getJSONArray("to")
-        check(from.length() == (divisions + 1) * (divisions + 1) && from.length() == to.length())
-        // The extracted control points retain their original displacement. Two subdivisions
-        // refine each cell before the two geometric states interpolate in the vertex shader.
-        val subdivisions = 4
-        val steps = divisions * subdivisions
-        val values = ArrayList<Float>(steps * steps * 6 * 6)
-        fun coordinate(x: Int, y: Int, destination: Boolean, axis: Int): Float {
-            val points = if (destination) to else from
-            val cellX = (x / subdivisions).coerceAtMost(divisions - 1)
-            val cellY = (y / subdivisions).coerceAtMost(divisions - 1)
-            val tx = (x - cellX * subdivisions).toFloat() / subdivisions
-            val ty = (y - cellY * subdivisions).toFloat() / subdivisions
-            val index = cellY * (divisions + 1) + cellX
-            val p00 = points.getJSONArray(index).getDouble(axis).toFloat()
-            val p10 = points.getJSONArray(index + 1).getDouble(axis).toFloat()
-            val p01 = points.getJSONArray(index + divisions + 1).getDouble(axis).toFloat()
-            val p11 = points.getJSONArray(index + divisions + 2).getDouble(axis).toFloat()
-            val top = p00 + (p10 - p00) * tx
-            val bottom = p01 + (p11 - p01) * tx
-            return (top + (bottom - top) * ty) * 2f - 1f
+        val count = (divisions + 1) * (divisions + 1)
+        check(from.length() == count && from.length() == to.length())
+        val fromGrid = FloatArray(count * 2)
+        val toGrid = FloatArray(count * 2)
+        for (i in 0 until count) {
+            val f = from.getJSONArray(i)
+            val t = to.getJSONArray(i)
+            fromGrid[i * 2] = f.getDouble(0).toFloat()
+            fromGrid[i * 2 + 1] = f.getDouble(1).toFloat()
+            toGrid[i * 2] = t.getDouble(0).toFloat()
+            toGrid[i * 2 + 1] = t.getDouble(1).toFloat()
         }
-        fun vertex(x: Int, y: Int) {
-            values.addAll(listOf(x.toFloat() / steps, y.toFloat() / steps,
-                coordinate(x, y, false, 0), coordinate(x, y, false, 1),
-                coordinate(x, y, true, 0), coordinate(x, y, true, 1)))
+        // Matches iOS 27 PinchRenderer's CAMeshTransform.subdividedMesh(2): two Catmull-Clark
+        // subdivision passes produce C2-smooth interior warps while preserving the boundary hull.
+        val subdividedFrom = subdividePinchGrid(fromGrid, divisions, levels = 2)
+        val subdividedTo = subdividePinchGrid(toGrid, divisions, levels = 2)
+        val steps = divisions * 4
+        val stride = steps + 1
+        val values = FloatArray(steps * steps * 6 * 6)
+        var cursor = 0
+        fun emitVertex(x: Int, y: Int) {
+            val idx = (y * stride + x) * 2
+            values[cursor++] = x.toFloat() / steps
+            values[cursor++] = y.toFloat() / steps
+            values[cursor++] = subdividedFrom[idx] * 2f - 1f
+            values[cursor++] = subdividedFrom[idx + 1] * 2f - 1f
+            values[cursor++] = subdividedTo[idx] * 2f - 1f
+            values[cursor++] = subdividedTo[idx + 1] * 2f - 1f
         }
         for (y in 0 until steps) for (x in 0 until steps) {
-            vertex(x, y); vertex(x + 1, y); vertex(x, y + 1)
-            vertex(x + 1, y); vertex(x + 1, y + 1); vertex(x, y + 1)
+            emitVertex(x, y); emitVertex(x + 1, y); emitVertex(x, y + 1)
+            emitVertex(x + 1, y); emitVertex(x + 1, y + 1); emitVertex(x, y + 1)
         }
-        val vertices = floats(values.toFloatArray())
-        meshVertexCount = values.size / 6
+        val vertices = floats(values)
+        meshVertexCount = cursor / 6
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshBuffer)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.capacity() * 4, vertices, GLES30.GL_STATIC_DRAW)
     }
@@ -774,6 +908,7 @@ internal class ArtworkGlRenderer(
     }
 
     private fun cleanup() {
+        unregisterThermalListener()
         if (display != EGL14.EGL_NO_DISPLAY && eglContext != EGL14.EGL_NO_CONTEXT) {
             if (eglSurface != EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(display, eglSurface, eglSurface, eglContext)) {
                 clearReadbacks()
@@ -790,6 +925,10 @@ internal class ArtworkGlRenderer(
         }
         if (display != EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(display)
         EGL14.eglReleaseThread()
+        synchronized(poolLock) {
+            bitmapPool.clear()
+            poolAllocated = 0
+        }
         input = null
         uploadedArtwork = null
         uploadedTrack = null
@@ -800,10 +939,13 @@ internal class ArtworkGlRenderer(
     companion object {
         private const val TAG = "ZHIColorBackdrop"
         private const val ARTWORK_SIZE = 512
+        private const val PRE_DOWNSAMPLE = 8
         private const val POST_DOWNSAMPLE = 8
-        // The original pre-warp blur already removes artwork detail. This final pass only
-        // softens deformation edges; a second 32dp wash erased too much moving color contrast.
-        private const val POST_SIGMA_DP = 18f
+        private const val MAX_POOLED_FRAMES = 5
+        // Pre-warp Gaussian blur already softens the artwork and Catmull-Clark pinch subdivision
+        // removes bilinear fold creases; keep only a light anti-aliasing post pass (matching iOS 27's
+        // crisp moving color contrast while reducing GPU fragment work).
+        private const val POST_SIGMA_DP = 6f
         private const val MAX_POST_TAP_PAIRS = 64
         private const val BLEND = 0
         private const val ROTATE = 1
@@ -832,6 +974,82 @@ internal class ArtworkGlRenderer(
 
         private fun floats(values: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(values.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().put(values).apply { position(0) }
+
+        /**
+         * Applies [levels] rounds of Catmull-Clark quad subdivision to a flattened (n+1)x(n+1)
+         * 2D control-point grid, matching CoreAnimation's CAMeshTransform.subdividedMesh(levels).
+         */
+        internal fun subdividePinchGrid(grid: FloatArray, divisions: Int, levels: Int): FloatArray {
+            var current = grid
+            var n = divisions
+            repeat(levels) {
+                val srcStride = n + 1
+                val dstN = n * 2
+                val dstStride = dstN + 1
+                val next = FloatArray(dstStride * dstStride * 2)
+                fun src(x: Int, y: Int, axis: Int): Float = current[(y * srcStride + x) * 2 + axis]
+                fun dstIdx(x: Int, y: Int, axis: Int): Int = (y * dstStride + x) * 2 + axis
+                // 1. Face points (odd, odd)
+                for (j in 0 until n) for (i in 0 until n) for (a in 0..1) {
+                    next[dstIdx(2 * i + 1, 2 * j + 1, a)] =
+                        0.25f * (src(i, j, a) + src(i + 1, j, a) + src(i, j + 1, a) + src(i + 1, j + 1, a))
+                }
+                // 2. Horizontal edge points (odd x, even y)
+                for (j in 0..n) for (i in 0 until n) for (a in 0..1) {
+                    next[dstIdx(2 * i + 1, 2 * j, a)] = if (j == 0 || j == n) {
+                        0.5f * (src(i, j, a) + src(i + 1, j, a))
+                    } else {
+                        0.25f * (
+                            src(i, j, a) + src(i + 1, j, a) +
+                                next[dstIdx(2 * i + 1, 2 * j - 1, a)] +
+                                next[dstIdx(2 * i + 1, 2 * j + 1, a)]
+                            )
+                    }
+                }
+                // 3. Vertical edge points (even x, odd y)
+                for (j in 0 until n) for (i in 0..n) for (a in 0..1) {
+                    next[dstIdx(2 * i, 2 * j + 1, a)] = if (i == 0 || i == n) {
+                        0.5f * (src(i, j, a) + src(i, j + 1, a))
+                    } else {
+                        0.25f * (
+                            src(i, j, a) + src(i, j + 1, a) +
+                                next[dstIdx(2 * i - 1, 2 * j + 1, a)] +
+                                next[dstIdx(2 * i + 1, 2 * j + 1, a)]
+                            )
+                    }
+                }
+                // 4. Vertex points (even, even)
+                for (j in 0..n) for (i in 0..n) for (a in 0..1) {
+                    val value = when {
+                        (i == 0 || i == n) && (j == 0 || j == n) -> src(i, j, a)
+                        j == 0 || j == n ->
+                            0.125f * src(i - 1, j, a) + 0.75f * src(i, j, a) + 0.125f * src(i + 1, j, a)
+                        i == 0 || i == n ->
+                            0.125f * src(i, j - 1, a) + 0.75f * src(i, j, a) + 0.125f * src(i, j + 1, a)
+                        else -> {
+                            val p = src(i, j, a)
+                            val q = 0.25f * (
+                                next[dstIdx(2 * i - 1, 2 * j - 1, a)] +
+                                    next[dstIdx(2 * i + 1, 2 * j - 1, a)] +
+                                    next[dstIdx(2 * i - 1, 2 * j + 1, a)] +
+                                    next[dstIdx(2 * i + 1, 2 * j + 1, a)]
+                                )
+                            val r = 0.25f * (
+                                0.5f * (p + src(i, j - 1, a)) +
+                                    0.5f * (p + src(i, j + 1, a)) +
+                                    0.5f * (p + src(i - 1, j, a)) +
+                                    0.5f * (p + src(i + 1, j, a))
+                                )
+                            0.25f * (q + 2f * r + p)
+                        }
+                    }
+                    next[dstIdx(2 * i, 2 * j, a)] = value
+                }
+                current = next
+                n = dstN
+            }
+            return current
+        }
 
         /** Solve x(t) for cubic-bezier(0, 0, .3, 1), then evaluate y(t). */
         private fun cubicTransition(x: Float): Float {
@@ -976,6 +1194,14 @@ internal class ArtworkGlRenderer(
             in vec2 uv;
             out vec4 color;
             void main() {
+                if(progress>=1.0) {
+                    vec3 incoming=texture(image,uv).rgb;
+                    float peak=max(max(incoming.r,incoming.g),incoming.b);
+                    float exposure=.24*(1.0-dark);
+                    incoming*=(1.0+exposure)/(1.0+exposure*peak);
+                    color=vec4(incoming,1.0);
+                    return;
+                }
                 vec2 d=normalize(direction);
                 float span=abs(d.x)+abs(d.y);
                 float position=dot(uv-.5,d)/span+.5;

@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -19,6 +21,7 @@ import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActiv
 import com.naivety.zhicolor.ui.theme.headerBlurSource
 import com.naivety.zhicolor.ui.theme.rememberHeaderBlurState
 import com.naivety.zhicolor.ui.theme.rememberHeaderBlurStyle
+import com.naivety.zhicolor.ui.theme.rememberHeaderForegroundColor
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.TopAppBar
@@ -44,16 +47,35 @@ fun AppListPage(
             containerColor = if (background == null && !artworkBackground) MiuixTheme.colorScheme.background else Color.Transparent,
             contentWindowInsets = WindowInsets.systemBars,
             topBar = {
-                TopAppBar(title = title, actions = actions, scrollBehavior = header,
-                    color = Color.Transparent, modifier = Modifier.headerBlur(blur, style))
+                val headerFg = rememberHeaderForegroundColor()
+                TopAppBar(
+                    title = title,
+                    actions = actions,
+                    scrollBehavior = header,
+                    color = Color.Transparent,
+                    titleColor = headerFg,
+                    largeTitleColor = headerFg,
+                    subtitleColor = headerFg.copy(alpha = 0.72f),
+                    modifier = Modifier.headerBlur(blur, style),
+                )
             },
         ) { safe ->
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().headerBlurSource(blur).nestedScroll(header.nestedScrollConnection),
-                contentPadding = PaddingValues(top = safe.calculateTopPadding() + 8.dp,
-                    bottom = safe.calculateBottomPadding() + bottomPadding + 20.dp),
-                content = content,
-            )
+            val listState = rememberLazyListState()
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().headerBlurSource(blur).nestedScroll(header.nestedScrollConnection),
+                    contentPadding = PaddingValues(top = safe.calculateTopPadding() + 8.dp,
+                        bottom = safe.calculateBottomPadding() + bottomPadding + 20.dp),
+                    content = content,
+                )
+                AppVerticalScrollbar(
+                    state = listState,
+                    topPadding = safe.calculateTopPadding() + 6.dp,
+                    bottomPadding = safe.calculateBottomPadding() + bottomPadding + 8.dp,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.os.Looper;
+import android.os.Process;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
@@ -19,7 +20,10 @@ public final class PlaybackCaptureProcess {
     public static final int MAGIC = 0x5a484950;
     public static final int MAGIC_V2 = 0x5a484951;
     private static final int RATE = 48000;
+    // Matches iOS 27 MPCProcessAudioTap (audioAnalysisRefreshRate = 30 -> exp2(ceil(log2(48000/30))) = 2048).
     private static final int FRAMES = 2048;
+    // Drain r_submix continuously in small chunks so FFT/IPC work never stalls DuplicatingThread.
+    private static final int READ_CHUNK_FRAMES = 512;
     public static void main(String[] args) {
         int exit = 0;
         try { run(Integer.parseInt(args[0]), Integer.parseInt(args[1])); }
@@ -73,36 +77,97 @@ public final class PlaybackCaptureProcess {
             }, "ZHIColor-capture-owner");
             endOfOwner.setDaemon(true); endOfOwner.start();
             record.startRecording();
-            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out));
+            final DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out));
             output.writeInt(MAGIC_V2); output.flush();
-            short[] pcm = new short[FRAMES * 2];
-            float[] left = new float[FRAMES], right = new float[FRAMES];
-            WaveformSpectrum fftLeft = new WaveformSpectrum(), fftRight = new WaveformSpectrum();
-            RawBackgroundSpectrum backgroundSpectrum = new RawBackgroundSpectrum();
-            File owner = new File("/proc/" + ownerPid);
-            while (running.get() && owner.exists()) {
-                int offset = 0;
-                while (offset < pcm.length && running.get()) {
-                    int read = record.read(pcm, offset, pcm.length - offset);
-                    if (read <= 0) { running.set(false); break; }
-                    offset += read;
+            final Object handoffLock = new Object();
+            final short[] latestSnapshot = new short[FRAMES * 2];
+            final long[] latestCapturedAtNanos = new long[1];
+            final boolean[] snapshotReady = new boolean[1];
+            final File owner = new File("/proc/" + ownerPid);
+            Thread analyzer = new Thread(() -> {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                short[] work = new short[FRAMES * 2];
+                float[] left = new float[FRAMES], right = new float[FRAMES];
+                WaveformSpectrum fftLeft = new WaveformSpectrum(), fftRight = new WaveformSpectrum();
+                RawBackgroundSpectrum backgroundSpectrum = new RawBackgroundSpectrum();
+                try {
+                    while (running.get()) {
+                        long capturedAtNanos;
+                        synchronized (handoffLock) {
+                            while (running.get() && !snapshotReady[0]) {
+                                handoffLock.wait();
+                            }
+                            if (!running.get()) break;
+                            System.arraycopy(latestSnapshot, 0, work, 0, work.length);
+                            capturedAtNanos = latestCapturedAtNanos[0];
+                            snapshotReady[0] = false;
+                        }
+                        float peak = 0f;
+                        for (int i = 0; i < FRAMES; i++) {
+                            left[i] = work[2 * i] / 32768f;
+                            right[i] = work[2 * i + 1] / 32768f;
+                            peak = Math.max(peak, Math.max(Math.abs(left[i]), Math.abs(right[i])));
+                        }
+                        WaveformSpectrum.Frame l = fftLeft.analyze(left, RATE * 1000);
+                        WaveformSpectrum.Frame r = fftRight.analyze(right, RATE * 1000);
+                        List<Float> lb = l.getBands(), rbands = r.getBands();
+                        for (int i = 0; i < 48; i++) output.writeFloat(powerMean(lb.get(i), rbands.get(i)));
+                        output.writeFloat(powerMean(l.getRms(), r.getRms())); output.writeFloat(peak);
+                        BackgroundAudioFrame background = backgroundSpectrum.analyzeStereo(left, right, RATE * 1000);
+                        output.writeFloat(background.getLow()); output.writeFloat(background.getMid()); output.writeFloat(background.getHigh());
+                        output.writeFloat(background.getLevel());
+                        output.writeLong(capturedAtNanos); output.flush();
+                    }
+                } catch (InterruptedException ignored) {
+                } catch (Throwable error) {
+                    if (running.get()) System.err.println("ZHIColor playback capture write: " + error);
+                } finally {
+                    running.set(false);
+                    try { sink.stop(); } catch (Exception ignored) {}
                 }
-                if (offset != pcm.length) break;
-                long capturedAtNanos = android.os.SystemClock.elapsedRealtimeNanos();
-                float peak = 0f;
-                for (int i = 0; i < FRAMES; i++) {
-                    left[i] = pcm[2 * i] / 32768f; right[i] = pcm[2 * i + 1] / 32768f;
-                    peak = Math.max(peak, Math.max(Math.abs(left[i]), Math.abs(right[i])));
+            }, "ZHIColor-capture-analyze");
+            analyzer.setDaemon(true);
+            analyzer.start();
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                short[] chunk = new short[READ_CHUNK_FRAMES * 2];
+                short[] accum = new short[FRAMES * 2];
+                int accumPos = 0;
+                while (running.get()) {
+                    int read = record.read(chunk, 0, chunk.length);
+                    if (read <= 0) {
+                        running.set(false);
+                        break;
+                    }
+                    int pos = 0;
+                    while (pos < read && running.get()) {
+                        int take = Math.min(accum.length - accumPos, read - pos);
+                        System.arraycopy(chunk, pos, accum, accumPos, take);
+                        accumPos += take;
+                        pos += take;
+                        if (accumPos == accum.length) {
+                            if (!owner.exists()) {
+                                running.set(false);
+                                break;
+                            }
+                            long capturedAtNanos = android.os.SystemClock.elapsedRealtimeNanos();
+                            synchronized (handoffLock) {
+                                System.arraycopy(accum, 0, latestSnapshot, 0, accum.length);
+                                latestCapturedAtNanos[0] = capturedAtNanos;
+                                snapshotReady[0] = true;
+                                handoffLock.notify();
+                            }
+                            accumPos = 0;
+                        }
+                    }
                 }
-                WaveformSpectrum.Frame l = fftLeft.analyze(left, RATE * 1000);
-                WaveformSpectrum.Frame r = fftRight.analyze(right, RATE * 1000);
-                List<Float> lb = l.getBands(), rbands = r.getBands();
-                for (int i = 0; i < 48; i++) output.writeFloat(powerMean(lb.get(i), rbands.get(i)));
-                output.writeFloat(powerMean(l.getRms(), r.getRms())); output.writeFloat(peak);
-                BackgroundAudioFrame background = backgroundSpectrum.analyzeStereo(left, right, RATE * 1000);
-                output.writeFloat(background.getLow()); output.writeFloat(background.getMid()); output.writeFloat(background.getHigh());
-                output.writeFloat(background.getLevel());
-                output.writeLong(capturedAtNanos); output.flush();
+            } finally {
+                running.set(false);
+                synchronized (handoffLock) {
+                    handoffLock.notifyAll();
+                }
+                try { sink.stop(); } catch (Exception ignored) {}
+                try { analyzer.join(500L); } catch (InterruptedException ignored) {}
             }
         } finally {
             running.set(false);

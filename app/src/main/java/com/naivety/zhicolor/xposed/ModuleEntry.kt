@@ -22,6 +22,8 @@ class ModuleEntry : XposedModule() {
         if (param.packageName != "com.android.systemui" || processName != "com.android.systemui") return
         runCatching { LockscreenMusicAppHook.install(this, param.classLoader) }
             .onFailure { Log.w(TAG, "lockscreen music app hook failed", it) }
+        runCatching { FluidCloudAudioAnimationHook.install(this, param.classLoader) }
+            .onFailure { Log.w(TAG, "fluid cloud audio hook failed", it) }
         // Each hook installs independently: an OEM method change must not prevent source startup.
         runCatching {
             hook(MediaController::class.java.getDeclaredMethod("getMetadata"))
@@ -86,8 +88,12 @@ class ModuleEntry : XposedModule() {
     }
 
     private fun startRuntime(app: Application) {
+        runCatching { FluidCloudAudioEngine.initialize(app) }
+            .onFailure { Log.w(TAG, "fluid cloud audio engine initialization failed", it) }
         runCatching { LockscreenMusicAppHook.initialize(app) }
             .onFailure { Log.w(TAG, "tool settings initialization failed", it) }
+        runCatching { FluidCloudAudioAnimationHook.initialize(app) }
+            .onFailure { Log.w(TAG, "fluid cloud audio initialization failed", it) }
         runCatching { SystemUIMediaBridge.initialize(app) }
             .onFailure { Log.w(TAG, "home media bridge initialization failed", it) }
         runCatching { LyriconBridgeRuntime.start(app) }

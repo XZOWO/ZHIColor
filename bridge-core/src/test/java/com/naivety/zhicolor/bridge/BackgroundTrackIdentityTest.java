@@ -47,4 +47,18 @@ public class BackgroundTrackIdentityTest {
         assertNotEquals(BackgroundTrackIdentity.key("other", null, null, "a;b", "c", null),
                 BackgroundTrackIdentity.key("other", null, null, "a", "b;c", null));
     }
+    @Test public void backdropLiveLyricIdentityPreservesIdlessTracksAcrossPlayersAndFormats() {
+        assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "读心术", "卓文萱", 260_300L, "仿佛我只须轻轻地闭上眼", "读心术", 260_300L));
+        assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", 269_000L, "故事的小黄花", "晴天 | 周杰伦", 269_000L));
+        assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", 269_000L, "晴天 - 周杰伦", "", 269_000L));
+        assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", 269_000L, " ", "晴天", 269_000L));
+        assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", 269_000L, "七里香", "周杰伦", 269_000L));
+        assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "读心术", "卓文萱", 260_300L, "仿佛我只须轻轻地闭上眼", "读心术", 180_000L));
+    }
 }

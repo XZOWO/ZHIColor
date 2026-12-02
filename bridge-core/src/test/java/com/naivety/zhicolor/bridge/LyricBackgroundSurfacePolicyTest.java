@@ -1,6 +1,7 @@
 package com.naivety.zhicolor.bridge;
 
 import android.graphics.drawable.Drawable;
+import android.view.Display;
 import android.view.ViewGroup;
 
 import org.junit.Test;
@@ -106,5 +107,28 @@ public class LyricBackgroundSurfacePolicyTest {
                 FakeControllerV2.class);
         assertEquals(Arrays.asList("e", "g", "h"),
                 v2Methods.stream().map(Method::getName).collect(Collectors.toList()));
+    }
+
+    @Test public void displayVisibleAllowsAwakeAndDozingButRejectsOffAndUnknown() {
+        assertTrue(LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_ON));
+        assertTrue(LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_DOZE));
+        assertTrue(LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_DOZE_SUSPEND));
+        assertTrue(LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_ON_SUSPEND));
+        assertFalse(LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_OFF));
+        assertFalse(LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_UNKNOWN));
+    }
+
+    @Test public void firstLockAodEnablesStaticVisibilityWithoutStartingContinuousRendering() {
+        boolean eligible = LyricBackgroundSurfacePolicy.visible(true, true, true);
+        assertFalse(LyricBackgroundSurfacePolicy.running(eligible, false, false));
+        assertTrue(LyricBackgroundSurfacePolicy.staticVisible(
+                eligible,
+                LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_DOZE)));
+        assertFalse(LyricBackgroundSurfacePolicy.staticVisible(
+                eligible,
+                LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_OFF)));
+        assertFalse(LyricBackgroundSurfacePolicy.staticVisible(
+                false,
+                LyricBackgroundSurfacePolicy.displayVisible(Display.STATE_DOZE)));
     }
 }

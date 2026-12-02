@@ -608,6 +608,21 @@ public final class LyricWaitingDotsPolicy {
             long positionMillis,
             boolean motionEnabled,
             boolean playbackAdvancing) {
+        return evaluateDots(startMillis, endMillis, positionMillis, motionEnabled, playbackAdvancing, false);
+    }
+
+    /**
+     * Evaluates AM 4-phase per-dot opacities and overall group breathing scale.
+     * When {@code preEntered} is true (e.g. morphed seamlessly from centered track-loading dots),
+     * the initial 0 -> 1 entry fade-in ramp is already complete so dots never dip toward zero.
+     */
+    public static DotFrameState evaluateDots(
+            long startMillis,
+            long endMillis,
+            long positionMillis,
+            boolean motionEnabled,
+            boolean playbackAdvancing,
+            boolean preEntered) {
         float[] opacities = new float[DOT_COUNT];
         float[] scales = new float[DOT_COUNT];
         if (positionMillis < startMillis || positionMillis >= endMillis) {
@@ -641,7 +656,7 @@ public final class LyricWaitingDotsPolicy {
 
         boolean anyVisible = false;
         if (elapsedS < breathTriggerS) {
-            double pausedAtStartFloor = (!playbackAdvancing && elapsedS < startS + 0.15) ? 1.0 : 0.0;
+            double pausedAtStartFloor = (preEntered || (!playbackAdvancing && elapsedS < startS + 0.15)) ? 1.0 : 0.0;
             float groupScale = evaluateOverallBreathScale(startS, breathTriggerS, elapsedS);
             for (int i = 0; i < DOT_COUNT; i++) {
                 double entryStart = startS + i * ENTRY_STAGGER_S;

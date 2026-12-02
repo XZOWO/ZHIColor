@@ -6,15 +6,28 @@ This project includes code adapted from:
   GPL-3.0. Portions of the home screen and lyric animations are adapted
   from this project.
 
-- ColorOS-Live-Lyrics-Bridge (Andrea-lyz), v4.4.0.
+- ColorOS-Live-Lyrics-Bridge (Andrea-lyz), v4.4.0 through v5.1.2 (commit 66f2ac3).
   Apache-2.0. Original copyrights remain with its contributors.
   Changes include package relocation, Lyricon integration,
-  settings, rendering, and compatibility adaptations.
+  settings, rendering, dynamic artwork playback runtime relocation,
+  app exclusion filter, background mode coordination, and compatibility adaptations.
+
+- ColorOS-Live-Lyrics-Providers (Andrea-lyz), tag artwork-provider-am-v1.0.7 (commit aaacba0).
+  Apache-2.0. Original copyrights remain with its contributors.
+  Dynamic artwork resolution engine, Apple Music catalog/HLS pipeline,
+  NetEase dynamic cover client, local video transcoder, OpenCC hanzi-t2s
+  conversion table (Apache-2.0), and contract AIDL/codec layer are integrated
+  in artwork-contract and artwork-engine under com.naivety.zhicolor.artwork.
 
 - Lyricon central (Proify, Tomakino), source from commit
   2bc34008b8a22c7261d33acceed7d708e23ef6d6, the 0.1.70 SDK period.
   Apache-2.0. Source headers and LICENSE are preserved in lyricon-central.
   Only the Gradle integration is adapted for this project.
+
+- LyricProvider (XZOWO/LyricProvider; upstream tomakino/LyricProvider).
+  Copyright 2026 Proify, Tomakino. Apache-2.0.
+  Plugin catalog icons and icon metadata are adapted from module
+  launcher resources.
 
 - Kyant AndroidLiquidGlass catalog, tag 1.0.6, commit
   896a94a3ade1cc1a940b92365f942a34971fecda.

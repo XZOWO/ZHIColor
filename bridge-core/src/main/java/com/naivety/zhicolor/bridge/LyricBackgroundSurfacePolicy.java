@@ -1,5 +1,6 @@
 package com.naivety.zhicolor.bridge;
 
+import android.view.Display;
 import android.view.ViewGroup;
 
 import java.lang.reflect.Field;
@@ -19,6 +20,19 @@ final class LyricBackgroundSurfacePolicy {
 
     static boolean running(boolean visible, boolean interactive, boolean displayOn) {
         return visible && interactive && displayOn;
+    }
+
+    /** True when the display is physically lit (awake or AOD dozing), false when off or unknown. */
+    static boolean displayVisible(int displayState) {
+        return displayState == Display.STATE_ON
+                || displayState == Display.STATE_DOZE
+                || displayState == Display.STATE_DOZE_SUSPEND
+                || displayState == Display.STATE_ON_SUSPEND;
+    }
+
+    /** True when a visible surface (awake or AOD) should display a static Apple backdrop frame. */
+    static boolean staticVisible(boolean eligible, boolean displayVisible) {
+        return eligible && displayVisible;
     }
 
     static Method findSectionBindMethod(

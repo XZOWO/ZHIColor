@@ -110,6 +110,7 @@ public final class WordLine {
     public boolean vocalVisible;
     public long vocalChangedAtMs;
     public boolean isWaitingDots;
+    public boolean waitingDotsPreEntered;
     public final ZhiToolLyricMotion.Value waitingDotsLayout = new ZhiToolLyricMotion.Value();
     public boolean waitingDotsLayoutInitialized;
     public int waitingDotsLayoutFocusIndex = Integer.MIN_VALUE;

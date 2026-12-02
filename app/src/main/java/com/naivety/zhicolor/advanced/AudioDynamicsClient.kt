@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class AudioDynamicsClient(
     context: Context,
     private val moduleUid: Int,
+    private val wantRawBackground: Boolean = true,
     private val onFrame: (List<Float>, Float, BackgroundAudioFrame) -> Unit,
 ) {
     private val app = context.applicationContext ?: context
@@ -28,7 +29,8 @@ internal class AudioDynamicsClient(
     private var request: PlaybackCaptureRequest? = null
     private var generation = 0L
     @Volatile private var released = false
-    private var lastFrameAt = 0L
+    private var lastRealFrameAt = 0L
+    private var lastWakeAt = 0L
     private val pending = AtomicReference<Frame?>(null)
 
     private data class Frame(val generation: Long, val sequence: Long, val timestamp: Long,
@@ -39,7 +41,7 @@ internal class AudioDynamicsClient(
         if (frame != null) {
             if (!released && request != null && AudioFramePolicy.accepts(generation, frame.generation,
                     SystemClock.elapsedRealtime(), frame.timestamp, frame.values, frame.loudness)) {
-                lastFrameAt = frame.timestamp
+                lastRealFrameAt = frame.timestamp
                 val background = BackgroundAudioFramePolicy.freshOrSilent(frame.background, SystemClock.elapsedRealtimeNanos())
                 onFrame(frame.values.toList(), frame.loudness, background)
             }
@@ -80,14 +82,22 @@ internal class AudioDynamicsClient(
             if (released || request == null) return
             if (connection == null) bind()
             renew()
-            main.postDelayed(this, 5_000L)
+            main.postDelayed(this, HEARTBEAT_MS)
         }
     }
     private val stale = object : Runnable {
         override fun run() {
             if (released || request == null) return
-            if (SystemClock.elapsedRealtime() - lastFrameAt > AudioFramePolicy.MAX_AGE_MS) silence()
-            main.postDelayed(this, 250L)
+            val now = SystemClock.elapsedRealtime()
+            val action = watchdogAction(now, lastRealFrameAt, lastWakeAt)
+            if (action.shouldWake) {
+                lastWakeAt = now
+                if (connection == null) bind() else renew()
+            }
+            if (action.shouldEmitQuiet) {
+                quiet()
+            }
+            main.postDelayed(this, STALE_CHECK_MS)
         }
     }
 
@@ -101,11 +111,12 @@ internal class AudioDynamicsClient(
             request = null
             disconnect()
         } else {
+            lastWakeAt = SystemClock.elapsedRealtime()
             if (connection == null) bind() else renew()
             main.removeCallbacks(heartbeat)
-            main.postDelayed(heartbeat, 5_000L)
+            main.postDelayed(heartbeat, HEARTBEAT_MS)
             main.removeCallbacks(stale)
-            main.postDelayed(stale, 250L)
+            main.postDelayed(stale, STALE_CHECK_MS)
         }
     }
 
@@ -130,15 +141,16 @@ internal class AudioDynamicsClient(
                 disconnect()
                 if (request != null && !released) {
                     main.postDelayed(heartbeat, 1_000L)
-                    main.postDelayed(stale, 250L)
+                    main.postDelayed(stale, STALE_CHECK_MS)
                 }
             }
             override fun onNullBinding(name: ComponentName) = onBindingDied(name)
         }
         connection = next
         val intent = Intent().setComponent(ComponentName(AudioDynamicsProtocol.PACKAGE, AudioDynamicsProtocol.SERVICE))
-        val bound = runCatching { app.bindService(intent, next, Context.BIND_AUTO_CREATE) }
-            .onFailure { Log.w(TAG, "Audio service binding unavailable", it) }.getOrDefault(false)
+        val bound = runCatching {
+            app.bindService(intent, next, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+        }.onFailure { Log.w(TAG, "Audio service binding unavailable", it) }.getOrDefault(false)
         if (!bound && connection === next) {
             connection = null
             // Context can retain its local dispatcher even when AMS rejects the binding.
@@ -148,7 +160,7 @@ internal class AudioDynamicsClient(
 
     private fun renew() {
         val current = request ?: return
-        send(if (protocolVersion >= 2) AudioDynamicsProtocol.UPDATE_V2 else AudioDynamicsProtocol.UPDATE) {
+        send(if (wantRawBackground && protocolVersion >= 2) AudioDynamicsProtocol.UPDATE_V2 else AudioDynamicsProtocol.UPDATE) {
             writeLong(generation)
             writeInt(current.sessionId)
             writeString(current.route)
@@ -198,8 +210,17 @@ internal class AudioDynamicsClient(
         finally { data.recycle() }
     }
 
+    private fun quiet() {
+        // Never overwrite lastRealFrameAt here: repeated 150ms zero-energy frames keep the
+        // receiver's timestamp fresh (< 500ms) so the envelope decays smoothly instead of
+        // hard-snapping brightness/scale in one frame, while wake attempts stay active.
+        val quietBackground = BackgroundAudioFrame.SILENT.copy(timestampNanos = SystemClock.elapsedRealtimeNanos())
+        onFrame(List(AudioFramePolicy.BAND_COUNT) { 0f }, 0f, quietBackground)
+    }
+
     private fun silence() {
-        lastFrameAt = 0L
+        lastRealFrameAt = 0L
+        lastWakeAt = 0L
         onFrame(List(AudioFramePolicy.BAND_COUNT) { 0f }, 0f, BackgroundAudioFrame.SILENT)
     }
 
@@ -224,5 +245,25 @@ internal class AudioDynamicsClient(
         disconnect()
         silence()
     }
-    private companion object { const val TAG = "ZHIColorAdvancedAudio" }
+
+    internal data class WatchdogAction(val shouldWake: Boolean, val shouldEmitQuiet: Boolean)
+
+    internal companion object {
+        private const val TAG = "ZHIColorAdvancedAudio"
+        const val HEARTBEAT_MS = 2_500L
+        const val STALE_CHECK_MS = 150L
+        const val STALL_WAKE_MS = 200L
+        const val QUIET_FALLBACK_MS = 350L
+
+        fun watchdogAction(nowMs: Long, lastRealFrameAtMs: Long, lastWakeAtMs: Long): WatchdogAction {
+            if (lastRealFrameAtMs <= 0L) {
+                val shouldWake = lastWakeAtMs <= 0L || nowMs - lastWakeAtMs >= STALL_WAKE_MS
+                return WatchdogAction(shouldWake = shouldWake, shouldEmitQuiet = false)
+            }
+            val stallAge = nowMs - lastRealFrameAtMs
+            val shouldWake = stallAge >= STALL_WAKE_MS && (lastWakeAtMs <= 0L || nowMs - lastWakeAtMs >= STALL_WAKE_MS)
+            val shouldEmitQuiet = stallAge >= QUIET_FALLBACK_MS
+            return WatchdogAction(shouldWake = shouldWake, shouldEmitQuiet = shouldEmitQuiet)
+        }
+    }
 }

@@ -339,6 +339,57 @@ public final class LyricLineExitPolicyTest {
         assertFalse(state.isExiting());
     }
 
+    @Test
+    public void fastForwardScrubSweepsPassedLineToCompletionOverAppleFinishDuration() {
+        LyricLineExitPolicy line = new LyricLineExitPolicy();
+        // Active partway through line [1000..3000]
+        line.sample(true, 1_500L, 100L, true, 3_000L, 300L, true, 1_000L, false);
+        assertEquals(1_500L, line.renderPosition());
+
+        // Scrubber drags forward fast past this line (+4500ms in 16ms) -> starts 500ms finish sweep.
+        line.sample(false, 6_000L, 116L, true, 3_000L, 300L, true, 1_000L, false);
+        assertTrue(line.isExiting());
+        assertEquals(LyricLineExitPolicy.APPLE_FINISH_LINE_PROGRESS_MS, line.exitDurationMillis());
+        assertEquals(1_500L, line.renderPosition());
+
+        // Scrubber keeps moving forward rapidly (+4000ms in 100ms): sweep continues uninterrupted!
+        line.sample(false, 10_000L, 216L, true, 3_000L, 300L, true, 1_000L, false);
+        assertTrue(line.isExiting());
+        assertTrue(line.renderPosition() > 1_500L && line.renderPosition() < 3_000L);
+
+        // Midpoint at +250ms should be ~50% through [1500..3000].
+        line.sample(false, 12_000L, 366L, true, 3_000L, 300L, true, 1_000L, false);
+        assertTrue(line.isExiting());
+        assertEquals(2_250L, line.renderPosition(), 5L);
+
+        // Finishes at +500ms at exact completion position.
+        line.sample(false, 12_000L, 616L, true, 3_000L, 300L, true, 1_000L, false);
+        assertFalse(line.isExiting());
+        assertEquals(3_000L, line.renderPosition());
+        assertEquals(0f, line.highlightAmount(), 0f);
+    }
+
+    @Test
+    public void fastScrubPassThroughSeedsSkippedUpperLineAndBackwardScrubResetsIt() {
+        LyricLineExitPolicy skippedUpper = new LyricLineExitPolicy();
+        // Skipped completely in one fast drag jump (never active beforehand).
+        skippedUpper.sample(false, 9_500L, 100L, true, 6_000L, 300L, true, 4_000L, true);
+        assertTrue(skippedUpper.isExiting());
+        assertEquals(LyricLineExitPolicy.APPLE_FINISH_LINE_PROGRESS_MS, skippedUpper.exitDurationMillis());
+        assertEquals(4_000L, skippedUpper.renderPosition());
+
+        // Advances smoothly halfway at +250ms even if later scrub frames arrive.
+        skippedUpper.sample(false, 11_000L, 350L, true, 6_000L, 300L, true, 4_000L, true);
+        assertTrue(skippedUpper.isExiting());
+        assertEquals(5_000L, skippedUpper.renderPosition(), 5L);
+
+        // Dragging backward before completion immediately extinguishes the upper line.
+        skippedUpper.sample(false, 3_500L, 380L, true, 6_000L, 300L, true, 4_000L, false);
+        assertFalse(skippedUpper.isExiting());
+        assertEquals(0f, skippedUpper.highlightAmount(), 0f);
+        assertEquals(3_500L, skippedUpper.renderPosition());
+    }
+
     private static LyricLineExitPolicy exiting() {
         LyricLineExitPolicy state = new LyricLineExitPolicy();
         state.sample(true, 990L, 0L, true, 1_320L, 300L);

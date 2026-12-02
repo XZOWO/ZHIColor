@@ -21,6 +21,7 @@ public final class WordEmphasisMotion {
     private final SpringChannel glyphMotion, glowMotion;
     private boolean initialized, running, languageKnown, languageAllowed, chineseLanguageAllowed;
     private boolean chineseTailEnabled = true;
+    private boolean allowScrubVelocity;
     private String previousLanguage;
     private long lastPosition, lastNow;
 
@@ -136,6 +137,10 @@ public final class WordEmphasisMotion {
         sample(position, now, selected, animate, sourceLanguage, true);
     }
 
+    public void setAllowScrubVelocity(boolean allowScrubVelocity) {
+        this.allowScrubVelocity = allowScrubVelocity;
+    }
+
     public void sample(long position, long now, boolean selected, boolean animate,
                        String sourceLanguage, boolean chineseTailEnabled) {
         this.chineseTailEnabled = chineseTailEnabled;
@@ -150,8 +155,9 @@ public final class WordEmphasisMotion {
         double elapsed = first ? 0d : (double) now - lastNow;
         double positionDelta = first ? 0d : (double) position - lastPosition;
         boolean continuous = !first && elapsed >= 0d && elapsed <= MAX_OBSERVATION_GAP_MS
-                && positionDelta >= -POSITION_JUMP_TOLERANCE_MS
-                && positionDelta <= Math.max(POSITION_JUMP_TOLERANCE_MS, elapsed + 160d);
+                && (allowScrubVelocity
+                        || (positionDelta >= -POSITION_JUMP_TOLERANCE_MS
+                                && positionDelta <= Math.max(POSITION_JUMP_TOLERANCE_MS, elapsed + 160d)));
         if (!animate || !continuous) {
             glyphMotion.clear(); glowMotion.clear();
             for (int word = 0; word < starts.length; word++) {

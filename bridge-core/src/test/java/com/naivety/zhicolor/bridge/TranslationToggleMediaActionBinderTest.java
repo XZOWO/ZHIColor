@@ -726,4 +726,26 @@ public class TranslationToggleMediaActionBinderTest {
         assertNull(updated.intentUriKey);
     }
 
+    @Test
+    public void removePublicTranslationActionIfPresentPreservesNativeFavoriteAndHeart() {
+        TranslationToggleMediaActionBinder binder = nativeBinder(new FakeHost());
+        FakeMediaButton button = new FakeMediaButton();
+        FakeMediaAction favorite = nativeAction("favorite");
+        FakeMediaAction translation = nativeAction(LyricInfoContract.ACTION_TOGGLE_TRANSLATION);
+        FakeMediaAction desktop = nativeAction("desktop_lyrics");
+        FakeMediaAction heart = nativeAction("heart");
+        button.ex.heartAction = heart;
+        button.ex.rule0CustomActions.addAll(List.of(favorite, translation, desktop));
+
+        assertTrue(binder.removePublicTranslationActionIfPresent(button));
+        assertEquals(List.of(favorite, desktop), button.ex.rule0CustomActions);
+        assertSame(heart, button.ex.heartAction);
+        assertEquals("favorite", favorite.contentDescription.toString());
+        assertEquals("heart", heart.contentDescription.toString());
+
+        assertFalse(binder.removePublicTranslationActionIfPresent(button));
+        assertEquals(List.of(favorite, desktop), button.ex.rule0CustomActions);
+        assertFalse(binder.removePublicTranslationActionIfPresent(null));
+    }
+
 }

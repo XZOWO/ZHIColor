@@ -14,6 +14,42 @@ class LyricSourceIdentityPolicyTest {
         assertFalse(LyricSourceIdentityPolicy.timedPayloadAvailable(song,"encoded","Next Song","Artist"))
         assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(song,"encoded","Old Song","Artist"))
     }
+    @Test fun netEaseLiveLyricInTitleKeepsTimedPayloadAvailableAndRejectsRealChanges() {
+        val netEaseSong=Song(
+            name="读心术",
+            artist="卓文萱",
+            lyrics=listOf(
+                RichLyricLine(begin=10_000L,end=14_000L,text="仿佛我只须轻轻地闭上眼",translation="Just closing my eyes")))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","仿佛我只须轻轻地闭上眼","读心术"))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","仿佛我只须轻轻地闭上眼","读心术 - 卓文萱"))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","仿佛我只须轻轻地闭上眼","卓文萱"))
+        assertFalse(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","阴天","莫文蔚"))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","仿佛我只须轻轻地闭上眼","读心术 | 卓文萱"))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","读心术 - 卓文萱","卓文萱"))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            netEaseSong,"encoded","","读心术"))
+    }
+    @Test fun selfTitledSongAcceptsOwnLyricLineAndRejectsDifferentTrackAndSwappedNumericArtist() {
+        val selfTitled=Song(
+            name="Bad Company",
+            artist="Bad Company",
+            lyrics=listOf(RichLyricLine(begin=10_000L,end=13_000L,text="Company always on the run")))
+        assertTrue(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            selfTitled,"encoded","Company always on the run","Bad Company","Bad Company"))
+        assertFalse(LyricSourceIdentityPolicy.timedPayloadAvailable(
+            selfTitled,"encoded","Feel Like Makin' Love","Bad Company","Bad Company"))
+        val numericArtistSong=Song(
+            name="Song",
+            artist="1975",
+            lyrics=listOf(RichLyricLine(begin=1_000L,end=2_000L,text="ordinary lyric")))
+        assertFalse(LyriconPayloadEncoder.matches(numericArtistSong,"1975","Song"))
+    }
     @Test fun incompleteMetadataAndMissingEncodingDoNotClaimAvailability() {
         assertFalse(LyricSourceIdentityPolicy.timedPayloadAvailable(song,"encoded",null,null))
         assertFalse(LyricSourceIdentityPolicy.timedPayloadAvailable(song,null,"Old Song","Artist"))

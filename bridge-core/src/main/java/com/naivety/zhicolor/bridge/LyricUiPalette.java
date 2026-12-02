@@ -37,18 +37,33 @@ final class LyricUiPalette {
     }
 
     static LyricUiPalette from(LyricUiConfig config) {
+        return from(config, "#FFFFFF");
+    }
+
+    static LyricUiPalette from(LyricUiConfig config, String baseColorHex) {
+        return from(config, baseColorHex, null, null, 1f);
+    }
+
+    static LyricUiPalette from(
+            LyricUiConfig config,
+            String baseColorHex,
+            String primaryColorOverrideHex,
+            String glowColorOverrideHex,
+            float glowScale) {
         LyricUiConfig safeConfig = config == null ? LyricUiConfig.defaults() : config;
+        String effectivePrimary = primaryColorOverrideHex != null ? primaryColorOverrideHex : safeConfig.primaryColor;
+        String effectiveGlow = glowColorOverrideHex != null ? glowColorOverrideHex : safeConfig.glowColor;
         return new LyricUiPalette(
-                LyricUiColors.inactive(safeConfig),
-                LyricUiColors.focusedInactive(safeConfig),
-                LyricUiColors.active(safeConfig),
-                LyricUiColors.played(safeConfig),
-                LyricUiColors.activeTranslation(safeConfig),
-                LyricUiColors.translationBase(safeConfig, false),
-                LyricUiColors.activeTranslationProgress(safeConfig),
-                LyricUiColors.glowShadow(safeConfig),
-                LyricUiColors.glowFill(safeConfig),
-                LyricUiColors.activeFeatherColors(safeConfig));
+                LyricUiColors.inactive(safeConfig, baseColorHex),
+                LyricUiColors.focusedInactive(safeConfig, baseColorHex),
+                LyricUiColors.active(safeConfig, effectivePrimary),
+                LyricUiColors.played(safeConfig, effectivePrimary),
+                LyricUiColors.activeTranslation(safeConfig, baseColorHex),
+                LyricUiColors.translationBase(safeConfig, false, baseColorHex),
+                LyricUiColors.activeTranslationProgress(safeConfig, effectivePrimary),
+                LyricUiColors.glowShadow(safeConfig, effectiveGlow, glowScale),
+                LyricUiColors.glowFill(safeConfig, effectivePrimary, glowScale),
+                LyricUiColors.activeFeatherColors(effectivePrimary));
     }
 
     int translationBase(boolean activeLine) {

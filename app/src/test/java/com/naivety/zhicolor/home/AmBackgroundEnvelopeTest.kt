@@ -71,4 +71,37 @@ class AmBackgroundEnvelopeTest {
         envelope.reset()
         assertEquals(zero, envelope.advance(1f / 60f))
     }
+
+    @Test fun subFrameFractionalStepsInterpolateSmoothlyAndRemainIdempotentAtZeroDt() {
+        val stepped = AmBackgroundEnvelope()
+        val smooth = AmBackgroundEnvelope()
+        repeat(4) {
+            stepped.submit(one)
+            smooth.submit(one)
+        }
+        val fullTick = stepped.advance(1f / 60f)
+        val halfTick = smooth.advance(1f / 120f)
+        assertTrue(halfTick.low > 0f && halfTick.low < fullTick.low)
+        assertEquals(halfTick, smooth.advance(0f))
+        assertEquals(fullTick.low, smooth.advance(1f / 120f).low, 0.00001f)
+    }
+
+    @Test fun promotionCadenceMatchesIos27OneTwentyHzReleaseAcrossAnyDisplayFps() {
+        fun decayAtRenderRate(ticksPerSecond: Double, renderFps: Int): BackgroundAudioPower {
+            val envelope = AmBackgroundEnvelope(ticksPerSecond)
+            repeat(4) { envelope.submit(one) }
+            repeat(renderFps) { envelope.advance(1f / renderFps) }
+            repeat(4) { envelope.submit(zero) }
+            // Advance 0.35s (between two 120 BPM beats)
+            val steps = (renderFps * 0.35f).toInt()
+            repeat(steps) { envelope.advance(1f / renderFps) }
+            return envelope.advance(0f)
+        }
+        val promo60 = decayAtRenderRate(AmBackgroundEnvelope.PROMOTION_TICKS_PER_SECOND, 60)
+        val promo120 = decayAtRenderRate(AmBackgroundEnvelope.PROMOTION_TICKS_PER_SECOND, 120)
+        val std60 = decayAtRenderRate(AmBackgroundEnvelope.DEFAULT_TICKS_PER_SECOND, 60)
+        assertEquals(promo60.low, promo120.low, 0.0001f)
+        assertEquals(promo60.mid, promo120.mid, 0.0001f)
+        assertTrue("120 Hz ProMotion cadence should release low-band beat faster than 60 Hz", promo60.low < std60.low - 0.15f)
+    }
 }

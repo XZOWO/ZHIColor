@@ -1,7 +1,6 @@
 package com.naivety.zhicolor.home
 
 import android.os.Build
-import com.naivety.zhicolor.BuildConfig
 import java.util.concurrent.TimeUnit
 
 object ColorOsVersion {
@@ -13,7 +12,7 @@ object ColorOsVersion {
     }
 }
 
-data class DeviceInfo(val device: String, val android: String, val colorOs: String, val appVersion: String)
+data class DeviceInfo(val device: String, val android: String, val colorOs: String)
 
 object DeviceInfoLoader {
     private val deviceInfo = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -21,7 +20,6 @@ object DeviceInfoLoader {
             device = "${Build.MANUFACTURER} ${Build.MODEL}",
             android = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             colorOs = ColorOsVersion.resolve(ColorOsVersion.keys.associateWith(::property)),
-            appVersion = "v${BuildConfig.VERSION_NAME}",
         )
     }
 

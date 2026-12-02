@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plg_section_updates">可更新</string>
+    <string name="plg_section_device_apps">本机应用</string>
+    <string name="plg_section_universal">通用插件</string>
+    <string name="plg_section_more">更多插件</string>
+    <string name="plg_update_all">全部更新</string>
+    <string name="plg_updates_summary">%1$d 个可更新</string>
+
+    <string name="plg_action_install">安装</string>
+    <string name="plg_action_update">更新</string>
+    <string name="plg_action_uninstall">卸载</string>
+    <string name="plg_action_uninstall_legacy">卸载旧版</string>
+    <string name="plg_action_close">关闭</string>
+
+    <string name="plg_state_installed">已安装</string>
+    <string name="plg_state_not_installed">未安装</string>
+    <string name="plg_state_ready">已就绪</string>
+    <string name="plg_state_unsupported">无专属插件</string>
+    <string name="plg_state_queued">等待中</string>
+    <string name="plg_state_installing">正在安装</string>
+    <string name="plg_state_uninstalling">正在卸载</string>
+    <string name="plg_download_progress">正在下载 %1$d%%</string>
+
+    <string name="plg_detail_package">包名</string>
+    <string name="plg_detail_installed_version">当前版本</string>
+    <string name="plg_detail_latest_version">最新版本</string>
+    <string name="plg_detail_legacy_notice">同时检测到旧包名版本</string>
+    <string name="plg_uninstall_confirm">确认卸载 %1$s？</string>
+
+    <string name="plg_installed_enable_lsposed">已安装，请在 LSPosed 中启用</string>
+    <string name="plg_updated">已更新</string>
+    <string name="plg_uninstalled">已卸载</string>
+    <string name="plg_uninstall_failed">卸载失败，请重试</string>
+    <string name="plg_update_all_done">更新完成</string>
+    <string name="plg_up_to_date">已是最新版本</string>
+
+    <string name="plg_err_invalid_apk">安装包与目标插件不匹配</string>
+    <string name="plg_err_downgrade">当前版本高于目标版本</string>
+    <string name="plg_err_signature">签名不匹配，请先卸载现有插件后重装</string>
+    <string name="plg_err_install_failed">安装未完成，请重试</string>
+
+    <string name="plg_name_apple_music">Apple Music</string>
+    <string name="plg_name_163_music">网易云音乐</string>
+    <string name="plg_name_qq_music">QQ 音乐</string>
+    <string name="plg_name_qq_music_hd">QQ 音乐 HD</string>
+    <string name="plg_name_kugou">酷狗音乐</string>
+    <string name="plg_name_kuwo">酷我音乐</string>
+    <string name="plg_name_qishui">汽水音乐</string>
+    <string name="plg_name_bodian">波点音乐</string>
+    <string name="plg_name_spotify">Spotify</string>
+    <string name="plg_name_lx">洛雪音乐</string>
+    <string name="plg_name_poweramp">Poweramp</string>
+    <string name="plg_name_music_free">MusicFree</string>
+    <string name="plg_name_splayer">SPlayer</string>
+    <string name="plg_name_gramophone">Gramophone</string>
+    <string name="plg_name_retro">Retro Music</string>
+    <string name="plg_name_symfonium">Symfonium</string>
+    <string name="plg_name_feiniu">飞牛音乐</string>
+    <string name="plg_name_cloud_provider">云歌词</string>
+</resources>

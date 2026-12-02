@@ -6,7 +6,7 @@ import org.junit.Test
 class SilentCapturePolicyTest {
     @Test fun sustainedDigitalSilenceTriggersOnlyOneAttempt() {
         val policy = SilentCapturePolicy()
-        repeat(23) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
+        repeat(69) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
         var attempts = 0
         repeat(100) { if (policy.observe(0f, 0f, 0.05f, 60)) attempts++ }
         assertEquals(1, attempts)
@@ -21,9 +21,14 @@ class SilentCapturePolicyTest {
     }
     @Test fun soundResetsTheSilenceWindow() {
         val policy = SilentCapturePolicy()
-        repeat(20) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
+        repeat(60) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
         assertFalse(policy.observe(.2f, .1f, .05f, 60))
-        repeat(20) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
+        repeat(60) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
+    }
+    @Test fun observedSignalPermanentlySuppressesLoopbackFallbackForSession() {
+        val policy = SilentCapturePolicy()
+        assertFalse(policy.observe(.2f, .1f, .05f, 60))
+        repeat(200) { assertFalse(policy.observe(0f, 0f, 0.05f, 60)) }
     }
     @Test fun pausedCallbacksAndInvalidTimeDoNotCountAsDigitalSilence() {
         val policy = SilentCapturePolicy()

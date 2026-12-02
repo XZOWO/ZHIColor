@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plg_section_updates">Updates</string>
+    <string name="plg_section_device_apps">Installed apps</string>
+    <string name="plg_section_universal">Universal plugins</string>
+    <string name="plg_section_more">More plugins</string>
+    <string name="plg_update_all">Update all</string>
+    <string name="plg_updates_summary">%1$d updates available</string>
+
+    <string name="plg_action_install">Install</string>
+    <string name="plg_action_update">Update</string>
+    <string name="plg_action_uninstall">Uninstall</string>
+    <string name="plg_action_uninstall_legacy">Uninstall legacy</string>
+    <string name="plg_action_close">Close</string>
+
+    <string name="plg_state_installed">Installed</string>
+    <string name="plg_state_not_installed">Not installed</string>
+    <string name="plg_state_ready">Ready</string>
+    <string name="plg_state_unsupported">No dedicated plugin</string>
+    <string name="plg_state_queued">Queued</string>
+    <string name="plg_state_installing">Installing</string>
+    <string name="plg_state_uninstalling">Uninstalling</string>
+    <string name="plg_download_progress">Downloading %1$d%%</string>
+
+    <string name="plg_detail_package">Package</string>
+    <string name="plg_detail_installed_version">Installed version</string>
+    <string name="plg_detail_latest_version">Latest version</string>
+    <string name="plg_detail_legacy_notice">Legacy package also installed</string>
+    <string name="plg_uninstall_confirm">Uninstall %1$s?</string>
+
+    <string name="plg_installed_enable_lsposed">Installed. Enable it in LSPosed.</string>
+    <string name="plg_updated">Updated</string>
+    <string name="plg_uninstalled">Uninstalled</string>
+    <string name="plg_uninstall_failed">Uninstall failed. Try again.</string>
+    <string name="plg_update_all_done">Updates installed</string>
+    <string name="plg_up_to_date">All plugins are up to date</string>
+
+    <string name="plg_err_invalid_apk">Package does not match the selected plugin</string>
+    <string name="plg_err_downgrade">Installed version is newer</string>
+    <string name="plg_err_signature">Signature mismatch. Uninstall the existing plugin and retry.</string>
+    <string name="plg_err_install_failed">Installation did not complete. Try again.</string>
+
+    <string name="plg_name_apple_music">Apple Music</string>
+    <string name="plg_name_163_music">NetEase Cloud Music</string>
+    <string name="plg_name_qq_music">QQ Music</string>
+    <string name="plg_name_qq_music_hd">QQ Music HD</string>
+    <string name="plg_name_kugou">Kugou Music</string>
+    <string name="plg_name_kuwo">Kuwo Music</string>
+    <string name="plg_name_qishui">Qishui Music</string>
+    <string name="plg_name_bodian">Bodian Music</string>
+    <string name="plg_name_spotify">Spotify</string>
+    <string name="plg_name_lx">LX Music</string>
+    <string name="plg_name_poweramp">Poweramp</string>
+    <string name="plg_name_music_free">MusicFree</string>
+    <string name="plg_name_splayer">SPlayer</string>
+    <string name="plg_name_gramophone">Gramophone</string>
+    <string name="plg_name_retro">Retro Music</string>
+    <string name="plg_name_symfonium">Symfonium</string>
+    <string name="plg_name_feiniu">Feiniu Music</string>
+    <string name="plg_name_cloud_provider">Cloud Lyrics</string>
+</resources>

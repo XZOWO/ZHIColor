@@ -7,11 +7,15 @@ import android.graphics.fonts.FontStyle;
 import java.io.File;
 
 /** Avoids OEM theme redirection of the sans-serif family alias. No font is downloaded. */
-final class AppleLyricTypeface {
-    private static Typeface regular, bold;
+public final class AppleLyricTypeface {
+    private static Typeface regular, medium, semibold, bold;
     private static boolean initialized;
 
-    static synchronized Typeface resolve(boolean strong) {
+    public static synchronized Typeface resolve(boolean strong) {
+        return resolveWeight(strong ? 700 : 400);
+    }
+
+    public static synchronized Typeface resolveWeight(int weight) {
         if (!initialized) {
             initialized = true;
             FontFamily latin = family(new String[]{"Roboto-Regular.ttf", "RobotoStatic-Regular.ttf",
@@ -22,12 +26,19 @@ final class AppleLyricTypeface {
             FontFamily primary = latin != null ? latin : chinese;
             if (primary != null) {
                 regular = make(primary, latin != null ? chinese : null, 400);
+                medium = make(primary, latin != null ? chinese : null, 500);
+                semibold = make(primary, latin != null ? chinese : null, 600);
                 bold = make(primary, latin != null ? chinese : null, 700);
             }
             if (regular == null) regular = Typeface.DEFAULT;
+            if (medium == null) medium = Typeface.create(regular, 500, false);
+            if (semibold == null) semibold = Typeface.create(regular, 600, false);
             if (bold == null) bold = Typeface.create(regular, Typeface.BOLD);
         }
-        return strong ? bold : regular;
+        if (weight >= 680) return bold;
+        if (weight >= 560) return semibold;
+        if (weight >= 460) return medium;
+        return regular;
     }
 
     private static Typeface make(FontFamily primary, FontFamily fallback, int weight) {

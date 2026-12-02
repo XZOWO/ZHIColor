@@ -9,6 +9,10 @@ import java.util.WeakHashMap;
 public final class LyricsRecyclerFieldAccessor {
     private static final String LEGACY_CURRENT_INDEX_FIELD = "n";
 
+    private static final Object LAYOUT_CACHE_LOCK = new Object();
+    private static final WeakHashMap<Class<?>, Boolean> COLOROS17_LAYOUT_CACHE =
+            new WeakHashMap<>();
+
     private final Object lock = new Object();
     private final WeakHashMap<Class<?>, WeakReference<Field>> currentIndexFields =
             new WeakHashMap<>();
@@ -89,8 +93,17 @@ public final class LyricsRecyclerFieldAccessor {
 
     /** Complete field fingerprint from the inspected SystemUIPlugin 17.000.002. */
     public static boolean isColorOs17Layout(Class<?> recyclerClass) {
+        if (recyclerClass == null) {
+            return false;
+        }
+        synchronized (LAYOUT_CACHE_LOCK) {
+            Boolean cached = COLOROS17_LAYOUT_CACHE.get(recyclerClass);
+            if (cached != null) {
+                return cached;
+            }
+        }
         Field phase = findInstanceField(recyclerClass, "w");
-        return hasExactInstanceField(recyclerClass, "c", int.class)
+        boolean matches = hasExactInstanceField(recyclerClass, "c", int.class)
                 && hasExactInstanceField(recyclerClass, "i", int.class)
                 && hasExactInstanceField(recyclerClass, "j", int.class)
                 && hasExactInstanceField(recyclerClass, "k", long.class)
@@ -99,6 +112,10 @@ public final class LyricsRecyclerFieldAccessor {
                 && phase != null
                 && phase.getType().isEnum()
                 && "LyricsSwitchPhase".equals(phase.getType().getSimpleName());
+        synchronized (LAYOUT_CACHE_LOCK) {
+            COLOROS17_LAYOUT_CACHE.put(recyclerClass, Boolean.valueOf(matches));
+        }
+        return matches;
     }
 
     private static boolean hasExactInstanceField(
@@ -111,13 +128,15 @@ public final class LyricsRecyclerFieldAccessor {
         Class<?> current = recyclerClass;
         while (current != null) {
             try {
-                Field field = current.getDeclaredField(name);
-                return Modifier.isStatic(field.getModifiers()) ? null : field;
-            } catch (NoSuchFieldException ignored) {
-                current = current.getSuperclass();
+                for (Field field : current.getDeclaredFields()) {
+                    if (name.equals(field.getName())) {
+                        return Modifier.isStatic(field.getModifiers()) ? null : field;
+                    }
+                }
             } catch (Throwable ignored) {
                 return null;
             }
+            current = current.getSuperclass();
         }
         return null;
     }

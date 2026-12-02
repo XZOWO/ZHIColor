@@ -4,7 +4,6 @@ import com.naivety.zhicolor.bridge.render.LyricTimingMode;
 import com.naivety.zhicolor.bridge.render.WordLine;
 import com.naivety.zhicolor.bridge.render.WordLyricModel;
 import com.naivety.zhicolor.bridge.render.WordRange;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import org.junit.Test;
@@ -12,10 +11,7 @@ import static org.junit.Assert.*;
 
 public final class OfficialLyricSecondaryControllerTest {
     private static Object renderer() throws Exception {
-        Class<?> type = Class.forName(LockscreenLyricsModule.class.getName() + "$OfficialLyricTextRenderer");
-        Constructor<?> constructor = type.getDeclaredConstructor();
-        constructor.setAccessible(true);
-        return constructor.newInstance();
+        return new OfficialLyricTextRenderer();
     }
 
     private static Object call(Object target, String name, Class<?>[] types, Object... args) throws Exception {

@@ -62,6 +62,7 @@ import com.naivety.zhicolor.bridge.render.WordEmphasisGeometry;
 import com.naivety.zhicolor.bridge.render.DrawFrame;
 import com.naivety.zhicolor.bridge.render.LineTimedProgress;
 import com.naivety.zhicolor.bridge.render.LineProgressLiftMotion;
+import com.naivety.zhicolor.bridge.render.LyricColorCrossfadeController;
 import com.naivety.zhicolor.bridge.render.LyricDrawLine;
 import com.naivety.zhicolor.bridge.render.LyricDrawLayoutEngine;
 import com.naivety.zhicolor.bridge.render.LyricSecondaryWindowPolicy;
@@ -115,6 +116,8 @@ import com.naivety.zhicolor.bridge.players.kuwo.KuWoMediaIdentityPolicy;
 import com.naivety.zhicolor.bridge.players.kuwo.KuWoPluginMediaModelReader;
 import com.naivety.zhicolor.bridge.players.kuwo.KuWoSameTrackLyricRetention;
 import com.naivety.zhicolor.bridge.players.kuwo.KuWoSystemUiRuntime;
+import com.naivety.zhicolor.bridge.systemui.artwork.ArtworkTrace;
+import com.naivety.zhicolor.bridge.systemui.artwork.DynamicArtworkRuntime;
 import com.naivety.zhicolor.bridge.systemui.lyrics.LyricsRecyclerFieldAccessor;
 import com.naivety.zhicolor.bridge.systemui.lyrics.LyricsRecyclerPolicy;
 import com.naivety.zhicolor.bridge.systemui.lyrics.SystemUiLoadLyricPolicy;
@@ -143,6 +146,10 @@ public final class LockscreenLyricsModule extends XposedModule {
     private static final String OPLUS_MEDIA_BLACKLIST_METHOD = "isInMediaBlackList";
     private static final String OPLUS_PLUGIN_CLASS_LOADER_CLASS =
             "com.android.systemui.shared.plugins.OPlusPluginClassLoader";
+    private static final String OPLUS_PLUGIN_FACTORY_CLASS =
+            "com.android.systemui.shared.plugins.PluginInstance$PluginFactory";
+    private static final String OPLUS_PLUGIN_FACTORY_CREATE_CLASS_LOADER_METHOD =
+            "createClassLoader";
     private static final String LYRICS_RECYCLER_VIEW_CLASS =
             "com.oplus.systemui.plugins.shared.template.component.media.view.LyricsRecyclerView";
     private static final String LYRICS_SWITCHER_VIEW_CLASS =
@@ -181,6 +188,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             "oplus-translation-button-image-bitmap";
     private static final String HOOK_ID_PLUGIN_CLASS_LOADER_CONSTRUCTOR =
             "oplus-word-plugin-classloader-constructor";
+    private static final String HOOK_ID_PLUGIN_CLASS_LOADER_FACTORY =
+            "oplus-word-plugin-classloader-factory";
     private static final String HOOK_ID_LYRICS_RECYCLER = "oplus-word-lyrics-recycler";
     private static final String HOOK_ID_MEDIA_SEEK_BAR = "oplus-word-media-seekbar";
     private static final String HOOK_ID_LYRICS_RECYCLER_NOTIFY_GUARD =
@@ -453,6 +462,60 @@ public final class LockscreenLyricsModule extends XposedModule {
                     LockscreenLyricsModule.this.toggleLyricInfoTranslation(packageName);
                 }
             });
+    private final LockscreenHeaderTranslationButtonController headerTranslationButtonController =
+            new LockscreenHeaderTranslationButtonController(
+                    new LockscreenHeaderTranslationButtonController.Host() {
+                        @Override
+                        public Context currentApplicationContext() {
+                            return LockscreenLyricsModule.currentApplicationContext();
+                        }
+
+                        @Override
+                        public boolean isFeatureEnabled() {
+                            return ZhiBridgeRuntime.enabled();
+                        }
+
+                        @Override
+                        public String currentPackageName() {
+                            return currentTranslationPreferencePackage();
+                        }
+
+                        @Override
+                        public boolean userWantsButton(String packageName) {
+                            return userWantsTranslationButton(packageName);
+                        }
+
+                        @Override
+                        public boolean hasTranslations() {
+                            return currentTranslationCountForAction() > 0;
+                        }
+
+                        @Override
+                        public boolean isTranslationEnabled(String packageName) {
+                            return isLyricInfoTranslationEnabled(packageName);
+                        }
+
+                        @Override
+                        public Drawable createHeaderTranslationIconDrawable(String packageName) {
+                            return translationToggleActionBinder
+                                    .createHeaderTranslationIconDrawable(packageName);
+                        }
+
+                        @Override
+                        public void onTranslationToggleClicked(String packageName) {
+                            toggleLyricInfoTranslation(packageName);
+                        }
+
+                        @Override
+                        public float currentCardDarkInkFraction() {
+                            return backgroundHost.cardContrastSynchronizer().currentDarkInkFraction();
+                        }
+                    });
+
+    private boolean useHeaderTopLeftTranslationButton(Context context) {
+        Context target = context != null ? context : currentApplicationContext();
+        return headerTranslationButtonController.supportsHeaderTopLeftSlot(target);
+    }
     private final Set<String> loadedTranslationPreferencePackages =
             ConcurrentHashMap.newKeySet();
     private final Map<String, Boolean> lyricInfoTranslationEnabledByPackage =
@@ -610,27 +673,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             new WeakHashMap<>();
     private final WeakHashMap<View, Long> translationRootLastScanAt = new WeakHashMap<>();
     private volatile boolean translationActionViewRecoveryPosted;
-    private static final Object VIEW_VISUAL_EFFECT_CACHE_LOCK = new Object();
-    private static final WeakHashMap<Class<?>, WeakReference<Method[]>>
-            VIEW_BLUR_METHOD_CACHE = new WeakHashMap<>();
-    private static final WeakHashMap<View, Boolean> VIEW_BLUR_DISABLED = new WeakHashMap<>();
-    private static final WeakHashMap<View, Integer> VIEW_LYRIC_RENDER_EFFECT_MODE =
-            new WeakHashMap<>();
-    private static final Object RECYCLER_POSITION_METHOD_CACHE_LOCK = new Object();
-    private static final WeakHashMap<Class<?>, WeakReference<Method>>
-            RECYCLER_POSITION_METHOD_CACHE = new WeakHashMap<>();
-    private static final WeakHashMap<Class<?>, Boolean> RECYCLER_POSITION_METHOD_MISSING =
-            new WeakHashMap<>();
-    private static final WeakHashMap<Class<?>, Boolean> LYRICS_RECYCLER_VIEW_CLASS_MATCH_CACHE =
-            new WeakHashMap<>();
-    private static final WeakHashMap<TextView, LyricsRecyclerMatch> LYRICS_RECYCLER_MATCH_CACHE =
-            new WeakHashMap<>();
     private static final LyricsRecyclerFieldAccessor LYRICS_RECYCLER_FIELD_ACCESSOR =
             new LyricsRecyclerFieldAccessor();
-    private static final LyricsRecyclerMatch NO_LYRICS_RECYCLER_MATCH =
-            new LyricsRecyclerMatch(null, null);
-    private static final ThreadLocal<Rect> VIEW_VISIBLE_RECT =
-            ThreadLocal.withInitial(Rect::new);
     private volatile byte[] translationIconAlphaFingerprint;
     private volatile String activeLyricLine = "";
     private volatile long activeLyricLineTimeMs = -1L;
@@ -646,7 +690,8 @@ public final class LockscreenLyricsModule extends XposedModule {
     private View activeLyricRefreshAnchor;
     private volatile long lastRecyclerAdapterNotifyGuardLogAt;
     private final ThreadLocal<Boolean> suppressLyricsRecyclerHook = new ThreadLocal<>();
-    private final OfficialLyricTextRenderer officialLyricTextRenderer = new OfficialLyricTextRenderer();
+    private final OfficialLyricTextRenderer officialLyricTextRenderer =
+            new OfficialLyricTextRenderer(createSystemUiRendererHost());
     private final OfficialLyricFrameResolver officialLyricFrameResolver =
             new OfficialLyricFrameResolver();
     private final OfficialLyricFrameResolver.Selection officialFrameSelection =
@@ -765,6 +810,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 public void drawWithOfficialRenderer(Canvas canvas, TextView textView, DrawFrame frame) {
                     long rendererStartedAt = performanceSampler.begin();
                     try {
+                        sampleLockscreenColorCrossfadeIfRunning();
                         officialLyricTextRenderer.setTranslationEnabled(
                                 isCurrentPlayerTranslationEnabled());
                         officialLyricTextRenderer.setPlaybackAdvancing(isSecondaryPlaybackAdvancing());
@@ -846,32 +892,307 @@ public final class LockscreenLyricsModule extends XposedModule {
             new LyricCleanupRefreshDispatcher(task -> mainHandler.post(task));
     private final Object systemUiPlaybackControllerLock = new Object();
     private PlaybackControllerBinding systemUiPlaybackControllerBinding;
+    private volatile MediaController backgroundFallbackController;
+    private volatile boolean backgroundFallbackPlaying;
+    private MediaController.Callback backgroundFallbackCallback;
+    private MediaSessionManager.OnActiveSessionsChangedListener backgroundSessionsListener;
     private final LyricBackgroundHost backgroundHost = new LyricBackgroundHost(new LyricBackgroundHost.Runtime() {
         public boolean active() {
-            MediaController controller = controller();
-            return controller != null && ZhiBridgeRuntime.enabledFor(controller.getPackageName());
+            return runtimeAppearanceSettings.appleBackground && controller() != null;
         }
-        public boolean mediaPlaying() { return lastPlaybackIsPlaying; }
+        public boolean mediaPlaying() {
+            synchronized (systemUiPlaybackControllerLock) {
+                if (systemUiPlaybackControllerBinding != null) {
+                    return lastPlaybackIsPlaying;
+                }
+            }
+            return backgroundFallbackPlaying;
+        }
 
         public MediaController controller() {
             synchronized (systemUiPlaybackControllerLock) {
-                return systemUiPlaybackControllerBinding == null ? null : systemUiPlaybackControllerBinding.controller;
+                if (systemUiPlaybackControllerBinding != null) {
+                    return systemUiPlaybackControllerBinding.controller;
+                }
             }
+            return backgroundFallbackController;
+        }
+
+        @Override
+        public boolean bridgeEnabled() {
+            return runtimeAppearanceSettings.anyBackgroundEnabled();
+        }
+
+        @Override
+        public boolean packageActive(String packageName) {
+            return runtimeAppearanceSettings.anyBackgroundEnabled();
         }
 
         @Override
         public Context context() {
             return LockscreenLyricsModule.this.currentApplicationContext();
         }
+
+        @Override
+        public boolean appleForegroundCoverNeeded(String packageName) {
+            return LockscreenLyricsModule.this.needsAppleForegroundCover(packageName);
+        }
+
+        @Override
+        public void onAppleBackdropLuminanceChanged(
+                boolean active,
+                float lyricsLuminance,
+                float cardLuminance) {
+            LockscreenLyricsModule.this.onAppleBackdropLuminanceChanged(
+                    active, lyricsLuminance, cardLuminance);
+        }
     });
+    private final LyricColorCrossfadeController lockscreenColorCrossfade =
+            new LyricColorCrossfadeController();
+    private volatile boolean appleBackdropContrastActive;
+    private volatile float appleBackdropLyricsLuminance = -1f;
+    private volatile float appleBackdropCardLuminance = -1f;
+    private Boolean appleBackdropLyricsLight;
+    private boolean lockscreenColorCrossfadeFramePosted;
+    private final Runnable lockscreenColorCrossfadeFrameRunnable =
+            this::stepLockscreenColorCrossfadeFrame;
+
+    private void onAppleBackdropLuminanceChanged(
+            boolean active,
+            float lyricsLuminance,
+            float cardLuminance) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> onAppleBackdropLuminanceChanged(
+                    active, lyricsLuminance, cardLuminance));
+            return;
+        }
+        appleBackdropContrastActive = active;
+        appleBackdropLyricsLuminance = active ? lyricsLuminance : -1f;
+        appleBackdropCardLuminance = active ? cardLuminance : -1f;
+        refreshLockscreenBackdropContrast(true);
+    }
+
+    private void refreshLockscreenBackdropContrast(boolean animate) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> refreshLockscreenBackdropContrast(animate));
+            return;
+        }
+        boolean aod = isAodLowFrameRateLyricMode();
+        LyricAppearanceSettings appearance = runtimeAppearanceSettings;
+        boolean adaptiveEnabled = appearance.appleBackground && appearance.adaptiveTextColor;
+        boolean active = appleBackdropContrastActive && adaptiveEnabled;
+        backgroundHost.cardContrastSynchronizer().sync(
+                active,
+                active ? appleBackdropCardLuminance : -1f,
+                aod);
+
+        boolean lyricContrastActive = active && ZhiBridgeRuntime.enabled();
+        boolean nextLyricsLight = LockscreenAppleContrastPolicy.resolveLyricsLightBackdrop(
+                lyricContrastActive,
+                aod,
+                lyricContrastActive ? appleBackdropLyricsLuminance : -1f,
+                appleBackdropLyricsLight);
+        if (!lyricContrastActive || aod) {
+            appleBackdropLyricsLight = null;
+        } else {
+            appleBackdropLyricsLight = nextLyricsLight;
+        }
+
+        LockscreenAppleContrastPolicy.ResolvedLyricColors resolved =
+                LockscreenAppleContrastPolicy.resolveLockscreenLyricColors(
+                        lyricUiConfig,
+                        nextLyricsLight,
+                        lyricContrastActive ? appleBackdropLyricsLuminance : -1f);
+        long nowMs = SystemClock.uptimeMillis();
+        boolean animatorsEnabled;
+        try {
+            animatorsEnabled = android.animation.ValueAnimator.areAnimatorsEnabled();
+        } catch (Throwable ignored) {
+            animatorsEnabled = false;
+        }
+        boolean shouldAnimate = animate
+                && !aod
+                && animatorsEnabled
+                && lockscreenColorCrossfade.isInitialized();
+
+        if (!lockscreenColorCrossfade.isInitialized() && !lyricContrastActive && !nextLyricsLight) {
+            if (officialLyricTextRenderer.clearDynamicColorStyle()) {
+                invalidateLockscreenLyricColorTargets();
+            }
+            return;
+        }
+
+        boolean changed = lockscreenColorCrossfade.setTarget(
+                resolved.primaryArgb,
+                resolved.baseArgb,
+                resolved.glowArgb,
+                resolved.glowScale,
+                nowMs,
+                shouldAnimate);
+        if (changed || lockscreenColorCrossfade.isAnimating(nowMs) || !nextLyricsLight) {
+            applyLockscreenCrossfadedLyricColors(nowMs, nextLyricsLight, true);
+        }
+    }
+
+    private void sampleLockscreenColorCrossfadeIfRunning() {
+        long nowMs = SystemClock.uptimeMillis();
+        if (!lockscreenColorCrossfade.isAnimating(nowMs)) {
+            return;
+        }
+        applyLockscreenCrossfadedLyricColors(
+                nowMs,
+                Boolean.TRUE.equals(appleBackdropLyricsLight),
+                true);
+    }
+
+    private void applyLockscreenCrossfadedLyricColors(
+            long nowMs,
+            boolean targetLight,
+            boolean scheduleNext) {
+        lockscreenColorCrossfade.sample(nowMs);
+        boolean animating = lockscreenColorCrossfade.isAnimating(nowMs);
+        boolean changed;
+        if (!animating && !targetLight) {
+            changed = officialLyricTextRenderer.clearDynamicColorStyle();
+        } else {
+            changed = officialLyricTextRenderer.setDynamicColorStyle(
+                    lockscreenColorCrossfade.currentPrimaryArgb(),
+                    lockscreenColorCrossfade.currentBaseArgb(),
+                    lockscreenColorCrossfade.currentGlowArgb(),
+                    lockscreenColorCrossfade.currentGlowScale());
+        }
+        if (changed || animating) {
+            invalidateLockscreenLyricColorTargets();
+        }
+        if (animating && scheduleNext) {
+            scheduleLockscreenColorCrossfadeFrame();
+        }
+    }
+
+    private void scheduleLockscreenColorCrossfadeFrame() {
+        if (lockscreenColorCrossfadeFramePosted) {
+            return;
+        }
+        lockscreenColorCrossfadeFramePosted = true;
+        View anchor = null;
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null && recycler.isAttachedToWindow()) {
+                anchor = recycler;
+                break;
+            }
+        }
+        if (anchor != null) {
+            anchor.postOnAnimation(lockscreenColorCrossfadeFrameRunnable);
+        } else {
+            mainHandler.postDelayed(lockscreenColorCrossfadeFrameRunnable, 16L);
+        }
+    }
+
+    private void stepLockscreenColorCrossfadeFrame() {
+        lockscreenColorCrossfadeFramePosted = false;
+        LyricAppearanceSettings appearance = runtimeAppearanceSettings;
+        if (!ZhiBridgeRuntime.enabled()
+                || !appearance.appleBackground
+                || !appearance.adaptiveTextColor
+                || isAodLowFrameRateLyricMode()) {
+            if (officialLyricTextRenderer.clearDynamicColorStyle()) {
+                invalidateLockscreenLyricColorTargets();
+            }
+            return;
+        }
+        long nowMs = SystemClock.uptimeMillis();
+        applyLockscreenCrossfadedLyricColors(
+                nowMs,
+                Boolean.TRUE.equals(appleBackdropLyricsLight),
+                true);
+    }
+
+    private void invalidateLockscreenLyricColorTargets() {
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null && recycler.isAttachedToWindow()) {
+                invalidateLyricsRecyclerDescendants(recycler);
+            }
+        }
+        for (TextView tv : snapshotActiveTextViews()) {
+            if (tv != null && tv.isAttachedToWindow()) {
+                tv.invalidate();
+            }
+        }
+    }
+
+    private void resetLockscreenBackdropContrast() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::resetLockscreenBackdropContrast);
+            return;
+        }
+        mainHandler.removeCallbacks(lockscreenColorCrossfadeFrameRunnable);
+        lockscreenColorCrossfadeFramePosted = false;
+        appleBackdropContrastActive = false;
+        appleBackdropLyricsLuminance = -1f;
+        appleBackdropCardLuminance = -1f;
+        appleBackdropLyricsLight = null;
+        lockscreenColorCrossfade.reset();
+        backgroundHost.cardContrastSynchronizer().reset();
+        if (officialLyricTextRenderer.clearDynamicColorStyle()) {
+            invalidateLockscreenLyricColorTargets();
+        }
+    }
     private long nextSystemUiPlaybackControllerEpoch;
     private final Map<View, NativeLyricContentDefaults> nativeLyricContentDefaults = new WeakHashMap<>();
-    private volatile LyricAppearanceSettings runtimeAppearanceSettings = LyricAppearanceSettings.defaults();
-    private static final Map<View, AppleLyricCascadeState> APPLE_CASCADE_STATES = new WeakHashMap<>();
+    private volatile LyricAppearanceSettings runtimeAppearanceSettings = LyricAppearanceSettings.inactive();
     private volatile long lastPlaybackControllerDiscoveryElapsedMs = -1L;
     private volatile String lastPlaybackControllerDiscoveryPackage = "";
     private WeakReference<Object> oplusMediaDataManager = new WeakReference<>(null);
     private volatile Method oplusPlaybackStateRefreshMethod;
+    private final DynamicArtworkRuntime dynamicArtworkRuntime = new DynamicArtworkRuntime(
+            (target, id, after) -> {
+                XposedInterface.HookHandle handle = hook(target)
+                        .setId(id)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object receiver = chain.getThisObject();
+                            Object[] arguments = chain.getArgs().toArray();
+                            try { after.before(receiver, arguments); }
+                            catch (Throwable ignored) { ArtworkTrace.observerFailure(id, ignored); }
+                            Object result = chain.proceed();
+                            try {
+                                after.observe(receiver, arguments, result);
+                            } catch (Throwable ignored) {
+                                ArtworkTrace.observerFailure(id, ignored);
+                            }
+                            return result;
+                        });
+                if (handle == null) throw new IllegalStateException("artwork_hook_unavailable");
+                return handle::unhook;
+            },
+            mainHandler,
+            LockscreenLyricsModule::currentApplicationContext,
+            LyricUiSettings.CHANGE_SETTINGS_PERMISSION,
+            new DynamicArtworkRuntime.BackgroundCoordinator() {
+                @Override
+                public int backgroundChoice() {
+                    return backgroundHost.backgroundChoice();
+                }
+
+                @Override
+                public boolean isAppleBackdropActiveFor(String packageName) {
+                    return backgroundHost.isAppleBackdropActiveFor(packageName);
+                }
+
+                @Override
+                public boolean isSystemShapedActiveFor(String packageName) {
+                    return backgroundHost.isSystemShapedActiveFor(packageName);
+                }
+
+                @Override
+                public void onArtworkStateChanged() {
+                    backgroundHost.stateChanged();
+                }
+            });
+
+    private boolean needsAppleForegroundCover(String packageName) {
+        return dynamicArtworkRuntime != null && dynamicArtworkRuntime.needsAppleForegroundCover(packageName);
+    }
     private final SystemUiRuntimeBootstrap systemUiRuntimeBootstrap =
             new SystemUiRuntimeBootstrap(
                     new SystemUiRuntimeBootstrap.Host() {
@@ -941,13 +1262,121 @@ public final class LockscreenLyricsModule extends XposedModule {
                     LYRIC_RENDER_PIPELINE_REVISION,
                     OFFICIAL_DRAW_FRAME_REUSE_ENABLED,
                     WordLyricRenderConstants.OFFICIAL_SLOT_ALIAS_REUSE_ENABLED);
+    private OfficialLyricRendererHost createSystemUiRendererHost() {
+        return new OfficialLyricRendererHost() {
+            @Override
+            public long sampleAnimationTimeMillis() {
+                return lyricFrameScheduler == null
+                        ? SystemClock.elapsedRealtime()
+                        : lyricFrameScheduler.sampleTimeMillis();
+            }
+
+            @Override
+            public long estimatePlaybackPositionMillis() {
+                return LockscreenLyricsModule.this.estimatePlaybackPositionMillis();
+            }
+
+            @Override
+            public boolean isScrubOrPostSeekActive() {
+                return LockscreenLyricsModule.this.isLyricScrubOrCommitActive()
+                        || LockscreenLyricsModule.this.isPostSeekPhaseLocking();
+            }
+
+            @Override
+            public boolean isLyricScrubbingNow() {
+                return LockscreenLyricsModule.this.isLyricScrubbingNow();
+            }
+
+            @Override
+            public boolean isPostSeekPhaseLocking() {
+                return LockscreenLyricsModule.this.isPostSeekPhaseLocking();
+            }
+
+            @Override
+            public boolean isSecondaryPlaybackAdvancing(boolean fallbackPlaybackAdvancing) {
+                return LockscreenLyricsModule.this.isSecondaryPlaybackAdvancing();
+            }
+
+            @Override
+            public boolean isLyricScrubScaleNeutralized() {
+                return LockscreenLyricsModule.this.isLyricScrubScaleNeutralized();
+            }
+
+            @Override
+            public boolean moduleOwnsOfficialRowScale() {
+                return LockscreenLyricsModule.this.moduleOwnsOfficialRowScale();
+            }
+
+            @Override
+            public float sampleScrubTrackingBlurFactor(long nowMs) {
+                return LockscreenLyricsModule.this.sampleScrubTrackingBlurFactor(nowMs);
+            }
+
+            @Override
+            public boolean isScrubTrackingBlurAnimating(long nowMs) {
+                return LockscreenLyricsModule.this.isScrubTrackingBlurAnimating(nowMs);
+            }
+
+            @Override
+            public boolean hasEffectivelyVisibleLyricSurface(View excluding) {
+                return LockscreenLyricsModule.this.hasEffectivelyVisibleLyricSurface(excluding);
+            }
+
+            @Override
+            public void requestSecondaryLyricLayoutRefresh() {
+                LockscreenLyricsModule.this.requestSecondaryLyricLayoutRefresh();
+            }
+
+            @Override
+            public void requestAnimationFrame(View view) {
+                requestLyricAnimationFrame(view);
+            }
+
+            @Override
+            public int resolveScaleAlignment(TextView textView, int configuredAlignment) {
+                return resolveOfficialLyricAlignment(textView);
+            }
+
+            @Override
+            public boolean isViewEffectAllowed(View view) {
+                return ZhiBridgeRuntime.enabled();
+            }
+
+            @Override
+            public boolean isLayoutDiagnosticsEnabled() {
+                return isLyricLayoutDiagnosticsEnabled();
+            }
+
+            @Override
+            public boolean isVerboseDiagnosticsEnabled() {
+                return isLyricVerboseDiagnosticsEnabled();
+            }
+        };
+    }
+
     private final LyricAnimationFrameScheduler lyricFrameScheduler =
             new LyricAnimationFrameScheduler(() -> this.lyricUiConfig.maxRefreshRateHz);
 
     private static void requestLyricAnimationFrame(View view) {
         LockscreenLyricsModule module = zhiInstance;
-        if (module != null) module.lyricFrameScheduler.invalidate(view);
-        else if (view != null) view.postInvalidateOnAnimation();
+        if (module != null) {
+            module.lyricFrameScheduler.invalidate(view);
+            return;
+        }
+        if (view instanceof LyricsViewportContainer) {
+            ((LyricsViewportContainer) view).requestViewportAnimationFrame();
+            return;
+        }
+        if (view instanceof TextView) {
+            View container = findContainingLyricsRecyclerView((TextView) view);
+            if (container instanceof LyricsViewportContainer) {
+                ((LyricsViewportContainer) container).requestViewportAnimationFrame();
+                return;
+            }
+        }
+        if (view != null) {
+            view.postInvalidateOnAnimation();
+        }
     }
 
     private final Runnable activeLyricRefreshRunnable = () -> {
@@ -1010,6 +1439,8 @@ public final class LockscreenLyricsModule extends XposedModule {
     public void onPackageReady(PackageReadyParam param) {
         String packageName = param.getPackageName();
         if (SYSTEMUI_PACKAGE.equals(packageName)) {
+            dynamicArtworkRuntime.initializeSystemUi(param.getClassLoader());
+            tryInstallPluginClassLoaderConstructorHook(param.getClassLoader());
             systemUiRuntimeBootstrap.initialize(param.getClassLoader());
         }
     }
@@ -1022,12 +1453,20 @@ public final class LockscreenLyricsModule extends XposedModule {
             translationButtonEnabledByPackage.clear();
             loadLyricUiStyleSettings(context,true);
             ensureTranslationPreferenceLoaded(currentTranslationPreferencePackage());
-            reapplyCurrentTranslationButtonSetting();
+            if (enabled) {
+                reapplyCurrentTranslationButtonSetting();
+            }
         }
         if (!enabled) {
-            mainHandler.post(this::clearSystemUiPlaybackControllerBinding);
+            mainHandler.post(() -> {
+                clearSystemUiPlaybackControllerBinding();
+                syncBackgroundFallbackController();
+            });
+        } else {
+            syncBackgroundFallbackController();
         }
         backgroundHost.stateChanged();
+        dynamicArtworkRuntime.onBackgroundModeChanged();
         if(!enabled || !ZhiBridgeRuntime.active()) {
             lyricRecyclerForceAlignGeneration++;
             systemUiLyricPublicationGate.invalidate();
@@ -1042,18 +1481,27 @@ public final class LockscreenLyricsModule extends XposedModule {
             clearAppleLyricCascadeStates();
             restoreNativeLyricContentDefaults();
             restoreNativeTranslationActionDefaults();
+            headerTranslationButtonController.removeAll();
             translationToggleActionBinder.restoreAll();
             latestTranslationMediaButtons.clear();
             restoreSuppressedLyricsRecyclerViews(false);
             restoreOriginalPkgActionsRules();
             releaseScreenTimeoutWakeLock("lyric takeover disabled");
             officialLyricTextRenderer.clearGlowCache();
+            if (!runtimeAppearanceSettings.appleBackground || !runtimeAppearanceSettings.adaptiveTextColor) {
+                resetLockscreenBackdropContrast();
+            } else {
+                refreshLockscreenBackdropContrast(false);
+            }
             if (!enabled) rebindNativeLyricRows();
         } else {
             if ((ZhiBridgeRuntime.hasPendingLyricHandoff() && !ZhiBridgeRuntime.hasCurrentPayload())
                     || (currentWordLyricModel != null
                     && !ZhiBridgeRuntime.isCurrentPlayerPackage(currentLyricProviderPackage))) {
                 clearPendingLyricRenderState();
+            }
+            if (useHeaderTopLeftTranslationButton(context)) {
+                mainHandler.post(headerTranslationButtonController::refreshAll);
             }
             scheduleActiveLyricRefresh(ACTIVE_LYRIC_FRAME_DELAY_MS);
         }
@@ -1117,6 +1565,17 @@ public final class LockscreenLyricsModule extends XposedModule {
         return ZhiBridgeRuntime.enabledFor(packageName) && PlayerSystemUiPolicy.isHistoryPackage(packageName);
     }
 
+    private static boolean isSelectedHistoryPlayerPackage(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        return ZhiBridgeRuntime.isPlayerSelected(packageName) && PlayerSystemUiPolicy.isHistoryPackage(packageName);
+    }
+
+    private static String historyPlayerKind(boolean moduleManagedPackage) {
+        return moduleManagedPackage ? "player" : "manifest";
+    }
+
     private static String moduleManagedPlayerKind(String packageName) {
         return isModuleManagedPlayerPackage(packageName) ? "player" : "manifest";
     }
@@ -1140,7 +1599,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 hook(whitelistMethod)
                         .setId(HOOK_ID_OPLUS_HISTORY_WHITELIST)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(ZhiBridgeRuntime.guard(this::onOplusHistoryWhitelistLookup, "onOplusHistoryWhitelistLookup"));
+                        .intercept(this::onOplusHistoryWhitelistLookup);
                 oplusHistoryWhitelistHookInstalled = true;
                 infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED, "Hooked OPlus media history integration");
             } catch (ClassNotFoundException | NoSuchMethodException e) {
@@ -1153,6 +1612,9 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private Object onOplusHistoryWhitelistLookup(
             XposedInterface.Chain chain) throws Throwable {
+        if (!ZhiBridgeRuntime.systemMediaWhitelistEnabled()) {
+            return chain.proceed();
+        }
         Object originalResult = chain.proceed();
         boolean alreadyWhitelisted = Boolean.TRUE.equals(originalResult);
         if (alreadyWhitelisted) {
@@ -1165,7 +1627,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
 
         String packageName = (String) packageNameArg;
-        boolean moduleManagedPackage = isModuleManagedPlayerPackage(packageName);
+        boolean moduleManagedPackage = isSelectedHistoryPlayerPackage(packageName);
         boolean manifestOptIn = !moduleManagedPackage
                 && isOplusHistoryIntegrationDeclared(
                         chain.getThisObject(),
@@ -1179,7 +1641,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (loggedOplusHistoryIntegrationPackages.add(packageName)) {
             info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Accepted " + packageName + " into OPlus media history"
                     + (moduleManagedPackage
-                    ? " via " + moduleManagedPlayerKind(packageName) + " integration"
+                    ? " via " + historyPlayerKind(true) + " integration"
                     : " via manifest opt-in"));
         }
         return true;
@@ -1204,7 +1666,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 hook(blacklistMethod)
                         .setId(HOOK_ID_OPLUS_MEDIA_BLACKLIST)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(ZhiBridgeRuntime.guard(this::onOplusMediaBlackListLookup, "onOplusMediaBlackListLookup"));
+                        .intercept(this::onOplusMediaBlackListLookup);
                 oplusMediaBlacklistHookInstalled = true;
                 infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED, "Hooked OPlus media blacklist bypass");
             } catch (ClassNotFoundException | NoSuchMethodException e) {
@@ -1217,6 +1679,9 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private Object onOplusMediaBlackListLookup(
             XposedInterface.Chain chain) throws Throwable {
+        if (!ZhiBridgeRuntime.systemMediaWhitelistEnabled()) {
+            return chain.proceed();
+        }
         Object originalResult = chain.proceed();
         boolean blacklisted = Boolean.TRUE.equals(originalResult);
         if (!blacklisted) {
@@ -1229,7 +1694,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
 
         String packageName = (String) packageNameArg;
-        boolean moduleManagedPackage = isModuleManagedPlayerPackage(packageName);
+        boolean moduleManagedPackage = isSelectedHistoryPlayerPackage(packageName);
         boolean manifestOptIn = !moduleManagedPackage
                 && isOplusHistoryIntegrationDeclared(
                         chain.getThisObject(),
@@ -1243,7 +1708,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (loggedOplusBlacklistBypassPackages.add(packageName)) {
             info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Bypassed OPlus media blacklist for " + packageName
                     + (moduleManagedPackage
-                    ? " via " + moduleManagedPlayerKind(packageName) + " integration"
+                    ? " via " + historyPlayerKind(true) + " integration"
                     : " via manifest opt-in"));
         }
         return false;
@@ -1314,11 +1779,14 @@ public final class LockscreenLyricsModule extends XposedModule {
         hook(method)
                 .setId(HOOK_ID_AOD_MEDIA_SUPPORT + "-" + methodName)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                .intercept(ZhiBridgeRuntime.guard(this::onAodMediaSupportLookup, "onAodMediaSupportLookup"));
+                .intercept(this::onAodMediaSupportLookup);
         return 1;
     }
 
     private Object onAodMediaSupportLookup(XposedInterface.Chain chain) throws Throwable {
+        if (!ZhiBridgeRuntime.aodMediaSupportEnabled()) {
+            return chain.proceed();
+        }
         Object result = chain.proceed();
         if (Boolean.TRUE.equals(result)) {
             return result;
@@ -1330,12 +1798,12 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
 
         String packageName = (String) packageNameArg;
-        if (!isModuleManagedPlayerPackage(packageName)) {
+        if (!isSelectedHistoryPlayerPackage(packageName)) {
             return result;
         }
         if (loggedAodMediaSupportPackages.add(packageName)) {
             info(BridgeDebugArea.AOD, BridgeEvents.AOD_TRANSITION, "Accepted " + packageName + " into OPlus AOD media panel whitelist"
-                    + " via " + moduleManagedPlayerKind(packageName) + " integration");
+                    + " via " + historyPlayerKind(true) + " integration");
         }
         return true;
     }
@@ -1365,7 +1833,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                     hook(getRusWhiteList)
                             .setId(HOOK_ID_RUS_GET_WHITE_LIST)
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(ZhiBridgeRuntime.guard(this::onOplusMediaRusGetWhiteList, "onOplusMediaRusGetWhiteList"));
+                            .intercept(this::onOplusMediaRusGetWhiteList);
                 } else {
                     Method mediaRusConfigWhiteListGetter = targets.mediaRusConfigWhiteListGetter;
                     if (mediaRusConfigWhiteListGetter != null) {
@@ -1373,7 +1841,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                         hook(mediaRusConfigWhiteListGetter)
                                 .setId(HOOK_ID_RUS_GET_WHITE_LIST)
                                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                                .intercept(ZhiBridgeRuntime.guard(this::onOplusMediaRusGetWhiteList, "onOplusMediaRusGetWhiteList"));
+                                .intercept(this::onOplusMediaRusGetWhiteList);
                     } else {
                         warn(
                                 LyricLogFormatter.Area.SYSTEM_UI,
@@ -1448,6 +1916,10 @@ public final class LockscreenLyricsModule extends XposedModule {
         rawOplusPkgActionsRuleArgs = TranslationActionRulePolicy.snapshotRawArgs(rawArgs);
 
         Context lockContext = currentApplicationContext();
+        if (useHeaderTopLeftTranslationButton(lockContext)) {
+            lastOplusPkgActionsRuleArgs = rawArgs.clone();
+            return chain.proceed();
+        }
         boolean keyguardLocked = isDeviceKeyguardLocked(lockContext);
         if (!keyguardLocked) {
             lastOplusPkgActionsRuleArgs = rawArgs.clone();
@@ -1538,6 +2010,9 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private Object onOplusMainMediaActions(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
+        if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
+            return result;
+        }
         try {
             Object mediaData = chain.getArg(1);
             Object packageValue = invokeNoArgByName(mediaData, "getPackageName");
@@ -1569,7 +2044,29 @@ public final class LockscreenLyricsModule extends XposedModule {
         Object controllerArg = chain.getArg(2);
         String packageName = packageNameArg instanceof String ? (String) packageNameArg : "";
         Context lockContext = currentApplicationContext();
+        if (useHeaderTopLeftTranslationButton(lockContext)) {
+            dropTranslationToggleRule0(packageName);
+            Object result = chain.proceed();
+            try {
+                if (!TextUtils.isEmpty(packageName)) {
+                    rememberMediaControllerPlaybackState(
+                            packageName,
+                            controllerArg);
+                    if (result != null) {
+                        translationToggleActionBinder.removePublicTranslationActionIfPresent(
+                                result);
+                    }
+                    if (ZhiBridgeRuntime.enabled()) {
+                        mainHandler.post(headerTranslationButtonController::refreshAll);
+                    }
+                }
+            } catch (Throwable t) {
+                error("Failed to configure header lyric translation toggle", t);
+            }
+            return result;
+        }
         boolean keyguardLocked = isDeviceKeyguardLocked(lockContext);
+        boolean userWantsButton = keyguardLocked && userWantsTranslationButton(packageName);
         boolean isCurrentProvider = isCurrentLyricProviderPackage(packageName);
         boolean hasTranslationAction = keyguardLocked
                 && isCurrentProvider
@@ -1582,12 +2079,13 @@ public final class LockscreenLyricsModule extends XposedModule {
                         providerDeclaredTranslationTogglePackages);
         translationButtonDebug("createActionsFromState package=" + nullToEmpty(packageName)
                 + ", keyguardLocked=" + keyguardLocked
+                + ", userWantsButton=" + userWantsButton
                 + ", hasPublicAction=" + hasTranslationAction
                 + ", canOverride=" + canOverrideWithTranslation
                 + ", controller=" + (controllerArg == null
                 ? "null"
                 : controllerArg.getClass().getName()));
-        if (hasTranslationAction || canOverrideWithTranslation) {
+        if (userWantsButton && (hasTranslationAction || canOverrideWithTranslation)) {
             if (PlayerSystemUiPolicy.preservesNativeActionRow(packageName)) {
                 dropTranslationToggleRule0(packageName);
                 translationButtonDebug("Rule0 ensure skipped: player keeps its native action row"
@@ -1612,7 +2110,6 @@ public final class LockscreenLyricsModule extends XposedModule {
                     translationButtonDebug("createActionsFromState result for "
                             + packageName
                             + ", class=" + result.getClass().getName());
-                    boolean userWantsButton = keyguardLocked && userWantsTranslationButton(packageName);
                     int translationCount = currentTranslationCountForAction();
                     translationToggleActionBinder.applyTranslationToggle(
                             packageName, result,
@@ -1830,6 +2327,10 @@ public final class LockscreenLyricsModule extends XposedModule {
         int generation = ++translationLayoutGeneration;
         mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(generation));
         mainHandler.post(() -> {
+            if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
+                headerTranslationButtonController.refreshAll();
+                return;
+            }
             discoverTranslationActionViewsNearRememberedLyrics();
             infoAlways(
                     BridgeDebugArea.PLAYER_SPECIAL,
@@ -2061,10 +2562,17 @@ public final class LockscreenLyricsModule extends XposedModule {
         lyricContentCleanupConfig = LyricContentCleanupRepository.load(preferences);
         lyricUiConfig = config;
         runtimeLyricUiConfig = config;
-        backgroundHost.settings(context);
-        LyricAppearanceSettings loadedAppearance = LyricAppearanceSettings.load(context);
-        boolean positionChanged = runtimeAppearanceSettings.applePosition != loadedAppearance.applePosition;
+        LyricAppearanceSettings previousAppearance = runtimeAppearanceSettings;
+        LyricAppearanceSettings loadedAppearance = LyricAppearanceSettings.loadRuntime(context);
+        boolean positionChanged = previousAppearance.applePosition != loadedAppearance.applePosition;
+        boolean adaptiveContrastChanged = previousAppearance.adaptiveTextColor != loadedAppearance.adaptiveTextColor
+                || previousAppearance.appleBackground != loadedAppearance.appleBackground;
+        boolean waitingDotsChanged = previousConfig != null
+                && config.waitingDotsEnabled != previousConfig.waitingDotsEnabled;
         runtimeAppearanceSettings = loadedAppearance;
+        backgroundHost.settings(context);
+        dynamicArtworkRuntime.onBackgroundModeChanged();
+        syncBackgroundFallbackController();
         boolean appearanceChanged = officialLyricTextRenderer.setAppearance(loadedAppearance);
         applyLyricUiStyleSettings(
                 config.scaleEnabled,
@@ -2075,10 +2583,16 @@ public final class LockscreenLyricsModule extends XposedModule {
                 config.screenTimeoutSeconds,
                 false);
         lyricUiStyleSettingsLoadedAtElapsedMs = now;
+        if (adaptiveContrastChanged) {
+            refreshLockscreenBackdropContrast(false);
+        }
         if (positionChanged) {
             reapplyLyricsRecyclerPosition(true);
         }
         if (appearanceChanged || positionChanged) redrawLyricRenderTargets(true, true);
+        if (waitingDotsChanged && ZhiBridgeRuntime.enabled()) {
+            replayCurrentSystemUiLyricLoadForCleanup();
+        }
         if (force) {
             loadBridgeDebugSettings(context);
         }
@@ -2157,6 +2671,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                     || config.secondaryMotionMode != previousConfig.secondaryMotionMode;
             boolean defaultTranslationChanged = previousConfig == null
                     || config.defaultTranslationEnabled != previousConfig.defaultTranslationEnabled;
+            boolean waitingDotsChanged = previousConfig != null
+                    && config.waitingDotsEnabled != previousConfig.waitingDotsEnabled;
             if (!config.scrubSyncEnabled
                     && (previousConfig == null || previousConfig.scrubSyncEnabled)) {
                 cancelActiveScrubAndResetMotion();
@@ -2186,6 +2702,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             if (translationDisplayChanged || defaultTranslationChanged || secondaryMotionChanged) {
                 int layoutGeneration = ++translationLayoutGeneration;
                 mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(layoutGeneration));
+            }
+            if (waitingDotsChanged && ZhiBridgeRuntime.enabled()) {
+                replayCurrentSystemUiLyricLoadForCleanup();
             }
         }
         lyricUiStyleSettingsLoadedAtElapsedMs = SystemClock.elapsedRealtime();
@@ -2347,6 +2866,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                 lineTimedProgress,
                 translationProgress);
         officialLyricTextRenderer.setConfig(lyricUiConfig);
+        if (appleBackdropContrastActive) {
+            refreshLockscreenBackdropContrast(true);
+        }
         if (!ZhiBridgeRuntime.enabled() || !changed) {
             return;
         }
@@ -2619,7 +3141,11 @@ public final class LockscreenLyricsModule extends XposedModule {
                 mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(generation));
             }
         }
-        requestOplusTranslationActionRebind(currentTranslationPreferencePackage());
+        if (useHeaderTopLeftTranslationButton(appContext)) {
+            mainHandler.post(headerTranslationButtonController::refreshAll);
+        } else {
+            requestOplusTranslationActionRebind(currentTranslationPreferencePackage());
+        }
         infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.SETTINGS_APPLIED, "Updated player translation settings, players=" + affectedPackages.size()
                 + ", cleared=" + (clearPackages == null ? 0 : clearPackages.length)
                 + " | source=" + source
@@ -2630,6 +3156,10 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private void reapplyCurrentTranslationButtonSetting() {
         if (!ZhiBridgeRuntime.enabled()) return;
+        if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
+            mainHandler.post(this::refreshTranslationActionViewVisibility);
+            return;
+        }
         String packageName = currentTranslationPreferencePackage();
         WeakReference<Object> reference = latestTranslationMediaButtons.get(packageName);
         Object mediaButton = reference == null ? null : reference.get();
@@ -2887,16 +3417,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             long position,
             int targetHint,
             boolean animatedDots) {
-        if (line == null || !line.isWaitingDots) {
-            return false;
-        }
-        if (!LyricWaitingDotsPolicy.shouldExpandWaitingDotsLayout(line, position, animatedDots)) {
-            return false;
-        }
-        if (focusedIndex > lineIndex) {
-            return false;
-        }
-        return !(targetHint > lineIndex && position >= line.endTimeMillis - 250L);
+        return OfficialLyricViewportSupport.resolveWaitingDotsTargetActive(
+                line, lineIndex, focusedIndex, position, targetHint, animatedDots);
     }
 
     private static int waitingDotsActiveSignature(
@@ -3061,8 +3583,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static int readRecyclerScrollState(View recycler) {
-        Object state = invokeNoArgByName(recycler, "getScrollState");
-        return state instanceof Number ? ((Number) state).intValue() : 0;
+        return OfficialLyricViewportSupport.readRecyclerScrollState(recycler);
     }
 
     private static View findChildForAdapterPos(View recycler, int targetPos) {
@@ -3327,7 +3848,8 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private boolean isSecondaryPlaybackAdvancing() {
         LyricInfoContract.Payload payload = currentLyricProviderPayload;
-        return lastPlaybackIsPlaying && (payload == null || payload.snapshotPositionMillis < 0L);
+        return isLyricScrubbingNow()
+                || (lastPlaybackIsPlaying && (payload == null || payload.snapshotPositionMillis < 0L));
     }
 
     private boolean shouldAnimateSecondaryLyricLayout() {
@@ -3712,28 +4234,28 @@ public final class LockscreenLyricsModule extends XposedModule {
             hook(setText)
                     .setId(HOOK_ID_TEXTVIEW_SET_TEXT)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onTextViewSetText, "onTextViewSetText"));
+                    .intercept(this::onTextViewSetText);
 
             Method onAttachedToWindow = View.class.getDeclaredMethod("onAttachedToWindow");
             onAttachedToWindow.setAccessible(true);
             hook(onAttachedToWindow)
                     .setId(HOOK_ID_VIEW_ON_ATTACHED)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onViewAttachedToWindow, "onViewAttachedToWindow"));
+                    .intercept(this::onViewAttachedToWindow);
 
             Method onDetachedFromWindow = View.class.getDeclaredMethod("onDetachedFromWindow");
             onDetachedFromWindow.setAccessible(true);
             hook(onDetachedFromWindow)
                     .setId(HOOK_ID_VIEW_ON_DETACHED)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onViewDetachedFromWindow, "onViewDetachedFromWindow"));
+                    .intercept(this::onViewDetachedFromWindow);
 
             Method setVisibility = View.class.getDeclaredMethod("setVisibility", int.class);
             setVisibility.setAccessible(true);
             hook(setVisibility)
                     .setId(HOOK_ID_VIEW_SET_VISIBILITY)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onViewSetVisibility, "onViewSetVisibility"));
+                    .intercept(this::onViewSetVisibility);
 
             Method dispatchWindowVisibility = View.class.getDeclaredMethod(
                     "dispatchWindowVisibilityChanged", int.class);
@@ -3741,8 +4263,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             hook(dispatchWindowVisibility)
                     .setId(HOOK_ID_VIEW_WINDOW_VISIBILITY)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onViewWindowVisibilityChanged,
-                            "onViewWindowVisibilityChanged"));
+                    .intercept(this::onViewWindowVisibilityChanged);
 
             Method setContentDescription = View.class.getDeclaredMethod(
                     "setContentDescription",
@@ -3866,6 +4387,10 @@ public final class LockscreenLyricsModule extends XposedModule {
                         + " | incoming=" + ArtworkDiagnostics.describeIcon(incoming));
                 traceLxArtwork = true;
             } else if (data != null && isKuwoSeedlingData(data)) {
+                String kuwoPackage = invokeStringGetter(data, "getPackageName");
+                if (!ZhiBridgeRuntime.enabledFor(kuwoPackage)) {
+                    return chain.proceed();
+                }
                 String title = invokeStringGetter(data, "getSong");
                 String artist = invokeStringGetter(data, "getArtist");
                 String trackKey = buildTrackKey(title, artist);
@@ -4009,7 +4534,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             hook(changed)
                     .setId(HOOK_ID_MEDIA_DATA_METADATA_CHANGED)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onOplusMediaDataMetadataChanged, "onOplusMediaDataMetadataChanged"));
+                    .intercept(this::onOplusMediaDataMetadataChanged);
             infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED, "Hooked OPlus media metadata changed for KuWo car-lyric identity: "
                     + changed.getDeclaringClass().getName());
         } catch (Throwable t) {
@@ -4020,13 +4545,39 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
+    private static final Pattern VALID_PACKAGE_NAME_PATTERN =
+            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+");
+
+    static String extractPackageFromNotificationKey(String keyOrPackage) {
+        if (keyOrPackage == null || keyOrPackage.isEmpty()) {
+            return "";
+        }
+        String candidate = keyOrPackage.trim();
+        int firstPipe = candidate.indexOf('|');
+        if (firstPipe >= 0) {
+            int secondPipe = candidate.indexOf('|', firstPipe + 1);
+            candidate = secondPipe > firstPipe
+                    ? candidate.substring(firstPipe + 1, secondPipe)
+                    : candidate.substring(firstPipe + 1);
+        }
+        return VALID_PACKAGE_NAME_PATTERN.matcher(candidate).matches() ? candidate : "";
+    }
+
     private Object onOplusMediaDataMetadataChanged(XposedInterface.Chain chain)
             throws Throwable {
+        boolean bridgeEnabled = ZhiBridgeRuntime.enabled();
+        boolean wantEmptyTitleFallback = ZhiBridgeRuntime.emptyTitleFallbackEnabled();
+        if (!bridgeEnabled && !wantEmptyTitleFallback) {
+            return chain.proceed();
+        }
         rememberOplusMediaDataManager(chain.getThisObject());
         Object metadataArg = chain.getArg(1);
         if (!(metadataArg instanceof MediaMetadata)) {
             return chain.proceed();
         }
+        String keyPkg = chain.getArg(0) instanceof String
+                ? extractPackageFromNotificationKey((String) chain.getArg(0))
+                : "";
         MediaMetadata metadata = (MediaMetadata) metadataArg;
         String incomingTitle = firstNonEmpty(
                 getText(metadata, MediaMetadata.METADATA_KEY_TITLE),
@@ -4034,23 +4585,42 @@ public final class LockscreenLyricsModule extends XposedModule {
         String incomingArtist = firstNonEmpty(
                 getText(metadata, MediaMetadata.METADATA_KEY_ARTIST),
                 getText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE));
-        if (!KuWoMediaIdentityPolicy.isCarLyricMetadataMutation(
-                lastSystemUiSongName,
-                lastSystemUiArtistName,
-                incomingTitle,
-                incomingArtist)) {
-            return chain.proceed();
+        if (bridgeEnabled
+                && (keyPkg.isEmpty() || ZhiBridgeRuntime.enabledFor(keyPkg))
+                && (keyPkg.isEmpty() || KuWoMediaIdentityPolicy.isPlayerPackage(keyPkg))
+                && KuWoMediaIdentityPolicy.isCarLyricMetadataMutation(
+                        lastSystemUiSongName,
+                        lastSystemUiArtistName,
+                        incomingTitle,
+                        incomingArtist)) {
+            MediaMetadata stable = buildMetadataWithStableSystemUiIdentity(
+                    metadata,
+                    lastSystemUiSongName,
+                    lastSystemUiArtistName);
+            Object[] args = chain.getArgs().toArray(new Object[0]);
+            args[1] = stable;
+            if (kuWoRuntime.takeCarLyricNormalizedLogOnce()) {
+                info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Normalized KuWo car-lyric identity before media data update");
+            }
+            return chain.proceed(args);
         }
-        MediaMetadata stable = buildMetadataWithStableSystemUiIdentity(
-                metadata,
-                lastSystemUiSongName,
-                lastSystemUiArtistName);
-        Object[] args = chain.getArgs().toArray(new Object[0]);
-        args[1] = stable;
-        if (kuWoRuntime.takeCarLyricNormalizedLogOnce()) {
-            info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Normalized KuWo car-lyric identity before media data update");
+        if (wantEmptyTitleFallback) {
+            LyricInfoContract.Payload providerPayload = currentLyricProviderPayload;
+            String fallbackTitle = LockscreenEmptyTitleFallbackPolicy.resolveFallbackTitle(
+                    incomingTitle,
+                    incomingArtist,
+                    providerPayload == null ? "" : providerPayload.songName,
+                    providerPayload == null ? "" : providerPayload.artist,
+                    lastSystemUiSongName,
+                    lastSystemUiArtistName);
+            if (fallbackTitle != null) {
+                MediaMetadata patched = buildMetadataWithFallbackTitle(metadata, fallbackTitle);
+                Object[] args = chain.getArgs().toArray(new Object[0]);
+                args[1] = patched;
+                return chain.proceed(args);
+            }
         }
-        return chain.proceed(args);
+        return chain.proceed();
     }
 
     private void installKuWoCarLyricLoadMetadataHook(
@@ -4083,7 +4653,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             hook(loadMediaDataInBg)
                     .setId(HOOK_ID_MEDIA_DATA_LOAD_METADATA)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onLegacyMediaDataLoad, "onLegacyMediaDataLoad"));
+                    .intercept(this::onLegacyMediaDataLoad);
             infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED, "Hooked legacy media data loader for KuWo car-lyric identity: "
                     + managerClass.getName());
         } catch (Throwable t) {
@@ -4095,13 +4665,22 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private Object onLegacyMediaDataLoad(XposedInterface.Chain chain) throws Throwable {
+        boolean bridgeEnabled = ZhiBridgeRuntime.enabled();
+        boolean wantEmptyTitleFallback = ZhiBridgeRuntime.emptyTitleFallbackEnabled();
+        if (!bridgeEnabled && !wantEmptyTitleFallback) {
+            return chain.proceed();
+        }
         Object notificationArg = chain.getArg(1);
         if (!(notificationArg instanceof android.service.notification.StatusBarNotification)) {
             return chain.proceed();
         }
         android.service.notification.StatusBarNotification notification =
                 (android.service.notification.StatusBarNotification) notificationArg;
-        if (!KuWoMediaIdentityPolicy.isPlayerPackage(notification.getPackageName())) {
+        String pkg = notification.getPackageName();
+        boolean isKuWo = KuWoMediaIdentityPolicy.isPlayerPackage(pkg);
+        boolean kuWoEnabled = isKuWo && ZhiBridgeRuntime.enabledFor(pkg);
+        boolean emptyTitleEligible = wantEmptyTitleFallback;
+        if (!kuWoEnabled && !emptyTitleEligible) {
             return chain.proceed();
         }
         Notification nativeNotification = notification.getNotification();
@@ -4109,9 +4688,14 @@ public final class LockscreenLyricsModule extends XposedModule {
         MediaMetadata metadata = extras == null
                 ? null
                 : extras.getParcelable("android.mediaSession.metadata");
-        Icon notificationCover = nativeNotification.getLargeIcon();
-        if (notificationCover != null && isPlausibleKuWoCoverIcon(notificationCover)) {
-            rememberKuWoArtworkSnapshots(metadata, notificationCover);
+        if (kuWoEnabled) {
+            Icon notificationCover = nativeNotification.getLargeIcon();
+            if (notificationCover != null && isPlausibleKuWoCoverIcon(notificationCover)) {
+                rememberKuWoArtworkSnapshots(metadata, notificationCover);
+            }
+        }
+        if (metadata == null) {
+            return chain.proceed();
         }
         String title = firstNonEmpty(
                 getText(metadata, MediaMetadata.METADATA_KEY_TITLE),
@@ -4119,22 +4703,38 @@ public final class LockscreenLyricsModule extends XposedModule {
         String artist = firstNonEmpty(
                 getText(metadata, MediaMetadata.METADATA_KEY_ARTIST),
                 getText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE));
-        if (!KuWoMediaIdentityPolicy.isCarLyricMetadataMutation(
+        if (kuWoEnabled && KuWoMediaIdentityPolicy.isCarLyricMetadataMutation(
                 lastSystemUiSongName,
                 lastSystemUiArtistName,
                 title,
                 artist)) {
+            extras.putParcelable(
+                    "android.mediaSession.metadata",
+                    buildMetadataWithStableSystemUiIdentity(
+                            metadata,
+                            lastSystemUiSongName,
+                            lastSystemUiArtistName));
+            nativeNotification.extras = extras;
+            if (kuWoRuntime.takeCarLyricNormalizedLogOnce()) {
+                info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Normalized KuWo car-lyric identity before legacy media data load");
+            }
             return chain.proceed();
         }
-        extras.putParcelable(
-                "android.mediaSession.metadata",
-                buildMetadataWithStableSystemUiIdentity(
-                        metadata,
-                        lastSystemUiSongName,
-                        lastSystemUiArtistName));
-        nativeNotification.extras = extras;
-        if (kuWoRuntime.takeCarLyricNormalizedLogOnce()) {
-            info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Normalized KuWo car-lyric identity before legacy media data load");
+        if (metadata != null && emptyTitleEligible) {
+            LyricInfoContract.Payload providerPayload = currentLyricProviderPayload;
+            String fallbackTitle = LockscreenEmptyTitleFallbackPolicy.resolveFallbackTitle(
+                    title,
+                    artist,
+                    providerPayload == null ? "" : providerPayload.songName,
+                    providerPayload == null ? "" : providerPayload.artist,
+                    lastSystemUiSongName,
+                    lastSystemUiArtistName);
+            if (fallbackTitle != null) {
+                extras.putParcelable(
+                        "android.mediaSession.metadata",
+                        buildMetadataWithFallbackTitle(metadata, fallbackTitle));
+                nativeNotification.extras = extras;
+            }
         }
         return chain.proceed();
     }
@@ -4145,8 +4745,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         Object[] proceedArgs = null;
         try {
             Object packageNameArg = chain.getArg(1);
-            kuwoLookup = packageNameArg instanceof String
-                    && KuWoMediaIdentityPolicy.isPlayerPackage((String) packageNameArg);
+            String packageName = packageNameArg instanceof String ? (String) packageNameArg : "";
+            kuwoLookup = KuWoMediaIdentityPolicy.isPlayerPackage(packageName)
+                    && ZhiBridgeRuntime.enabledFor(packageName);
             if (kuwoLookup && chain.getArg(0) instanceof MediaMetadata) {
                 effectiveMetadata = (MediaMetadata) chain.getArg(0);
             }
@@ -4304,10 +4905,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static long resolveLyricGlowPosition(long position) {
-        // The glow and revealed glyphs must use the same playback snapshot. Freezing only
-        // the glow during lockscreen/AOD visibility changes makes the two layers resume
-        // hundreds of milliseconds apart in both transition directions.
-        return position;
+        return OfficialLyricViewportSupport.resolveLyricGlowPosition(position);
     }
 
     private boolean activateSystemUiLyricModeFromSurface(String reason) {
@@ -4495,36 +5093,92 @@ public final class LockscreenLyricsModule extends XposedModule {
                 String lyricInfo = ZhiBridgeRuntime.decorate(metadata, packageName);
                 LyricInfoContract.NormalizedPayload originalPayload =
                         LyricInfoContract.parseLyricInfo(lyricInfo);
+                LyricInfoContract.Payload parsedOriginalPayload =
+                        originalPayload == null ? null : originalPayload.payload;
+                boolean liveLyricInTitle = LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                        parsedOriginalPayload != null
+                                ? parsedOriginalPayload
+                                : currentLyricProviderPayload,
+                        lastSystemUiSongName,
+                        lastSystemUiArtistName,
+                        title,
+                        artist);
+                String cleanupTitle = liveLyricInTitle
+                        ? firstNonEmpty(
+                                parsedOriginalPayload == null ? "" : parsedOriginalPayload.songName,
+                                lastSystemUiSongName,
+                                title)
+                        : title;
+                String cleanupArtist = liveLyricInTitle
+                        ? firstNonEmpty(
+                                parsedOriginalPayload == null ? "" : parsedOriginalPayload.artist,
+                                lastSystemUiArtistName,
+                                artist)
+                        : artist;
                 LyricInfoContract.NormalizedPayload normalizedPayload = applyModuleContentCleanup(
                         originalPayload,
-                        title,
-                        artist,
+                        cleanupTitle,
+                        cleanupArtist,
                         false);
                 LyricInfoContract.Payload cleanedPayload =
                         normalizedPayload == null ? null : normalizedPayload.payload;
                 normalizedPayload = LyricInfoContract.normalizeOfficialLyricInfo(
                         normalizedPayload.lyricInfo);
-                normalizedPayload = LyricWaitingDotsPolicy.injectOfficialWaitingDotsRows(
-                        cleanedPayload,
-                        normalizedPayload);
+                if (runtimeLyricUiConfig.waitingDotsEnabled) {
+                    normalizedPayload = LyricWaitingDotsPolicy.injectOfficialWaitingDotsRows(
+                            cleanedPayload,
+                            normalizedPayload);
+                }
                 LyricInfoContract.Payload payload = normalizedPayload.payload;
                 SystemUiLoadLyricPolicy.Action loadAction =
                         SystemUiLoadLyricPolicy.decide(payload != null);
                 if (loadAction == SystemUiLoadLyricPolicy.Action.ACCEPT_PAYLOAD) {
                     MediaMetadata effectiveMetadata = metadata;
+                    String existingBundleLyricInfo = metadata.getString("lyricInfo");
                     if (SystemUiLoadLyricPolicy.shouldRewriteMetadataLyricInfo(
                             lyricInfo,
-                            normalizedPayload.lyricInfo)) {
+                            normalizedPayload.lyricInfo)
+                            || !TextUtils.equals(existingBundleLyricInfo, normalizedPayload.lyricInfo)) {
                         MediaMetadata normalizedMetadata =
                                 buildMetadataWithLyricInfoPreservingArtwork(
                                         metadata,
                                         normalizedPayload.lyricInfo,
-                                        title,
-                                        artist);
+                                        cleanupTitle,
+                                        cleanupArtist);
                         ZhiBridgeRuntime.trackClone(metadata, normalizedMetadata);
                         normalizedArgs = chain.getArgs().toArray(new Object[0]);
                         normalizedArgs[1] = normalizedMetadata;
                         effectiveMetadata = normalizedMetadata;
+                    }
+                    String stableSongName;
+                    String stableArtistName;
+                    if (liveLyricInTitle) {
+                        stableSongName = firstNonEmpty(
+                                payload == null ? "" : payload.songName,
+                                lastSystemUiSongName,
+                                title);
+                        stableArtistName = firstNonEmpty(
+                                payload == null ? "" : payload.artist,
+                                lastSystemUiArtistName,
+                                artist);
+                    } else {
+                        stableSongName = !LockscreenEmptyTitleFallbackPolicy.isBlankTitle(title)
+                                ? title
+                                : firstNonEmpty(
+                                        payload == null ? "" : payload.songName,
+                                        LockscreenEmptyTitleFallbackPolicy.resolveFallbackTitle(
+                                                title, artist,
+                                                payload == null ? "" : payload.songName,
+                                                payload == null ? "" : payload.artist,
+                                                lastSystemUiSongName,
+                                                lastSystemUiArtistName),
+                                        lastSystemUiSongName);
+                        stableArtistName = resolveStableArtistForBlankTitle(
+                                title,
+                                artist,
+                                stableSongName,
+                                payload == null ? "" : payload.artist,
+                                lastSystemUiArtistName);
                     }
                     boolean committed;
                     synchronized (wordLyricModelCacheLock) {
@@ -4534,19 +5188,19 @@ public final class LockscreenLyricsModule extends XposedModule {
                                 originalPayload == null ? null : originalPayload.payload,
                                 loadEpoch,
                                 packageName,
-                                title,
-                                artist);
+                                stableSongName,
+                                stableArtistName);
                         if (committed) {
-                            lastSystemUiSongName = title;
-                            lastSystemUiArtistName = artist;
+                            lastSystemUiSongName = stableSongName;
+                            lastSystemUiArtistName = stableArtistName;
                             lastSystemUiAlbumName = album;
                             rememberSystemUiLyricLoadContext(
                                     chain.getThisObject(),
                                     chain.getArg(0),
                                     effectiveMetadata,
                                     packageName,
-                                    title,
-                                    artist);
+                                    stableSongName,
+                                    stableArtistName);
                         }
                     }
                     if (committed) {
@@ -4558,17 +5212,49 @@ public final class LockscreenLyricsModule extends XposedModule {
                 } else {
                     synchronized (wordLyricModelCacheLock) {
                         if (systemUiLyricPublicationGate.canCommit(loadEpoch)) {
-                            lastSystemUiSongName = title;
-                            lastSystemUiArtistName = artist;
+                            String stableSongName;
+                            String stableArtistName;
+                            if (liveLyricInTitle) {
+                                stableSongName = firstNonEmpty(
+                                        lastSystemUiSongName,
+                                        currentLyricProviderPayload == null
+                                                ? ""
+                                                : currentLyricProviderPayload.songName);
+                                stableArtistName = firstNonEmpty(
+                                        lastSystemUiArtistName,
+                                        currentLyricProviderPayload == null
+                                                ? ""
+                                                : currentLyricProviderPayload.artist);
+                            } else {
+                                stableSongName = !LockscreenEmptyTitleFallbackPolicy.isBlankTitle(title)
+                                        ? title
+                                        : firstNonEmpty(
+                                                LockscreenEmptyTitleFallbackPolicy.resolveFallbackTitle(
+                                                        title, artist, "", "",
+                                                        lastSystemUiSongName, lastSystemUiArtistName),
+                                                lastSystemUiSongName);
+                                stableArtistName = resolveStableArtistForBlankTitle(
+                                        title,
+                                        artist,
+                                        stableSongName,
+                                        lastSystemUiArtistName,
+                                        currentLyricProviderPayload == null
+                                                ? ""
+                                                : currentLyricProviderPayload.artist);
+                            }
+                            if (!LockscreenEmptyTitleFallbackPolicy.isBlankTitle(stableSongName)) {
+                                lastSystemUiSongName = stableSongName;
+                            }
+                            lastSystemUiArtistName = stableArtistName;
                             lastSystemUiAlbumName = album;
                             rememberSystemUiLyricLoadContext(
                                     chain.getThisObject(),
                                     chain.getArg(0),
                                     metadata,
                                     packageName,
-                                    title,
-                                    artist);
-                            clearCurrentLyricProvider(title, artist);
+                                    stableSongName,
+                                    stableArtistName);
+                            clearCurrentLyricProvider(stableSongName, stableArtistName);
                         }
                     }
                     if (isModuleManagedPlayerPackage(packageName)) {
@@ -4581,6 +5267,26 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         return normalizedArgs == null ? chain.proceed() : chain.proceed(normalizedArgs);
     }
+    private static String resolveStableArtistForBlankTitle(
+            String incomingTitle,
+            String incomingArtist,
+            String stableSongName,
+            String preferredArtist,
+            String fallbackArtist) {
+        if (!LockscreenEmptyTitleFallbackPolicy.isBlankTitle(incomingTitle)) {
+            return incomingArtist;
+        }
+        String canonicalArtist = firstNonEmpty(preferredArtist, fallbackArtist);
+        boolean artistDerivedFromTitleOrComposite = TrackIdentity.isBlankDisplayText(incomingArtist)
+                || TrackIdentity.compositeArtistMatchesHint(
+                        incomingArtist,
+                        TrackIdentity.buildKey(stableSongName, canonicalArtist))
+                || TrackIdentity.artistCarriesTrackTitle(incomingArtist, stableSongName);
+        return artistDerivedFromTitleOrComposite
+                ? firstNonEmpty(canonicalArtist, incomingArtist)
+                : incomingArtist;
+    }
+
     private LyricInfoContract.NormalizedPayload applyModuleContentCleanup(
             LyricInfoContract.NormalizedPayload normalized,
             String fallbackTitle,
@@ -4816,6 +5522,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     private void setAodLowFrameRateLyricMode(boolean enabled) {
         aodLowFrameRateLyricMode = enabled;
         officialLyricTextRenderer.setAodLowFrameRateMode(enabled);
+        refreshLockscreenBackdropContrast(!enabled);
     }
 
     private void reconcileWaitingDotsOnScreenStateChange(boolean enterAod) {
@@ -5015,7 +5722,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 + " lyricInfo provider " + packageName + " from " + source);
     }
 
-    private boolean tryBindCurrentLyricProvider(String packageName, String songName) {
+    private boolean tryBindCurrentLyricProvider(String packageName, String songName, String artistName) {
         LyricInfoContract.Payload payload = currentLyricProviderPayload;
         if (payload == null || TextUtils.isEmpty(packageName)) {
             return false;
@@ -5023,8 +5730,13 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (!TextUtils.isEmpty(currentLyricProviderPackage)) {
             return packageName.equals(currentLyricProviderPackage);
         }
-        if (TextUtils.isEmpty(payload.songName)
-                || !WordLyricRenderSupport.normalizeLine(payload.songName).equals(WordLyricRenderSupport.normalizeLine(songName))) {
+        if (TextUtils.isEmpty(payload.songName)) {
+            return false;
+        }
+        boolean matched = WordLyricRenderSupport.normalizeLine(payload.songName)
+                .equals(WordLyricRenderSupport.normalizeLine(songName))
+                || payloadMatchesTrack(payload, songName, artistName);
+        if (!matched) {
             return false;
         }
         bindCurrentLyricProviderPackage(packageName, "matching SystemUI media data");
@@ -5161,13 +5873,13 @@ public final class LockscreenLyricsModule extends XposedModule {
             artworkProbe("SEEDLING_BUNDLE", () -> ArtworkDiagnostics.describeSeedlingBundle(mediaData));
         }
         String songName = charSequenceToString(mediaData.getCharSequence("songName"));
+        String artistName = charSequenceToString(mediaData.getCharSequence("artist"));
         if (!isCurrentLyricProviderPackage(packageName)
-                && !tryBindCurrentLyricProvider(packageName, songName)) {
+                && !tryBindCurrentLyricProvider(packageName, songName, artistName)) {
             return false;
         }
 
-        String artistName = charSequenceToString(mediaData.getCharSequence("artist"));
-        boolean hasSystemUiTrackTitle = !TextUtils.isEmpty(songName);
+        boolean hasSystemUiTrackTitle = !TrackIdentity.isBlankDisplayText(songName);
         int state = mediaData.getInt("state", -1);
         long storedPosition = mediaData.getLong("position", -1L);
         long lastPositionUpdateTime =
@@ -5178,18 +5890,28 @@ public final class LockscreenLyricsModule extends XposedModule {
                 storedPosition,
                 lastPositionUpdateTime,
                 speed);
+        boolean liveLyricInTitleUpdate = hasSystemUiTrackTitle
+                && LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                        currentLyricProviderPayload,
+                        lastSystemUiSongName,
+                        lastSystemUiArtistName,
+                        songName,
+                        artistName);
         String previousTrackKey = buildTrackKey(
                 lastSystemUiSongName,
                 lastSystemUiArtistName);
         String nextTrackKey = buildTrackKey(songName, artistName);
         boolean systemUiTrackIdentityChanged = hasSystemUiTrackTitle
+                && !liveLyricInTitleUpdate
                 && !TextUtils.isEmpty(nextTrackKey)
                 && !nextTrackKey.equals(previousTrackKey);
         if (systemUiTrackIdentityChanged) {
             lastSystemUiTrackIdentityChangedAtElapsedMs = SystemClock.elapsedRealtime();
             trackRevealPolicy.observe(nextTrackKey);
+            backgroundHost.trackIdentityChanged(packageName);
         }
         boolean systemUiTrackChanged = hasSystemUiTrackTitle
+                && !liveLyricInTitleUpdate
                 && lastSystemUiPackageSupported
                 && !TextUtils.isEmpty(lastSystemUiSongName)
                 && !previousTrackKey.equals(nextTrackKey);
@@ -5208,9 +5930,15 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
         }
         lastSystemUiPackageSupported = true;
-        if (hasSystemUiTrackTitle) {
+        if (hasSystemUiTrackTitle && !liveLyricInTitleUpdate) {
             lastSystemUiSongName = songName;
             lastSystemUiArtistName = artistName;
+        } else if (liveLyricInTitleUpdate
+                && TrackIdentity.isBlankDisplayText(lastSystemUiSongName)
+                && currentLyricProviderPayload != null
+                && !TrackIdentity.isBlankDisplayText(currentLyricProviderPayload.songName)) {
+            lastSystemUiSongName = currentLyricProviderPayload.songName;
+            lastSystemUiArtistName = nullToEmpty(currentLyricProviderPayload.artist);
         }
 
         rememberSystemUiPlaybackState(
@@ -5502,6 +6230,175 @@ public final class LockscreenLyricsModule extends XposedModule {
         backgroundHost.stateChanged();
     }
 
+    private boolean hasPrimaryPlaybackControllerBinding() {
+        synchronized (systemUiPlaybackControllerLock) {
+            return systemUiPlaybackControllerBinding != null;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void syncBackgroundFallbackController() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::syncBackgroundFallbackController);
+            return;
+        }
+        Context context = currentApplicationContext();
+        if (context == null) {
+            return;
+        }
+        boolean wantFallback = runtimeAppearanceSettings.appleBackground;
+        MediaSessionManager manager = (MediaSessionManager) context.getSystemService(
+                Context.MEDIA_SESSION_SERVICE);
+        if (!wantFallback || manager == null) {
+            if (backgroundSessionsListener != null && manager != null) {
+                try {
+                    manager.removeOnActiveSessionsChangedListener(backgroundSessionsListener);
+                } catch (Throwable ignored) {
+                }
+            }
+            backgroundSessionsListener = null;
+            releaseBackgroundFallbackController();
+            backgroundHost.stateChanged();
+            return;
+        }
+        if (backgroundSessionsListener == null) {
+            MediaSessionManager.OnActiveSessionsChangedListener listener =
+                    controllers -> updateBackgroundFallbackController(controllers);
+            backgroundSessionsListener = listener;
+            try {
+                manager.addOnActiveSessionsChangedListener(listener, null, mainHandler);
+            } catch (Throwable t) {
+                backgroundSessionsListener = null;
+                return;
+            }
+        }
+        try {
+            updateBackgroundFallbackController(manager.getActiveSessions(null));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void updateBackgroundFallbackController(List<MediaController> controllers) {
+        if (!runtimeAppearanceSettings.appleBackground) {
+            releaseBackgroundFallbackController();
+            backgroundHost.stateChanged();
+            return;
+        }
+        MediaController selected = selectBackgroundFallbackController(controllers);
+        MediaController current = backgroundFallbackController;
+        if (current != null && selected != null) {
+            try {
+                if (sameSessionToken(current.getSessionToken(), selected.getSessionToken())) {
+                    syncBackgroundFallbackPlaybackState(selected.getPlaybackState());
+                    if (!hasPrimaryPlaybackControllerBinding()) {
+                        backgroundHost.stateChanged();
+                    }
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        } else if (current == null && selected == null) {
+            return;
+        }
+        releaseBackgroundFallbackController();
+        if (selected == null) {
+            if (!hasPrimaryPlaybackControllerBinding()) {
+                backgroundHost.stateChanged();
+            }
+            return;
+        }
+        MediaController.Callback callback = new MediaController.Callback() {
+            @Override
+            public void onPlaybackStateChanged(PlaybackState state) {
+                if (backgroundFallbackController != selected) {
+                    return;
+                }
+                syncBackgroundFallbackPlaybackState(state);
+                if (!hasPrimaryPlaybackControllerBinding()) {
+                    backgroundHost.stateChanged();
+                }
+            }
+
+            @Override
+            public void onMetadataChanged(MediaMetadata metadata) {
+                if (backgroundFallbackController != selected) {
+                    return;
+                }
+                if (!hasPrimaryPlaybackControllerBinding()) {
+                    backgroundHost.metadataChanged(selected, metadata);
+                    backgroundHost.stateChanged();
+                }
+            }
+
+            @Override
+            public void onSessionDestroyed() {
+                if (backgroundFallbackController == selected) {
+                    syncBackgroundFallbackController();
+                }
+            }
+        };
+        try {
+            selected.registerCallback(callback, mainHandler);
+            backgroundFallbackController = selected;
+            backgroundFallbackCallback = callback;
+            syncBackgroundFallbackPlaybackState(selected.getPlaybackState());
+            if (!hasPrimaryPlaybackControllerBinding()) {
+                backgroundHost.metadataChanged(selected, selected.getMetadata());
+            }
+        } catch (Throwable t) {
+            backgroundFallbackController = null;
+            backgroundFallbackCallback = null;
+            backgroundFallbackPlaying = false;
+        }
+        if (!hasPrimaryPlaybackControllerBinding()) {
+            backgroundHost.stateChanged();
+        }
+    }
+
+    private void releaseBackgroundFallbackController() {
+        MediaController current = backgroundFallbackController;
+        MediaController.Callback callback = backgroundFallbackCallback;
+        backgroundFallbackController = null;
+        backgroundFallbackCallback = null;
+        backgroundFallbackPlaying = false;
+        if (current != null && callback != null) {
+            try {
+                current.unregisterCallback(callback);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void syncBackgroundFallbackPlaybackState(PlaybackState state) {
+        backgroundFallbackPlaying = state != null
+                && isPlaybackStateInMotion(state.getState())
+                && isFiniteNonZero(state.getPlaybackSpeed());
+    }
+
+    private static MediaController selectBackgroundFallbackController(List<MediaController> controllers) {
+        if (controllers == null || controllers.isEmpty()) {
+            return null;
+        }
+        MediaController withMetadata = null;
+        MediaController first = null;
+        for (MediaController controller : controllers) {
+            if (controller == null) {
+                continue;
+            }
+            if (first == null) {
+                first = controller;
+            }
+            PlaybackState state = controller.getPlaybackState();
+            if (state != null && isPlaybackStateInMotion(state.getState())) {
+                return controller;
+            }
+            if (withMetadata == null && controller.getMetadata() != null) {
+                withMetadata = controller;
+            }
+        }
+        return withMetadata != null ? withMetadata : first;
+    }
+
     private void rememberSystemUiPlaybackState(PlaybackState playbackState) {
         if (playbackState == null) {
             return;
@@ -5610,22 +6507,35 @@ public final class LockscreenLyricsModule extends XposedModule {
             beginOfficialLyricTrackHandoff("playback position reset");
         }
         long rawComputedPosition = computedPosition;
+        long nextPosition = storedPosition >= 0 ? storedPosition : computedPosition;
         if (!acceptedScrubSeek) {
-            computedPosition = LockscreenIntegrationPolicy.smoothPlayingPosition(
+            long candidateForSmoothing = isPlaybackStateInMotion(state)
+                    ? computedPosition
+                    : nextPosition;
+            long smoothedPosition = LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
                     lastSystemUiPlaybackState,
                     state,
                     previousPosition,
-                    computedPosition,
+                    candidateForSmoothing,
                     LyricTimingTuningConstants.LyricGeneral.PLAYBACK_SMALL_CORRECTION_MS);
-            if (computedPosition != rawComputedPosition) {
+            if (isPlaybackStateInMotion(state)) {
+                computedPosition = smoothedPosition;
+            } else {
+                nextPosition = smoothedPosition;
+                if (computedPosition >= 0L) {
+                    computedPosition = smoothedPosition;
+                }
+            }
+            if (smoothedPosition != candidateForSmoothing) {
                 info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL,
-                        "Smoothed small playback clock correction, previousPosition="
-                                + previousPosition
+                        "Smoothed playback clock transition, previousState="
+                                + lastSystemUiPlaybackState
+                                + ", state=" + state
+                                + ", previousPosition=" + previousPosition
                                 + ", rawPosition=" + rawComputedPosition
-                                + ", acceptedPosition=" + computedPosition);
+                                + ", acceptedPosition=" + smoothedPosition);
             }
         }
-        long nextPosition = storedPosition >= 0 ? storedPosition : computedPosition;
         if (isPlaybackStateInMotion(state) && isFiniteNonZero(speed) && computedPosition >= 0) {
             lastPlaybackIsPlaying = true;
             lastPlaybackSpeed = speed;
@@ -5850,10 +6760,50 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private Object onTextViewSetText(XposedInterface.Chain chain) throws Throwable {
-        Object result = chain.proceed();
         Object thisObject = chain.getThisObject();
+        Object result;
         if (thisObject instanceof TextView) {
             TextView textView = (TextView) thisObject;
+            boolean wantEmptyTitleFallback = ZhiBridgeRuntime.emptyTitleFallbackEnabled();
+            boolean cardContrastActive = runtimeAppearanceSettings.appleBackground
+                    && runtimeAppearanceSettings.adaptiveTextColor;
+            boolean lyricActive = ZhiBridgeRuntime.active();
+            if (!wantEmptyTitleFallback && !cardContrastActive && !lyricActive) {
+                return chain.proceed();
+            }
+            Object arg0 = chain.getArg(0);
+            CharSequence incoming = arg0 instanceof CharSequence ? (CharSequence) arg0 : null;
+            LyricInfoContract.Payload providerPayload = currentLyricProviderPayload;
+            String fallbackTitle = wantEmptyTitleFallback
+                    ? backgroundHost.cardContrastSynchronizer().resolveCardTitleFallbackIfBlank(
+                            textView,
+                            incoming,
+                            providerPayload == null ? "" : providerPayload.songName,
+                            providerPayload == null ? "" : providerPayload.artist,
+                            lastSystemUiSongName,
+                            lastSystemUiArtistName)
+                    : null;
+            if (fallbackTitle != null) {
+                Object[] nextArgs = chain.getArgs().toArray(new Object[0]);
+                nextArgs[0] = fallbackTitle;
+                result = chain.proceed(nextArgs);
+            } else {
+                result = chain.proceed();
+            }
+            if (cardContrastActive) {
+                backgroundHost.cardContrastSynchronizer().onTextViewTextUpdated(textView);
+            }
+            if (cardContrastActive || wantEmptyTitleFallback) {
+                backgroundHost.cardContrastSynchronizer().onCardSubtitleTextUpdated(
+                        textView,
+                        providerPayload == null ? "" : providerPayload.songName,
+                        providerPayload == null ? "" : providerPayload.artist,
+                        lastSystemUiSongName,
+                        lastSystemUiArtistName);
+            }
+            if (!lyricActive) {
+                return result;
+            }
             // An attached non-lyric TextView keeps its negative parent-chain result until the
             // next attach. Clearing it on every setText made every SystemUI text bind rescan up
             // to twelve ancestors. onViewAttachedToWindow already invalidates the sentinel after
@@ -5863,6 +6813,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             if (!lyricRow) {
                 return result;
             }
+            ZhiBridgeRuntime.captureLyricViewState(textView);
             // RecyclerView rebinds the same TextView without detaching it. Every text mutation is
             // therefore a new bind epoch and must discard normalized/frame/parent cache state.
             forgetLyricTextViewCaches(textView);
@@ -5870,8 +6821,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             if (currentWordLyricModel != null) {
                 scheduleOfficialLyricSlotPrebind(textView);
             }
+            return result;
         }
-        return result;
+        return chain.proceed();
     }
 
     private Object onViewAttachedToWindow(XposedInterface.Chain chain) throws Throwable {
@@ -5882,21 +6834,38 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
 
         View view = (View) thisObject;
-        backgroundHost.observeAttached(view);
+        if (useHeaderTopLeftTranslationButton(view.getContext())) {
+            headerTranslationButtonController.observeAttachedView(view);
+        }
+        boolean anyBackground = runtimeAppearanceSettings.anyBackgroundEnabled();
+        boolean glowActive = runtimeAppearanceSettings.appleBackground && runtimeAppearanceSettings.cardGlowSync;
+        boolean cardTrackActive = (runtimeAppearanceSettings.appleBackground && runtimeAppearanceSettings.adaptiveTextColor)
+                || ZhiBridgeRuntime.emptyTitleFallbackEnabled();
+        if (anyBackground) {
+            backgroundHost.observeAttached(view);
+        }
+        if (glowActive) {
+            backgroundHost.glowSynchronizer().observeAttachedView(view);
+        }
+        if (cardTrackActive) {
+            backgroundHost.cardContrastSynchronizer().observeAttachedView(view);
+        }
+        if (!ZhiBridgeRuntime.active()) {
+            return result;
+        }
         if (isDirectionAwareSeekBar(view)) {
             observeAttachedDirectionAwareSeekBar(view);
         }
         boolean textView = view instanceof TextView;
-        if (textView
-                && LYRICS_RECYCLER_MATCH_CACHE.get((TextView) view)
-                == NO_LYRICS_RECYCLER_MATCH) {
-            LYRICS_RECYCLER_MATCH_CACHE.remove((TextView) view);
+        if (textView) {
+            OfficialLyricViewportSupport.forgetNegativeLyricsRecyclerMatch((TextView) view);
         }
         boolean lyricsRecyclerView = !textView && isLyricsRecyclerView(view);
         if (!textView && !lyricsRecyclerView) {
             return result;
         }
         if (lyricsRecyclerView) {
+            ZhiBridgeRuntime.captureLyricViewState(view);
             View recyclerView = view;
             rememberLyricsRecyclerView(recyclerView);
             suppressOfficialRowScaleAnimations(OFFICIAL_LYRIC_ROW_SCALE_ATTACH_SUPPRESS_MS);
@@ -5917,11 +6886,15 @@ public final class LockscreenLyricsModule extends XposedModule {
             if (!systemUiLyricModeKeepAwakeActive) {
                 scheduleLyricSurfaceReactivation("LyricsRecyclerView attachment");
             }
+            if (useHeaderTopLeftTranslationButton(recyclerView.getContext())) {
+                headerTranslationButtonController.discoverNearAnchor(recyclerView);
+            }
             scheduleActiveLyricRefresh(ACTIVE_LYRIC_FRAME_DELAY_MS);
         }
         if (textView && (hasCachedLyricTextView((TextView) view)
                 || isInLyricsRecyclerView((TextView) view))) {
             TextView lyricTextView = (TextView) view;
+            ZhiBridgeRuntime.captureLyricViewState(lyricTextView);
             View ownerRecycler = findContainingLyricsRecyclerView(lyricTextView);
             if (ownerRecycler != null) {
                 rememberLyricsRecyclerView(ownerRecycler);
@@ -5999,11 +6972,15 @@ public final class LockscreenLyricsModule extends XposedModule {
         clearScreenTimeoutLyricEvidence();
         mainHandler.post(() -> {
             refreshTranslationActionViewVisibility();
+            backgroundHost.cardContrastSynchronizer().reapplyIfActive();
             for (TextView textView : snapshotActiveTextViews()) {
                 textView.requestLayout();
                 textView.invalidate();
             }
         });
+        mainHandler.postDelayed(
+                () -> backgroundHost.cardContrastSynchronizer().reapplyIfActive(),
+                140L);
         info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL,
                 "Cleared previous lyric model after track change, track="
                         + SensitiveFieldRedactor.trackHash(buildTrackKey(title, artist)));
@@ -6012,24 +6989,31 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private Object onViewWindowVisibilityChanged(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
-        backgroundHost.stateChanged();
-        Object visibility = chain.getArg(0);
-        if (visibility instanceof Integer && (Integer) visibility != View.VISIBLE
-                && chain.getThisObject() instanceof View
-                && (officialLyricTextRenderer.wakeTransition.isArmed()
-                || officialLyricTextRenderer.wakeTransition.isRunning())) {
-            // A window can disappear without changing its children's visibility or detaching.
-            pauseLyricWakeTransitionIfHidden((View) chain.getThisObject());
+        if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
+            backgroundHost.stateChanged();
+        }
+        if (ZhiBridgeRuntime.active()) {
+            Object visibility = chain.getArg(0);
+            if (visibility instanceof Integer && (Integer) visibility != View.VISIBLE
+                    && chain.getThisObject() instanceof View
+                    && (officialLyricTextRenderer.wakeTransition.isArmed()
+                    || officialLyricTextRenderer.wakeTransition.isRunning())) {
+                // A window can disappear without changing its children's visibility or detaching.
+                pauseLyricWakeTransitionIfHidden((View) chain.getThisObject());
+            }
         }
         return result;
     }
 
     private Object onViewDetachedFromWindow(XposedInterface.Chain chain) throws Throwable {
         Object thisObject = chain.getThisObject();
-        boolean lyricsRecyclerView = thisObject instanceof View
+        boolean lyricActive = ZhiBridgeRuntime.active();
+        boolean lyricsRecyclerView = lyricActive
+                && thisObject instanceof View
                 && isLyricsRecyclerView((View) thisObject)
                 && isRememberedLyricsRecyclerView((View) thisObject);
-        if (thisObject instanceof TextView
+        if (lyricActive
+                && thisObject instanceof TextView
                 && hasCachedLyricTextView((TextView) thisObject)) {
             ((TextView) thisObject).removeOnLayoutChangeListener(
                     OFFICIAL_LYRIC_SCALE_PIVOT_LAYOUT_LISTENER);
@@ -6038,14 +7022,19 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         Object result = chain.proceed();
         if (thisObject instanceof View) {
+            headerTranslationButtonController.observeDetachedView((View) thisObject);
             if (activeScrubSeekBar.get() == thisObject) {
                 activeScrubSeekBar = new WeakReference<>(null);
                 if (isLyricScrubbingNow()) {
                     cancelActiveScrubAndResetMotion();
                 }
             }
-            backgroundHost.detach((View) thisObject);
-            pauseLyricWakeTransitionIfHidden((View) thisObject);
+            if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
+                backgroundHost.detach((View) thisObject);
+            }
+            if (lyricActive) {
+                pauseLyricWakeTransitionIfHidden((View) thisObject);
+            }
         }
         if (lyricsRecyclerView) {
             ((View) thisObject).removeOnLayoutChangeListener(LYRICS_RECYCLER_BOUNDS_LAYOUT_LISTENER);
@@ -6079,6 +7068,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
 
         View view = (View) thisObject;
+        if (LockscreenHeaderTranslationButtonController.isHeaderTranslationButton(view)) {
+            return result;
+        }
         if (translationDescription) {
             translationButtonDebug("contentDescription matched translation action, view="
                     + describeViewForLog(view)
@@ -6105,15 +7097,27 @@ public final class LockscreenLyricsModule extends XposedModule {
             return chain.proceed();
         }
 
+        boolean lyricActive = ZhiBridgeRuntime.active();
+        boolean anyBackground = runtimeAppearanceSettings.anyBackgroundEnabled();
+        if (!lyricActive && !anyBackground) {
+            return chain.proceed();
+        }
         View view = (View) thisObject;
         int requestedVisibility = ((Number) visibilityArg).intValue();
-        boolean lyricsRecyclerView = isLyricsRecyclerView(view);
-        if (!lyricsRecyclerView && !translationActionTrackingActive) {
+        boolean lyricsRecyclerView = lyricActive && isLyricsRecyclerView(view);
+        if (!lyricsRecyclerView && (!lyricActive || !translationActionTrackingActive)) {
             Object result = chain.proceed();
-            backgroundHost.stateChanged();
-            if (requestedVisibility != View.VISIBLE) pauseLyricWakeTransitionIfHidden(null);
+            if (anyBackground) {
+                backgroundHost.stateChanged();
+            }
+            if (lyricActive && requestedVisibility != View.VISIBLE) {
+                pauseLyricWakeTransitionIfHidden(null);
+            }
             return result;
         }
+        ZhiBridgeRuntime.captureLyricViewState(view);
+        int previousVisibility = lyricsRecyclerView ? view.getVisibility() : View.VISIBLE;
+        float previousAlpha = lyricsRecyclerView ? view.getAlpha() : 1f;
         Object result;
         if (requestedVisibility == View.VISIBLE
                 && isRememberedTranslationActionView(view)
@@ -6135,8 +7139,14 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (lyricsRecyclerView) {
             mainHandler.post(this::refreshTranslationActionViewVisibility);
             if (requestedVisibility == View.VISIBLE) {
+                boolean enteringLyrics = previousVisibility != View.VISIBLE
+                        || previousAlpha < 0.9f
+                        || view.getTranslationY() > dp(view.getContext(), 12f);
                 rememberLyricsRecyclerView(view);
                 configureOfficialLyricScaleOwnership(view);
+                if (enteringLyrics) {
+                    maybeArmLockscreenLyricEnterSpring(view);
+                }
                 scheduleLyricsRecyclerPrime(view);
                 scheduleLyricSurfaceRenderPass(view, "visible");
                 scheduleLyricsRecyclerOwnershipSnapshots(
@@ -6148,6 +7158,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                     scheduleLyricSurfaceReactivation("LyricsRecyclerView visibility");
                 }
             } else {
+                resetAppleLyricCascade(view);
                 forgetActiveRendererTarget(view);
                 if (!hasActiveLyricRefreshSurface()
                         && !retainLyricModeForTransientSurfaceMiss(
@@ -6156,14 +7167,21 @@ public final class LockscreenLyricsModule extends XposedModule {
                 }
             }
         }
-        backgroundHost.stateChanged();
-        if (requestedVisibility != View.VISIBLE) pauseLyricWakeTransitionIfHidden(null);
+        if (anyBackground) {
+            backgroundHost.stateChanged();
+        }
+        if (lyricActive && requestedVisibility != View.VISIBLE) pauseLyricWakeTransitionIfHidden(null);
         return result;
     }
 
     private Object onImageViewSetImage(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
         Object artworkView = chain.getThisObject();
+        if (artworkView instanceof ImageView
+                && LockscreenHeaderTranslationButtonController.isHeaderTranslationButton(
+                (View) artworkView)) {
+            return result;
+        }
         if (artworkView instanceof ImageView) {
             ImageView imageView = (ImageView) artworkView;
             synchronized (translationActionViewsLock) {
@@ -6291,6 +7309,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void restoreNativeTranslationActionDefaults() {
+        headerTranslationButtonController.removeAll();
         synchronized (translationActionViewsLock) {
             for (Map.Entry<View, NativeTranslationActionDefaults> entry :
                     new ArrayList<>(nativeTranslationActionDefaults.entrySet())) {
@@ -6357,6 +7376,10 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void refreshTranslationActionViewVisibility() {
+        if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
+            headerTranslationButtonController.refreshAll();
+            return;
+        }
         ArrayList<View> views;
         synchronized (translationActionViewsLock) {
             views = new ArrayList<>(translationActionViews.keySet());
@@ -6370,7 +7393,9 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private void applyTranslationActionViewVisibility(View view) {
         if (!ZhiBridgeRuntime.enabled()) return;
-        if (view == null || !isRememberedTranslationActionView(view)) {
+        if (view == null
+                || LockscreenHeaderTranslationButtonController.isHeaderTranslationButton(view)
+                || !isRememberedTranslationActionView(view)) {
             return;
         }
         // The media card recycles button views across tracks. If this slot no longer shows the
@@ -6577,6 +7602,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (!systemUiLyricModeKeepAwakeActive) {
             return;
         }
+        boolean useHeaderSlot = useHeaderTopLeftTranslationButton(currentApplicationContext());
         ArrayList<View> recyclers = new ArrayList<>();
         synchronized (lyricsRecyclerViewsLock) {
             for (int i = lyricsRecyclerViews.size() - 1; i >= 0; i--) {
@@ -6589,7 +7615,14 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
         }
         for (View recycler : recyclers) {
-            discoverTranslationActionViewsNear(recycler);
+            if (useHeaderSlot) {
+                headerTranslationButtonController.discoverNearAnchor(recycler);
+            } else {
+                discoverTranslationActionViewsNear(recycler);
+            }
+        }
+        if (useHeaderSlot) {
+            headerTranslationButtonController.refreshAll();
         }
     }
 
@@ -7484,7 +8517,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             return false;
         }
         int generation = ++lyricRecyclerForceAlignGeneration;
-        resetAppleLyricCascade(recycler);
+        OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recycler);
         int topOffset = computeLyricsRecyclerTopOffset(recycler, targetIndex);
         boolean immediate = scrollLyricsRecyclerToPositionWithOffset(
                 recycler,
@@ -7665,7 +8698,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             recycler.post(() -> {
                 if (!ZhiBridgeRuntime.enabled() || !recycler.isAttachedToWindow()) return;
                 syncNativeLyricsAnchor(recycler, alignIndex);
-                resetAppleLyricCascade(recycler);
+                OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recycler);
                 scrollLyricsRecyclerToPositionWithOffset(
                         recycler, alignIndex, computeLyricsRecyclerTopOffset(recycler, alignIndex));
                 requestLyricAnimationFrame(recycler);
@@ -7769,17 +8802,7 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     /** Layout coordinates for native scrolling: the row animator's scale is deliberately excluded. */
     private static float lyricMainAnchorCenterInItem(View row) {
-        TextView textView = findFirstTextView(row, new int[]{0});
-        OfficialLyricTextRenderer.MainRowGeometry geometry = OfficialLyricTextRenderer.mainGeometry(textView);
-        if (geometry == null) return row == null ? 0f : row.getHeight() * 0.5f;
-        float center = geometry.focusCenter();
-        View current = textView;
-        while (current != row && current.getParent() instanceof View) {
-            View parent = (View) current.getParent();
-            center += current.getTop() - parent.getScrollY();
-            current = parent;
-        }
-        return center;
+        return OfficialLyricViewportSupport.lyricMainAnchorCenterInItem(row);
     }
 
 
@@ -7864,30 +8887,11 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static boolean isLyricsRecyclerView(View view) {
-        if (view == null) {
-            return false;
-        }
-        Class<?> viewClass = view.getClass();
-        synchronized (LYRICS_RECYCLER_VIEW_CLASS_MATCH_CACHE) {
-            Boolean cached = LYRICS_RECYCLER_VIEW_CLASS_MATCH_CACHE.get(viewClass);
-            if (cached != null) {
-                return cached;
-            }
-            boolean matches = hasLyricsRecyclerViewClassName(viewClass);
-            LYRICS_RECYCLER_VIEW_CLASS_MATCH_CACHE.put(viewClass, matches);
-            return matches;
-        }
+        return OfficialLyricViewportSupport.isLyricsRecyclerView(view);
     }
 
     private static boolean hasLyricsRecyclerViewClassName(Class<?> viewClass) {
-        Class<?> current = viewClass;
-        while (current != null) {
-            if (LYRICS_RECYCLER_VIEW_CLASS.equals(current.getName())) {
-                return true;
-            }
-            current = current.getSuperclass();
-        }
-        return false;
+        return OfficialLyricViewportSupport.hasLyricsRecyclerViewClassName(viewClass);
     }
 
     private void stabilizeLyricsRecyclerScroll(View recycler, String reason) {
@@ -7931,7 +8935,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         int desiredCenter = computeActiveLyricsRecyclerDesiredCenter(recyclerView, targetIndex);
         int topOffset = computeLyricsRecyclerTopOffset(recyclerView, targetIndex);
-        resetAppleLyricCascade(recyclerView);
+        OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recyclerView);
         scrollLyricsRecyclerToPositionWithOffset(recyclerView, targetIndex, topOffset);
         LyricsRecyclerGeometry geometry = captureLyricsRecyclerGeometry(
                 recyclerView,
@@ -8296,11 +9300,8 @@ public final class LockscreenLyricsModule extends XposedModule {
         normalizedLyricTextCache.remove(textView);
         OfficialLyricTextRenderer.MAIN_ROW_GEOMETRY.remove(textView);
         recentOfficialDrawFrames.remove(textView);
-        LYRICS_RECYCLER_MATCH_CACHE.remove(textView);
-        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
-            VIEW_LYRIC_RENDER_EFFECT_MODE.remove(textView);
-            VIEW_BLUR_DISABLED.remove(textView);
-        }
+        OfficialLyricViewportSupport.forgetLyricsRecyclerMatch(textView);
+        OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(textView);
         synchronized (lyricTextBindEpochsLock) {
             lyricTextBindEpochs.remove(textView);
             lyricTextBindRetryPostedEpochs.remove(textView);
@@ -8333,11 +9334,8 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (textView == null) {
             return false;
         }
-        LyricsRecyclerMatch match = LYRICS_RECYCLER_MATCH_CACHE.get(textView);
         return recentOfficialDrawFrames.containsKey(textView)
-                || (match != null
-                && match != NO_LYRICS_RECYCLER_MATCH
-                && match.isUsable(textView));
+                || OfficialLyricViewportSupport.hasUsableLyricsRecyclerMatch(textView);
     }
 
     private void prebindOfficialLyricSlotAfterTextMutation(TextView textView) {
@@ -8395,11 +9393,11 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (pluginClassLoaderConstructorHookInstalled || classLoader == null) {
             return;
         }
+        int hooked = 0;
         try {
             Class<?> pluginClassLoaderClass =
                     classLoader.loadClass(OPLUS_PLUGIN_CLASS_LOADER_CLASS);
             Constructor<?>[] constructors = pluginClassLoaderClass.getDeclaredConstructors();
-            int hooked = 0;
             for (Constructor<?> constructor : constructors) {
                 constructor.setAccessible(true);
                 hook(constructor)
@@ -8412,12 +9410,53 @@ public final class LockscreenLyricsModule extends XposedModule {
                         .intercept(this::onPluginClassLoaderConstructed);
                 hooked++;
             }
-            pluginClassLoaderConstructorHookInstalled = hooked > 0;
-            if (pluginClassLoaderConstructorHookInstalled) {
-                infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED, "Hooked OPlus plugin ClassLoader constructors, methods=" + hooked);
-            }
         } catch (Throwable t) {
             error("Failed to hook OPlus plugin ClassLoader constructors", t);
+        }
+        int factoryHooks = tryInstallPluginClassLoaderFactoryHook(classLoader);
+        pluginClassLoaderConstructorHookInstalled = hooked + factoryHooks > 0;
+        if (hooked > 0) {
+            infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED,
+                    "Hooked OPlus plugin ClassLoader constructors, methods=" + hooked);
+        }
+        if (factoryHooks > 0) {
+            infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED,
+                    "Hooked OPlus plugin ClassLoader factory, constructorHooks=" + hooked);
+        }
+        if (!pluginClassLoaderConstructorHookInstalled) {
+            infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_FAILED,
+                    "No OPlus plugin ClassLoader constructor or factory; waiting for view attachment");
+        }
+    }
+
+    /**
+     * ColorOS 17 inlines the OPlusPluginClassLoader constructor into
+     * {@code PluginInstance$PluginFactory.createClassLoader()}, which assigns the loader's
+     * package filter only after construction. Its return value is the first point where the
+     * loader can resolve plugin classes.
+     */
+    @SuppressLint("PrivateApi") // LSPosed hook targets the vendor plugin factory by name.
+    private int tryInstallPluginClassLoaderFactoryHook(ClassLoader classLoader) {
+        Method factoryMethod;
+        try {
+            factoryMethod = classLoader.loadClass(OPLUS_PLUGIN_FACTORY_CLASS)
+                    .getDeclaredMethod(OPLUS_PLUGIN_FACTORY_CREATE_CLASS_LOADER_METHOD);
+        } catch (ClassNotFoundException | NoSuchMethodException e) {
+            return 0;
+        }
+        if (!OplusPluginClassLoaderPolicy.isClassLoaderFactory(factoryMethod)) {
+            return 0;
+        }
+        try {
+            factoryMethod.setAccessible(true);
+            XposedInterface.HookHandle handle = hook(factoryMethod)
+                    .setId(HOOK_ID_PLUGIN_CLASS_LOADER_FACTORY)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(this::onPluginClassLoaderCreated);
+            return handle == null ? 0 : 1;
+        } catch (Throwable t) {
+            error("Failed to hook OPlus plugin ClassLoader factory", t);
+            return 0;
         }
     }
 
@@ -8425,13 +9464,30 @@ public final class LockscreenLyricsModule extends XposedModule {
         Object result = chain.proceed();
         Object thisObject = chain.getThisObject();
         if (thisObject instanceof ClassLoader) {
-            ClassLoader pluginLoader = (ClassLoader) thisObject;
-            activatePluginHookGeneration(pluginLoader);
-            tryInstallLyricsRecyclerViewHook(pluginLoader);
-            tryInstallKuWoPluginMediaModelHook(pluginLoader);
-            tryInstallLyricPositionControllerHook(pluginLoader);
+            onPluginClassLoaderReady((ClassLoader) thisObject);
         }
         return result;
+    }
+
+    private Object onPluginClassLoaderCreated(XposedInterface.Chain chain) throws Throwable {
+        Object result = chain.proceed();
+        if (result instanceof ClassLoader
+                && OplusPluginClassLoaderPolicy.isPluginClassLoader(
+                        result, OPLUS_PLUGIN_CLASS_LOADER_CLASS)) {
+            onPluginClassLoaderReady((ClassLoader) result);
+        }
+        return result;
+    }
+
+    private void onPluginClassLoaderReady(ClassLoader pluginLoader) {
+        if (!OplusPluginClassLoaderPolicy.isReady(pluginLoader)) {
+            return;
+        }
+        dynamicArtworkRuntime.onPluginClassLoader(pluginLoader);
+        activatePluginHookGeneration(pluginLoader);
+        tryInstallLyricsRecyclerViewHook(pluginLoader);
+        tryInstallKuWoPluginMediaModelHook(pluginLoader);
+        tryInstallLyricPositionControllerHook(pluginLoader);
     }
 
     private void activatePluginHookGeneration(ClassLoader pluginLoader) {
@@ -8445,6 +9501,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
             OfficialLyricMotionController.restoreAll();
             NativeLyricsAnchorPolicy.restoreAll();
+            resetLockscreenBackdropContrast();
             backgroundHost.reset();
             staleHandles = new ArrayList<>(activePluginHookHandles);
             activePluginHookHandles.clear();
@@ -8475,6 +9532,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
         }
         installBackgroundPluginHooks(pluginLoader);
+        dynamicArtworkRuntime.onPluginClassLoader(pluginLoader);
     }
 
     private void installBackgroundPluginHooks(ClassLoader loader) {
@@ -8487,7 +9545,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         Object nativeModel = chain.proceed();
-                        return ZhiBridgeRuntime.enabled()
+                        return runtimeAppearanceSettings.anyBackgroundEnabled()
                                 ? backgroundHost.nativeBackgroundModelBuilt(chain.getThisObject(), nativeModel)
                                 : nativeModel;
                     }));
@@ -8501,7 +9559,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             rememberPluginHookHandle(loader, hook(mode).setId("zhi-advanced-native-aod")
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                         Object result = chain.proceed();
-                        backgroundHost.nativeAodChanged((View) chain.getThisObject());
+                        if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
+                            backgroundHost.nativeAodChanged((View) chain.getThisObject());
+                        }
                         return result;
                     }));
         } catch (ReflectiveOperationException | RuntimeException failure) {
@@ -8520,7 +9580,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             rememberPluginHookHandle(loader, hook(bind).setId("zhi-advanced-native-bind")
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                         Object result = chain.proceed();
-                        backgroundHost.observeSection(chain.getThisObject(), (ViewGroup) chain.getArg(0));
+                        if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
+                            backgroundHost.observeSection(chain.getThisObject(), (ViewGroup) chain.getArg(0));
+                        }
                         return result;
                     }));
             for (Method method : LyricBackgroundSurfacePolicy.findBackgroundControllerMethods(background)) {
@@ -8528,8 +9590,10 @@ public final class LockscreenLyricsModule extends XposedModule {
                 rememberPluginHookHandle(loader, hook(method).setId("zhi-advanced-native-background-" + method.getName())
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                             Object result = chain.proceed();
-                            backgroundHost.observeBackgroundController(chain.getThisObject(),
-                                    count == 3 ? chain.getArg(1) : null, count == 3 ? chain.getArg(2) : null);
+                            if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
+                                backgroundHost.observeBackgroundController(chain.getThisObject(),
+                                        count == 3 ? chain.getArg(1) : null, count == 3 ? chain.getArg(2) : null);
+                            }
                             return result;
                         }));
             }
@@ -8538,6 +9602,152 @@ public final class LockscreenLyricsModule extends XposedModule {
             error("Background targets unavailable for this plugin", failure);
         }
         installMediaSeekBarPluginHooks(loader);
+        installMediaControlGlowPluginHooks(loader);
+    }
+
+    private void installMediaControlGlowPluginHooks(ClassLoader loader) {
+        if (loader == null) {
+            return;
+        }
+        int hooked = 0;
+        try {
+            Class<?> seekBarClass = optionalClass(
+                    loader,
+                    "com.oplus.systemui.plugins.shared.template.component.media.view.DirectionAwareSeekBar");
+            if (seekBarClass != null) {
+                Method setConic = findMethodIncludingSuperclasses(seekBarClass, "setConicLightColor", int.class);
+                if (setConic != null) {
+                    setConic.setAccessible(true);
+                    XposedInterface.HookHandle handle = hook(setConic)
+                            .setId("zhicolor:media-glow-seekbar-conic")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (!(runtimeAppearanceSettings.appleBackground && runtimeAppearanceSettings.cardGlowSync)) {
+                                    return chain.proceed();
+                                }
+                                Object arg0 = chain.getArg(0);
+                                if (!(arg0 instanceof Number)) {
+                                    return chain.proceed();
+                                }
+                                int nativeColor = ((Number) arg0).intValue();
+                                Object owner = chain.getThisObject();
+                                int nextColor = backgroundHost.glowSynchronizer()
+                                        .onSeekBarConicLightUpdating(owner, nativeColor);
+                                if (nextColor != nativeColor) {
+                                    return chain.proceed(new Object[]{ Integer.valueOf(nextColor) });
+                                }
+                                return chain.proceed();
+                            });
+                    rememberPluginHookHandle(loader, handle);
+                    hooked++;
+                }
+            }
+
+            Class<?> bgViewClass = optionalClass(
+                    loader,
+                    "com.oplus.systemui.plugins.shared.template.component.media.view.MediaBackGroundView");
+            if (bgViewClass != null) {
+                Method setNameMethod = findMethodIncludingSuperclasses(bgViewClass, "setName", String.class);
+                if (setNameMethod != null) {
+                    setNameMethod.setAccessible(true);
+                    XposedInterface.HookHandle handle = hook(setNameMethod)
+                            .setId("zhicolor:media-glow-bg-set-name")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object owner = chain.getThisObject();
+                                Object arg0 = chain.getArg(0);
+                                String name = arg0 instanceof String ? (String) arg0 : null;
+                                Object result = chain.proceed();
+                                if (owner instanceof View
+                                        && useHeaderTopLeftTranslationButton(((View) owner).getContext())) {
+                                    headerTranslationButtonController.onBackgroundViewName(owner, name);
+                                }
+                                boolean glowActive = runtimeAppearanceSettings.appleBackground
+                                        && runtimeAppearanceSettings.cardGlowSync;
+                                boolean cardTrackActive = (runtimeAppearanceSettings.appleBackground
+                                        && runtimeAppearanceSettings.adaptiveTextColor)
+                                        || ZhiBridgeRuntime.emptyTitleFallbackEnabled();
+                                if (glowActive) {
+                                    backgroundHost.glowSynchronizer().onBackgroundViewName(owner, name);
+                                }
+                                if (cardTrackActive) {
+                                    backgroundHost.cardContrastSynchronizer().onBackgroundViewName(owner, name);
+                                }
+                                return result;
+                            });
+                    rememberPluginHookHandle(loader, handle);
+                    hooked++;
+                }
+            }
+
+            Class<?> lightClass = optionalClass(
+                    loader,
+                    "com.oplus.systemui.plugins.shared.template.component.light.f");
+            if (lightClass == null && bgViewClass != null) {
+                try {
+                    lightClass = bgViewClass.getDeclaredField("F").getType();
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            Class<?> modelClass = optionalClass(
+                    loader,
+                    "com.oplus.systemui.plugins.shared.template.component.model.F");
+            if (lightClass != null && modelClass != null) {
+                Method shadowMethod = findMethodIncludingSuperclasses(lightClass, "n", modelClass);
+                if (shadowMethod != null) {
+                    shadowMethod.setAccessible(true);
+                    XposedInterface.HookHandle handle = hook(shadowMethod)
+                            .setId("zhicolor:media-glow-light-shadow")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                if (runtimeAppearanceSettings.appleBackground && runtimeAppearanceSettings.cardGlowSync) {
+                                    backgroundHost.glowSynchronizer().onLightModelApplied(
+                                            chain.getThisObject(), chain.getArg(0), 2);
+                                }
+                                return result;
+                            });
+                    rememberPluginHookHandle(loader, handle);
+                    hooked++;
+                }
+                Method outlineMethod = findMethodIncludingSuperclasses(lightClass, "o", modelClass);
+                if (outlineMethod != null) {
+                    outlineMethod.setAccessible(true);
+                    XposedInterface.HookHandle handle = hook(outlineMethod)
+                            .setId("zhicolor:media-glow-light-outline")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                if (runtimeAppearanceSettings.appleBackground && runtimeAppearanceSettings.cardGlowSync) {
+                                    backgroundHost.glowSynchronizer().onLightModelApplied(
+                                            chain.getThisObject(), chain.getArg(0), 1);
+                                }
+                                return result;
+                            });
+                    rememberPluginHookHandle(loader, handle);
+                    hooked++;
+                }
+            }
+
+            if (hooked > 0) {
+                infoAlways(BridgeDebugArea.BOOTSTRAP, "CONTROL_GLOW_HOOKS_READY",
+                        "Media control glow hooks ready, hooks=" + hooked);
+            }
+        } catch (Throwable failure) {
+            error("Media control glow hooks unavailable for this plugin", failure);
+        }
+    }
+
+    private static Method findMethodIncludingSuperclasses(Class<?> type, String name, Class<?>... parameterTypes) {
+        Class<?> cursor = type;
+        while (cursor != null && cursor != Object.class) {
+            try {
+                return cursor.getDeclaredMethod(name, parameterTypes);
+            } catch (NoSuchMethodException ignored) {
+            }
+            cursor = cursor.getSuperclass();
+        }
+        return null;
     }
 
     private void installMediaSeekBarPluginHooks(ClassLoader loader) {
@@ -8801,16 +10011,6 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private boolean shouldSuppressSecondaryAndDotsForScrub() {
-        if (isLyricScrubbingNow()) {
-            return true;
-        }
-        synchronized (scrubScrollSessionsLock) {
-            for (ScrubRecyclerBinding binding : scrubScrollSessions.values()) {
-                if (binding != null && binding.session.shouldHoldSecondaryEffects()) {
-                    return true;
-                }
-            }
-        }
         return false;
     }
 
@@ -8946,7 +10146,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         long now = SystemClock.elapsedRealtime();
         activeScrubSeekBar = new WeakReference<>(seekBar);
         lyricScrubSyncPolicy.updateScrub(targetMs, now);
-        double continuousRow = LyricScrubMotionController.continuousAdapterPosition(model, targetMs);
+        double continuousRow = LyricScrubMotionController.continuousAdapterPosition(model, targetMs, true);
         int targetAdapterIndex = resolveScrubTargetAdapterIndex(model, targetMs);
         WordLine targetLine = targetAdapterIndex >= 0
                 ? model.lineAtAdapterIndex(targetAdapterIndex)
@@ -8958,6 +10158,16 @@ public final class LockscreenLyricsModule extends XposedModule {
         cancelAllPendingNativeOverlapHandoffs();
         clearSeedlingActiveLyricHint();
         timedLyricGuardPosition = -1L;
+
+        if ((hasSecondaryVocalsInModel(model) || hasWaitingDotsInModel(model))
+                && (targetAdapterIndex != secondaryLayoutFocusIndex
+                        || hasDynamicRowLayoutMismatch(model, targetMs))) {
+            prepareCurrentSecondaryLyricLayoutAndSchedulePump(
+                    model,
+                    shouldAnimateSecondaryLyricLayout(),
+                    targetAdapterIndex,
+                    false);
+        }
 
         boolean motionEnabled = useLyricMotion();
         for (View recycler : snapshotLyricsRecyclerViews()) {
@@ -9831,7 +11041,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (model == null) {
             model = chain.getThisObject();
         }
-        if (model == null || !KuWoPluginMediaModelReader.containsPlayerPackage(model)) {
+        if (model == null
+                || !KuWoPluginMediaModelReader.containsPlayerPackage(model)
+                || !ZhiBridgeRuntime.enabledFor("cn.kuwo.player")) {
             return model;
         }
         try {
@@ -10229,7 +11441,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                                     }
                                 }
                                 syncNativeLyricsAnchor(recycler, targetPos);
-                                resetAppleLyricCascade(recycler);
+                                OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recycler);
                             }
                             Object result = chain.proceed();
                             if (owner instanceof View
@@ -10364,162 +11576,69 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
-    private static final class AppleLyricCascadeState {
-        final AppleLyricCascadeTracker tracker = new AppleLyricCascadeTracker();
-        ViewTreeObserver.OnPreDrawListener preDrawListener;
-        WeakReference<ViewTreeObserver> preDrawObserver;
-        int[] scratchPositions = new int[16];
-        float[] scratchTops = new float[16];
-        float[] scratchCarry = new float[16];
-        float[] scratchOut = new float[16];
-        long lastAppliedFrameMs = Long.MIN_VALUE;
-        int lastAppliedChildCount = -1;
-        int lastTopsChecksum;
-
-        void ensureScratchCapacity(int count) {
-            if (scratchPositions.length >= count) {
-                return;
-            }
-            int next = Math.max(count, scratchPositions.length * 2);
-            scratchPositions = new int[next];
-            scratchTops = new float[next];
-            scratchCarry = new float[next];
-            scratchOut = new float[next];
+    private void maybeArmLockscreenLyricEnterSpring(View recycler) {
+        if (!ZhiBridgeRuntime.enabled()
+                || recycler == null
+                || runtimeLyricUiConfig == null
+                || !runtimeLyricUiConfig.lyricEnterSpringEnabled
+                || runtimeLyricUiConfig.motionMode == LyricUiConfig.MOTION_OFF
+                || isAodLowFrameRateLyricMode()
+                || officialLyricTextRenderer.wakeTransition.isArmed()
+                || officialLyricTextRenderer.wakeTransition.isRunning()
+                || isLyricScrubbingNow()
+                || isLyricScrubOrCommitActive()) {
+            return;
         }
-
-        void attachPreDrawListener(View recycler, LockscreenLyricsModule owner) {
-            if (recycler == null || owner == null) {
-                return;
-            }
-            ViewTreeObserver current = recycler.getViewTreeObserver();
-            if (current == null || !current.isAlive()) {
-                return;
-            }
-            ViewTreeObserver existing = preDrawObserver == null ? null : preDrawObserver.get();
-            if (preDrawListener != null && existing == current && existing.isAlive()) {
-                return;
-            }
-            detachPreDrawListener(recycler);
-            ViewTreeObserver.OnPreDrawListener listener = () -> {
-                if (!ZhiBridgeRuntime.enabled() || !recycler.isAttachedToWindow()) {
-                    resetAppleLyricCascade(recycler);
-                    return true;
-                }
-                int mode = owner.runtimeLyricUiConfig == null
-                        ? LyricUiConfig.MOTION_APPLE
-                        : owner.runtimeLyricUiConfig.motionMode;
-                boolean stillMoving = updateAppleLyricCascade(
-                        recycler,
-                        (ViewGroup) recycler,
-                        mode,
-                        owner.isAodLowFrameRateLyricMode(),
-                        owner.lyricFrameScheduler.sampleTimeMillis());
-                if (stillMoving) {
-                    requestLyricAnimationFrame(recycler);
-                }
-                return true;
-            };
-            preDrawListener = listener;
-            preDrawObserver = new WeakReference<>(current);
-            current.addOnPreDrawListener(listener);
-        }
-
-        void detachPreDrawListener(View recycler) {
-            ViewTreeObserver.OnPreDrawListener listener = preDrawListener;
-            preDrawListener = null;
-            WeakReference<ViewTreeObserver> ref = preDrawObserver;
-            preDrawObserver = null;
-            if (listener == null) {
-                return;
-            }
-            ViewTreeObserver observer = ref == null ? null : ref.get();
-            if (observer != null && observer.isAlive()) {
-                observer.removeOnPreDrawListener(listener);
-                return;
-            }
-            if (recycler != null) {
-                ViewTreeObserver current = recycler.getViewTreeObserver();
-                if (current != null && current.isAlive()) {
-                    current.removeOnPreDrawListener(listener);
-                }
-            }
+        boolean armed = OfficialLyricViewportSupport.armSystemUiEntrySpring(
+                recycler,
+                lyricFrameScheduler.sampleTimeMillis(),
+                this::runAppleCascadePreDraw);
+        if (armed) {
+            requestLyricAnimationFrame(recycler);
         }
     }
 
     private void maybeStartAppleLyricCascade(View recycler, int targetPos, float directionDeltaPx) {
-        if (recycler == null || !(recycler instanceof ViewGroup)) {
-            return;
-        }
-        if (isLyricScrubbingNow() || readRecyclerScrollState(recycler) == 1) {
-            resetAppleLyricCascade(recycler);
-            return;
-        }
         int motionMode = runtimeLyricUiConfig == null
                 ? LyricUiConfig.MOTION_APPLE
                 : runtimeLyricUiConfig.motionMode;
-        if (!LyricMotionPolicy.appleMotion(motionMode)
-                || !LyricMotionPolicy.animate(
-                        motionMode,
-                        isAodLowFrameRateLyricMode(),
-                        android.animation.ValueAnimator.areAnimatorsEnabled())) {
-            resetAppleLyricCascade(recycler);
-            return;
-        }
-        ViewGroup group = (ViewGroup) recycler;
-        int childCount = group.getChildCount();
-        if (childCount <= 0) {
-            return;
-        }
-        long now = lyricFrameScheduler.sampleTimeMillis();
-        AppleLyricCascadeState state;
-        synchronized (APPLE_CASCADE_STATES) {
-            state = APPLE_CASCADE_STATES.get(recycler);
-            if (state == null) {
-                state = new AppleLyricCascadeState();
-                APPLE_CASCADE_STATES.put(recycler, state);
-            }
-        }
-        state.ensureScratchCapacity(childCount);
-        for (int i = 0; i < childCount; i++) {
-            View child = group.getChildAt(i);
-            state.scratchPositions[i] = readRecyclerChildPosition(recycler, child);
-            state.scratchTops[i] = child == null ? 0f : child.getTop();
-            state.scratchCarry[i] = child == null ? 0f : child.getTranslationY();
-        }
-        // Match OfficialLyricMotionController.ScrollInterpolator (1-arg springValue) 1:1 so
-        // each row's per-row displacement lag cancels scroll + secondary-vocal/dots layout
-        // shifts cleanly without reverse-spring artifacts or mid-flight snaps.
-        boolean started = state.tracker.start(
+        boolean started = OfficialLyricViewportSupport.startSystemUiAppleCascade(
+                recycler,
                 targetPos,
                 directionDeltaPx,
-                now,
-                AppleLyricMotionPolicy.SCROLL_MS,
-                AppleLyricMotionPolicy.DEFAULT_DAMPING_RATIO,
-                AppleLyricMotionPolicy.DEFAULT_RESPONSE_SECONDS,
-                state.scratchPositions,
-                state.scratchTops,
-                state.scratchCarry,
-                childCount);
-        if (!started) {
-            resetAppleLyricCascade(recycler);
-            return;
+                motionMode,
+                isAodLowFrameRateLyricMode(),
+                isLyricScrubbingNow(),
+                lyricFrameScheduler.sampleTimeMillis(),
+                this::runAppleCascadePreDraw);
+        if (started) {
+            invalidateLyricsRecyclerDescendants(recycler);
+            requestLyricAnimationFrame(recycler);
         }
-        state.lastAppliedFrameMs = Long.MIN_VALUE;
-        state.lastAppliedChildCount = -1;
-        state.attachPreDrawListener(recycler, this);
-        invalidateLyricsRecyclerDescendants(recycler);
-        requestLyricAnimationFrame(recycler);
+    }
+
+    private boolean runAppleCascadePreDraw(View targetRecycler) {
+        if (!ZhiBridgeRuntime.enabled() || !targetRecycler.isAttachedToWindow()) {
+            resetAppleLyricCascade(targetRecycler);
+            return true;
+        }
+        int mode = runtimeLyricUiConfig == null
+                ? LyricUiConfig.MOTION_APPLE
+                : runtimeLyricUiConfig.motionMode;
+        boolean stillMoving = updateAppleLyricCascade(
+                targetRecycler,
+                (ViewGroup) targetRecycler,
+                mode,
+                isAodLowFrameRateLyricMode(),
+                lyricFrameScheduler.sampleTimeMillis());
+        if (stillMoving) {
+            requestLyricAnimationFrame(targetRecycler);
+        }
+        return true;
     }
 
     private void refreshAppleLyricCascadeIfActive(View recycler) {
-        if (!(recycler instanceof ViewGroup)) {
-            return;
-        }
-        AppleLyricCascadeState state;
-        synchronized (APPLE_CASCADE_STATES) {
-            state = APPLE_CASCADE_STATES.get(recycler);
-        }
-        if (state == null || !state.tracker.isActive()) {
+        if (!OfficialLyricViewportSupport.hasActiveAppleCascade(recycler)) {
             return;
         }
         int motionMode = runtimeLyricUiConfig == null
@@ -10533,47 +11652,12 @@ public final class LockscreenLyricsModule extends XposedModule {
                 lyricFrameScheduler.sampleTimeMillis());
     }
 
-    private static void resetLyricsRecyclerChildTranslations(View recycler) {
-        if (!(recycler instanceof ViewGroup)) return;
-        ViewGroup group = (ViewGroup) recycler;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child != null && child.getTranslationY() != 0f) {
-                child.setTranslationY(0f);
-            }
-        }
-    }
-
     private static void resetAppleLyricCascade(View recycler) {
-        if (recycler == null) return;
-        AppleLyricCascadeState removed;
-        synchronized (APPLE_CASCADE_STATES) {
-            removed = APPLE_CASCADE_STATES.remove(recycler);
-        }
-        if (removed != null) {
-            removed.detachPreDrawListener(recycler);
-            removed.tracker.reset();
-        }
-        resetLyricsRecyclerChildTranslations(recycler);
+        OfficialLyricViewportSupport.resetAppleLyricCascade(recycler);
     }
 
     private static void clearAppleLyricCascadeStates() {
-        ArrayList<Map.Entry<View, AppleLyricCascadeState>> entries;
-        synchronized (APPLE_CASCADE_STATES) {
-            entries = new ArrayList<>(APPLE_CASCADE_STATES.entrySet());
-            APPLE_CASCADE_STATES.clear();
-        }
-        for (Map.Entry<View, AppleLyricCascadeState> entry : entries) {
-            View recycler = entry.getKey();
-            AppleLyricCascadeState state = entry.getValue();
-            if (state != null) {
-                state.detachPreDrawListener(recycler);
-                state.tracker.reset();
-            }
-            if (recycler != null) {
-                resetLyricsRecyclerChildTranslations(recycler);
-            }
-        }
+        OfficialLyricViewportSupport.clearAppleLyricCascadeStates();
     }
 
     private static boolean updateAppleLyricCascade(
@@ -10582,67 +11666,15 @@ public final class LockscreenLyricsModule extends XposedModule {
             int motionMode,
             boolean lowFrameRate,
             long nowMillis) {
-        AppleLyricCascadeState state;
-        synchronized (APPLE_CASCADE_STATES) {
-            state = APPLE_CASCADE_STATES.get(recycler);
-        }
-        if (state == null || !state.tracker.isActive()) {
-            return false;
-        }
         LockscreenLyricsModule module = zhiInstance;
-        if (lowFrameRate
-                || !LyricMotionPolicy.appleMotion(motionMode)
-                || !android.animation.ValueAnimator.areAnimatorsEnabled()
-                || readRecyclerScrollState(recycler) == 1
-                || (module != null && module.isLyricScrubbingNow())) {
-            resetAppleLyricCascade(recycler);
-            return false;
-        }
-        int childCount = group.getChildCount();
-        if (childCount <= 0) {
-            resetAppleLyricCascade(recycler);
-            return false;
-        }
-        state.ensureScratchCapacity(childCount);
-        int topsChecksum = childCount;
-        for (int i = 0; i < childCount; i++) {
-            View child = group.getChildAt(i);
-            int pos = readRecyclerChildPosition(recycler, child);
-            int top = child == null ? 0 : child.getTop();
-            state.scratchPositions[i] = pos;
-            state.scratchTops[i] = top;
-            topsChecksum = 31 * topsChecksum + pos;
-            topsChecksum = 31 * topsChecksum + top;
-        }
-        if (state.lastAppliedFrameMs == nowMillis
-                && state.lastAppliedChildCount == childCount
-                && state.lastTopsChecksum == topsChecksum) {
-            return state.tracker.isActive();
-        }
-        boolean stillActive = state.tracker.sample(
-                nowMillis,
-                state.scratchPositions,
-                state.scratchTops,
-                childCount,
-                state.scratchOut);
-        for (int i = 0; i < childCount; i++) {
-            View child = group.getChildAt(i);
-            if (child == null) {
-                continue;
-            }
-            float ty = state.scratchOut[i];
-            if (child.getTranslationY() != ty) {
-                child.setTranslationY(ty);
-            }
-        }
-        state.lastAppliedFrameMs = nowMillis;
-        state.lastAppliedChildCount = childCount;
-        state.lastTopsChecksum = topsChecksum;
-        if (!stillActive) {
-            resetAppleLyricCascade(recycler);
-            return false;
-        }
-        return true;
+        boolean scrubbingNow = module != null && module.isLyricScrubbingNow();
+        return OfficialLyricViewportSupport.updateAppleLyricCascade(
+                recycler,
+                group,
+                motionMode,
+                lowFrameRate,
+                scrubbingNow,
+                nowMillis);
     }
 
     private void installOfficialLyricHolderMotionHook(Class<?> recyclerClass, ClassLoader loader) {
@@ -10703,10 +11735,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                     chain.getExecutable().getDeclaringClass())) {
                 // The native style method also replaces RenderEffect on cancellation paths.
                 // Let the next draw restore the current continuous blur sample.
-                synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
-                    VIEW_LYRIC_RENDER_EFFECT_MODE.remove((TextView) textView);
-                    VIEW_BLUR_DISABLED.remove((TextView) textView);
-                }
+                OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode((TextView) textView);
             }
             applyOfficialLyricScalePivot((TextView) textView);
         }
@@ -11064,10 +12093,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (textView == null) {
             return;
         }
-        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
-            VIEW_LYRIC_RENDER_EFFECT_MODE.remove(textView);
-            VIEW_BLUR_DISABLED.remove(textView);
-        }
+        OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(textView);
         WordLyricModel model = currentWordLyricModel;
         WordLine line = model == null ? null : model.lineAtOfficialDisplayIndex(adapterPosition);
         LyricUiConfig config = runtimeLyricUiConfig;
@@ -11416,7 +12442,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (model == null || !isReadyForLyricDraw(textView)) {
             return null;
         }
-        LyricsRecyclerMatch rowMatch = findLyricsRecyclerMatch(textView);
+        OfficialLyricViewportSupport.LyricsRecyclerMatch rowMatch = findLyricsRecyclerMatch(textView);
         if (rowMatch == null) {
             return null;
         }
@@ -11776,17 +12802,12 @@ public final class LockscreenLyricsModule extends XposedModule {
             int lineIndex,
             int focusAnchorIndex,
             int scaleActiveIndex) {
-        if (lineIndex < 0) {
-            return false;
-        }
-        if (lineIndex == scaleActiveIndex) {
-            return true;
-        }
-        return scaleActiveIndex < 0 && lineIndex == focusAnchorIndex;
+        return OfficialLyricViewportSupport.isOfficialVisualFocusedLine(
+                lineIndex, focusAnchorIndex, scaleActiveIndex);
     }
 
     private static boolean isBeforeFirstLyricScaleStart(WordLyricModel model, long position) {
-        return model != null && model.isBeforeFirstProgressStart(position);
+        return OfficialLyricViewportSupport.isBeforeFirstLyricScaleStart(model, position);
     }
 
     private static boolean isOfficialWordProgressActive(
@@ -11794,19 +12815,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             WordLine activeLine,
             WordLine line,
             long position) {
-        if (line != null && line.isWaitingDots) {
-            return false;
-        }
-        boolean lineMatchesPlaybackActive = activeLine != null
-                && line != null
-                && activeLine.timeMillis == line.timeMillis
-                && activeLine.normalizedText.equals(line.normalizedText);
-        if (model != null && model.hasVerifiedOverlapBefore(position)) {
-            lineMatchesPlaybackActive = model.isSingingLine(line, position);
-        }
-        return LockscreenIntegrationPolicy.shouldTreatLineAsWordProgressActive(
-                lineMatchesPlaybackActive,
-                model != null && model.isBeforeFirstProgressStart(position));
+        return OfficialLyricViewportSupport.isOfficialWordProgressActive(
+                model, activeLine, line, position);
     }
 
     private boolean shouldSkipStrictOfficialAdapterSlot(
@@ -12065,30 +13075,12 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static WordLine firstLineBeforeDisplayStart(WordLyricModel model, long position) {
-        if (model == null || position < 0L || model.lines.isEmpty()) {
-            return null;
-        }
-        WordLine firstLine = model.firstDisplayLine();
-        if (firstLine == null || firstLine.timeMillis <= position) {
-            return null;
-        }
-        return firstLine;
+        return OfficialLyricViewportSupport.firstLineBeforeDisplayStart(model, position);
     }
 
     private static WordLine resolveFocusAnchorLine(
             WordLyricModel model, WordLine activeLine, long position) {
-        WordLine activeDots = LyricWaitingDotsPolicy.activeWaitingDotsLine(model, position);
-        if (activeDots != null) {
-            return activeDots;
-        }
-        WordLine firstDisplayLine = firstLineBeforeDisplayStart(model, position);
-        if (firstDisplayLine != null) {
-            return firstDisplayLine;
-        }
-        if (activeLine != null || model == null) {
-            return activeLine;
-        }
-        return model.lineAt(model.displayIndexAt(position));
+        return OfficialLyricViewportSupport.resolveFocusAnchorLine(model, activeLine, position);
     }
 
     private static boolean isReadyForLyricDraw(TextView textView) {
@@ -12158,69 +13150,14 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static int findLyricsRecyclerAdapterPosition(TextView textView) {
-        LyricsRecyclerMatch match = findLyricsRecyclerMatch(textView);
+        OfficialLyricViewportSupport.LyricsRecyclerMatch match = findLyricsRecyclerMatch(textView);
         return match == null
                 ? -1
                 : readRecyclerChildPosition(match.recycler(), match.itemView());
     }
 
     private static int readRecyclerChildPosition(View recyclerView, View child) {
-        if (recyclerView == null || child == null) {
-            return -1;
-        }
-        Method method = resolveRecyclerChildPositionMethod(recyclerView.getClass());
-        if (method == null) {
-            return -1;
-        }
-        try {
-            Object result = method.invoke(recyclerView, child);
-            return result instanceof Number ? ((Number) result).intValue() : -1;
-        } catch (Throwable ignored) {
-            return -1;
-        }
-    }
-
-    private static Method resolveRecyclerChildPositionMethod(Class<?> recyclerClass) {
-        synchronized (RECYCLER_POSITION_METHOD_CACHE_LOCK) {
-            WeakReference<Method> reference = RECYCLER_POSITION_METHOD_CACHE.get(recyclerClass);
-            Method cached = reference == null ? null : reference.get();
-            if (cached != null) {
-                return cached;
-            }
-            if (RECYCLER_POSITION_METHOD_MISSING.containsKey(recyclerClass)) {
-                return null;
-            }
-        }
-        Method resolved = findRecyclerChildPositionMethod(recyclerClass);
-        synchronized (RECYCLER_POSITION_METHOD_CACHE_LOCK) {
-            if (resolved == null) {
-                RECYCLER_POSITION_METHOD_MISSING.put(recyclerClass, Boolean.TRUE);
-            } else {
-                RECYCLER_POSITION_METHOD_CACHE.put(
-                        recyclerClass,
-                        new WeakReference<>(resolved));
-            }
-        }
-        return resolved;
-    }
-
-    private static Method findRecyclerChildPositionMethod(Class<?> recyclerClass) {
-        Method resolved = null;
-        String[] methodNames = {
-                "getChildBindingAdapterPosition",
-                "getChildAdapterPosition",
-                "getChildLayoutPosition"
-        };
-        for (String methodName : methodNames) {
-            try {
-                resolved = findMethod(recyclerClass, methodName, View.class);
-                resolved.setAccessible(true);
-                break;
-            } catch (Throwable ignored) {
-                // Some plugin RecyclerView builds expose only one of these helpers.
-            }
-        }
-        return resolved;
+        return OfficialLyricViewportSupport.readRecyclerChildPosition(recyclerView, child);
     }
 
     private static int findValidLyricsRecyclerAdapterPosition(TextView textView, WordLyricModel model) {
@@ -12239,51 +13176,15 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static View findContainingLyricsRecyclerView(TextView textView) {
-        LyricsRecyclerMatch match = findLyricsRecyclerMatch(textView);
-        return match == null ? null : match.recycler();
+        return OfficialLyricViewportSupport.findContainingLyricsRecyclerView(textView);
     }
 
     private static View findLyricsRecyclerItemView(TextView textView) {
-        LyricsRecyclerMatch match = findLyricsRecyclerMatch(textView);
-        if (match != null) {
-            return match.itemView();
-        }
-        if (textView == null) {
-            return null;
-        }
-        return textView;
+        return OfficialLyricViewportSupport.findLyricsRecyclerItemView(textView);
     }
 
-    private static LyricsRecyclerMatch findLyricsRecyclerMatch(TextView textView) {
-        if (textView == null) {
-            return null;
-        }
-        LyricsRecyclerMatch cached = LYRICS_RECYCLER_MATCH_CACHE.get(textView);
-        if (cached == NO_LYRICS_RECYCLER_MATCH) {
-            return null;
-        }
-        if (cached != null && cached.isUsable(textView)) {
-            return cached;
-        }
-        if (cached != null) {
-            LYRICS_RECYCLER_MATCH_CACHE.remove(textView);
-        }
-        View child = textView;
-        Object parent = child.getParent();
-        for (int depth = 0; depth < 12 && parent instanceof View; depth++) {
-            View parentView = (View) parent;
-            if (isLyricsRecyclerView(parentView)) {
-                LyricsRecyclerMatch match = new LyricsRecyclerMatch(parentView, child);
-                LYRICS_RECYCLER_MATCH_CACHE.put(textView, match);
-                return match;
-            }
-            child = parentView;
-            parent = child.getParent();
-        }
-        if (textView.isAttachedToWindow()) {
-            LYRICS_RECYCLER_MATCH_CACHE.put(textView, NO_LYRICS_RECYCLER_MATCH);
-        }
-        return null;
+    private static OfficialLyricViewportSupport.LyricsRecyclerMatch findLyricsRecyclerMatch(TextView textView) {
+        return OfficialLyricViewportSupport.findLyricsRecyclerMatch(textView);
     }
 
 
@@ -12376,7 +13277,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
             restorePositionPadding(recycler);
             restorePositionMargins(recycler, restoredSpacing);
-            resetLyricsRecyclerChildTranslations(recycler);
+            OfficialLyricViewportSupport.resetLyricsRecyclerChildTranslations(recycler);
             recycler.setFadingEdgeLength(fadeLength);
             recycler.setVerticalFadingEdgeEnabled(fading);
         }
@@ -12819,69 +13720,19 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static TextView findFirstTextView(View view, int[] visited) {
-        if (view == null || visited[0]++ > 24) {
-            return null;
-        }
-        if (view instanceof TextView) {
-            return (TextView) view;
-        }
-        if (!(view instanceof ViewGroup)) {
-            return null;
-        }
-        ViewGroup group = (ViewGroup) view;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            TextView match = findFirstTextView(group.getChildAt(i), visited);
-            if (match != null) {
-                return match;
-            }
-        }
-        return null;
+        return OfficialLyricViewportSupport.findFirstTextView(view, visited);
     }
 
     private static void applyOfficialLyricScalePivot(TextView textView) {
-        if (textView == null) {
-            return;
-        }
-        int resolvedWidth = LyricUiLayoutPolicy.resolvedViewDimension(
-                textView.getWidth(),
-                textView.getMeasuredWidth());
-        int resolvedHeight = LyricUiLayoutPolicy.resolvedViewDimension(
-                textView.getHeight(),
-                textView.getMeasuredHeight());
-        if (resolvedWidth <= 0) {
-            // The vendor method already selected its safest available pivot. Do not replace it
-            // with paddingLeft merely because this hook ran before the first layout.
-            return;
-        }
-        float contentWidth = Math.max(
-                0f,
-                resolvedWidth - textView.getPaddingLeft() - textView.getPaddingRight());
-        int alignment = resolveOfficialLyricAlignment(textView);
-        float pivotX = LyricUiLayoutPolicy.horizontalScalePivot(
-                alignment,
-                textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL,
-                textView.getPaddingLeft(),
-                contentWidth);
-        textView.setPivotX(pivotX);
-        OfficialLyricTextRenderer.MainRowGeometry mainGeometry = OfficialLyricTextRenderer.mainGeometry(textView);
-        if (mainGeometry != null) {
-            textView.setPivotY(mainGeometry.focusCenter());
-            return;
-        }
-        if (alignment != LyricUiConfig.ALIGN_CENTER) {
-            textView.setPivotY(0f);
-            return;
-        }
-        if (resolvedHeight <= 0) {
-            return;
-        }
-        float contentHeight = Math.max(
-                0f,
-                resolvedHeight - textView.getPaddingTop() - textView.getPaddingBottom());
-        textView.setPivotY(textView.getPaddingTop() + contentHeight / 2f);
+        OfficialLyricViewportSupport.applyOfficialLyricScalePivot(
+                textView, resolveOfficialLyricAlignment(textView));
     }
 
     private static int resolveOfficialLyricAlignment(TextView textView) {
+        View container = findContainingLyricsRecyclerView(textView);
+        if (container instanceof LyricsViewportContainer) {
+            return ((LyricsViewportContainer) container).resolveChildScaleAlignment(textView);
+        }
         int configured = runtimeLyricUiConfig.alignment;
         if (configured != LyricUiConfig.ALIGN_DEFAULT) return configured;
         LockscreenLyricsModule module = zhiInstance;
@@ -12984,18 +13835,12 @@ public final class LockscreenLyricsModule extends XposedModule {
             TextView textView,
             float inactiveBlurRadius,
             boolean keepZeroBlurEffect) {
-        if (textView == null) {
-            return;
-        }
-        applyViewVisualEffects(textView, inactiveBlurRadius, keepZeroBlurEffect);
-        View itemView = findLyricsRecyclerItemView(textView);
-        if (itemView != null && itemView != textView) {
-            applyViewVisualEffects(itemView, false, false);
-        }
+        OfficialLyricViewportSupport.applyFocusedOfficialLyricViewEffects(
+                textView, inactiveBlurRadius, keepZeroBlurEffect, ZhiBridgeRuntime.enabled());
     }
 
     private static void clearViewVisualEffects(View view) {
-        applyViewVisualEffects(view, false, false);
+        OfficialLyricViewportSupport.clearViewVisualEffects(view, ZhiBridgeRuntime.enabled());
     }
 
     private static void applyViewVisualEffects(View view, boolean inactiveBlur) {
@@ -13016,110 +13861,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             View view,
             float inactiveBlurRadius,
             boolean keepZeroBlurEffect) {
-        if (!ZhiBridgeRuntime.enabled() || view == null) {
-            return;
-        }
-        float blurRadius = Math.max(0f, inactiveBlurRadius);
-        if (blurRadius < OFFICIAL_LYRIC_BLUR_ZERO_THRESHOLD_PX) {
-            blurRadius = 0f;
-        }
-        // Do not reset alpha/scale/layer type from onDraw. Those physical View properties belong
-        // to SystemUI's RecyclerView/page transaction; overwriting them each frame caused the
-        // official row animator and the custom renderer to pull the same item in opposite ways.
-        boolean updateBlur;
-        int effectMode = blurRadius > 0f
-                ? 1000 + Math.max(1, Math.round(blurRadius * 10f))
-                : keepZeroBlurEffect ? 1 : 0;
-        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
-            Integer previousEffectMode = VIEW_LYRIC_RENDER_EFFECT_MODE.get(view);
-            updateBlur = previousEffectMode == null
-                    || previousEffectMode != effectMode
-                    || !VIEW_BLUR_DISABLED.containsKey(view);
-            if (effectMode != 0) {
-                VIEW_LYRIC_RENDER_EFFECT_MODE.put(view, effectMode);
-            } else {
-                VIEW_LYRIC_RENDER_EFFECT_MODE.remove(view);
-            }
-            if (updateBlur) {
-                VIEW_BLUR_DISABLED.put(view, Boolean.TRUE);
-            }
-        }
-        if (!updateBlur) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            RenderEffect effect = null;
-            if (effectMode > 1) {
-                float radius = (effectMode - 1000) / 10f;
-                effect = RenderEffect.createBlurEffect(
-                        radius,
-                        radius,
-                        Shader.TileMode.CLAMP);
-            } else if (effectMode == 1) {
-                effect = RenderEffect.createBlurEffect(0f, 0f, Shader.TileMode.CLAMP);
-            }
-            view.setRenderEffect(effect);
-        }
-        if (effectMode == 0) {
-            for (Method method : resolveViewBlurMethods(view.getClass())) {
-                try {
-                    method.invoke(view, false);
-                } catch (Throwable ignored) {
-                    // The standard visual properties above are sufficient when a vendor
-                    // implementation rejects its optional blur setter.
-                }
-            }
-        }
-    }
-
-    private static Method[] resolveViewBlurMethods(Class<?> viewClass) {
-        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
-            WeakReference<Method[]> reference = VIEW_BLUR_METHOD_CACHE.get(viewClass);
-            Method[] cached = reference == null ? null : reference.get();
-            if (cached != null) {
-                return cached;
-            }
-        }
-        Method[] resolved = findViewBlurMethods(viewClass);
-        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
-            VIEW_BLUR_METHOD_CACHE.put(viewClass, new WeakReference<>(resolved));
-        }
-        return resolved;
-    }
-
-    private static Method[] findViewBlurMethods(Class<?> viewClass) {
-        ArrayList<Method> resolved = new ArrayList<>(2);
-        boolean foundViewBlur = false;
-        boolean foundBlur = false;
-        Class<?> current = viewClass;
-        while (current != null && (!foundViewBlur || !foundBlur)) {
-            for (Method method : current.getDeclaredMethods()) {
-                String name = method.getName();
-                if ((foundViewBlur || !"setViewBlur".equals(name))
-                        && (foundBlur || !"setBlur".equals(name))) {
-                    continue;
-                }
-                Class<?>[] parameterTypes = method.getParameterTypes();
-                if (parameterTypes.length != 1
-                        || (parameterTypes[0] != boolean.class
-                        && parameterTypes[0] != Boolean.class)) {
-                    continue;
-                }
-                try {
-                    method.setAccessible(true);
-                    resolved.add(method);
-                    if ("setViewBlur".equals(name)) {
-                        foundViewBlur = true;
-                    } else {
-                        foundBlur = true;
-                    }
-                } catch (Throwable ignored) {
-                    // Keep looking in the superclass.
-                }
-            }
-            current = current.getSuperclass();
-        }
-        return resolved.toArray(new Method[0]);
+        OfficialLyricViewportSupport.applyViewVisualEffects(
+                view, inactiveBlurRadius, keepZeroBlurEffect, ZhiBridgeRuntime.enabled());
     }
 
     private static int computeItemViewTargetHeight(
@@ -13127,95 +13870,23 @@ public final class LockscreenLyricsModule extends XposedModule {
             View itemView,
             int safeHeight,
             boolean allowZero) {
-        if (allowZero && safeHeight == 0) {
-            return 0;
-        }
-        if (itemView == null || itemView == textView) {
-            return safeHeight;
-        }
-        int runningHeight = safeHeight;
-        Object parent = textView == null ? null : textView.getParent();
-        for (int depth = 0; depth < 8 && parent instanceof View && parent != itemView; depth++) {
-            View container = (View) parent;
-            runningHeight += container.getPaddingTop() + container.getPaddingBottom();
-            parent = container.getParent();
-        }
-        return runningHeight + itemView.getPaddingTop() + itemView.getPaddingBottom();
+        return OfficialLyricViewportSupport.computeItemViewTargetHeight(
+                textView, itemView, safeHeight, allowZero);
     }
 
     private static boolean setOfficialLyricSlotHeight(TextView textView, int height) {
-        return setOfficialLyricSlotHeight(textView, height, false);
+        return OfficialLyricViewportSupport.setOfficialLyricSlotHeight(textView, height, false);
     }
 
     private static boolean setOfficialLyricSlotHeight(
             TextView textView,
             int height,
             boolean allowZero) {
-        int safeHeight = allowZero ? Math.max(0, height) : Math.max(1, height);
-        boolean changed = setViewHeight(textView, safeHeight);
-        View itemView = findLyricsRecyclerItemView(textView);
-        if (itemView != null && itemView != textView) {
-            int runningHeight = safeHeight;
-            Object parent = textView.getParent();
-            for (int depth = 0; depth < 8 && parent instanceof View && parent != itemView; depth++) {
-                View container = (View) parent;
-                if (container.getMinimumHeight() != 0) {
-                    container.setMinimumHeight(0);
-                }
-                runningHeight = (allowZero && safeHeight == 0)
-                        ? 0
-                        : runningHeight + container.getPaddingTop() + container.getPaddingBottom();
-                ViewGroup.LayoutParams containerParams = container.getLayoutParams();
-                if (containerParams != null && (containerParams.height >= 0 || (allowZero && safeHeight == 0))) {
-                    changed |= setViewHeight(container, runningHeight);
-                }
-                parent = container.getParent();
-            }
-            if (itemView.getMinimumHeight() != 0) {
-                itemView.setMinimumHeight(0);
-            }
-            int itemTargetHeight = (allowZero && safeHeight == 0)
-                    ? 0
-                    : runningHeight + itemView.getPaddingTop() + itemView.getPaddingBottom();
-            changed |= setViewHeight(itemView, itemTargetHeight);
-        }
-        return changed;
+        return OfficialLyricViewportSupport.setOfficialLyricSlotHeight(textView, height, allowZero);
     }
 
     private static boolean setViewHeight(View view, int height) {
-        if (view == null) {
-            return false;
-        }
-        ViewGroup.LayoutParams params = view.getLayoutParams();
-        if (params == null) {
-            return false;
-        }
-        if (params.height == height) {
-            if (view.isLaidOut()
-                    && height >= 0
-                    && Math.abs(view.getHeight() - height) > 1
-                    && !view.isLayoutRequested()) {
-                view.requestLayout();
-                return true;
-            }
-            return false;
-        }
-        int oldHeight = params.height;
-        boolean diagnosticsEnabled = isLyricLayoutDiagnosticsEnabled();
-        String before = diagnosticsEnabled ? describeViewForLog(view) : "";
-        params.height = height;
-        view.setLayoutParams(params);
-        if (diagnosticsEnabled) {
-            StructuredBridgeLog.info(
-                    BridgeDebugArea.AOD,
-                    BridgeEvents.OFFICIAL_LAYOUT_HEIGHT_CHANGED,
-                    "Official lyric layout height changed"
-                    + ", oldLayoutHeight=" + oldHeight
-                    + ", newLayoutHeight=" + height
-                    + ", before=" + before
-                    + ", after=" + describeViewForLog(view));
-        }
-        return true;
+        return OfficialLyricViewportSupport.setViewHeight(view, height);
     }
 
     private boolean isRememberedActiveTextView(TextView target) {
@@ -14121,29 +14792,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static boolean isEffectivelyVisible(View view) {
-        if (view == null
-                || !view.isAttachedToWindow()
-                || view.getVisibility() != View.VISIBLE
-                || view.getAlpha() <= 0.01f
-                || view.getWidth() <= 0
-                || view.getHeight() <= 0) {
-            return false;
-        }
-
-        Object parent = view.getParent();
-        for (int depth = 0; depth < 16 && parent instanceof View; depth++) {
-            View parentView = (View) parent;
-            if (parentView.getVisibility() != View.VISIBLE
-                    || parentView.getAlpha() <= 0.01f
-                    || parentView.getWidth() <= 0
-                    || parentView.getHeight() <= 0) {
-                return false;
-            }
-            parent = parentView.getParent();
-        }
-        Rect visibleRect = VIEW_VISIBLE_RECT.get();
-        visibleRect.setEmpty();
-        return view.getGlobalVisibleRect(visibleRect) && !visibleRect.isEmpty();
+        return OfficialLyricViewportSupport.isEffectivelyVisible(view);
     }
 
     private static boolean isInLyricsRecyclerView(TextView textView) {
@@ -14169,102 +14818,35 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static String describeViewForLog(View view) {
-        if (view == null) {
-            return "null";
-        }
-        return view.getClass().getName()
-                + "{attached=" + view.isAttachedToWindow()
-                + ", visibility=" + view.getVisibility()
-                + ", windowVisibility=" + view.getWindowVisibility()
-                + ", alpha=" + view.getAlpha()
-                + ", size=" + view.getWidth() + "x" + view.getHeight()
-                + ", measured=" + view.getMeasuredWidth() + "x" + view.getMeasuredHeight()
-                + ", pos=" + view.getX() + "," + view.getY()
-                + ", top=" + view.getTop()
-                + ", left=" + view.getLeft()
-                + ", scroll=" + view.getScrollX() + "," + view.getScrollY()
-                + ", translation=" + view.getTranslationX() + "," + view.getTranslationY()
-                + ", layout=" + describeLayoutParamsForLog(view)
-                + "}";
+        return OfficialLyricViewportSupport.describeViewForLog(view);
     }
 
     private static String describeLayoutParamsForLog(View view) {
-        if (view == null) {
-            return "null";
-        }
-        ViewGroup.LayoutParams params = view.getLayoutParams();
-        if (params == null) {
-            return "null";
-        }
-        String value = params.width + "x" + params.height;
-        if (params instanceof ViewGroup.MarginLayoutParams) {
-            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
-            value += ",margins="
-                    + margins.leftMargin + ","
-                    + margins.topMargin + ","
-                    + margins.rightMargin + ","
-                    + margins.bottomMargin;
-        }
-        return value;
+        return OfficialLyricViewportSupport.describeLayoutParamsForLog(view);
     }
 
     private static void tryInvokeOneArgByName(Object target, String methodName, Object arg) {
-        if (target == null || TextUtils.isEmpty(methodName)) {
-            return;
-        }
-        Class<?> current = target.getClass();
-        while (current != null) {
-            Method[] methods = current.getDeclaredMethods();
-            for (Method method : methods) {
-                if (!methodName.equals(method.getName()) || method.getParameterTypes().length != 1) {
-                    continue;
-                }
-                try {
-                    method.setAccessible(true);
-                    method.invoke(target, arg);
-                    return;
-                } catch (Throwable ignored) {
-                    // Try another overload or superclass implementation.
-                }
-            }
-            current = current.getSuperclass();
-        }
+        OfficialLyricViewportSupport.tryInvokeOneArgByName(target, methodName, arg);
+    }
+
+    static Method resolveCachedNoArgMethod(Class<?> clazz, String methodName) {
+        return OfficialLyricViewportSupport.resolveCachedNoArgMethod(clazz, methodName);
+    }
+
+    static Method resolveCachedTwoIntMethod(Class<?> clazz, String methodName) {
+        return OfficialLyricViewportSupport.resolveCachedTwoIntMethod(clazz, methodName);
+    }
+
+    static Field resolveCachedField(Class<?> clazz, String fieldName) {
+        return OfficialLyricViewportSupport.resolveCachedField(clazz, fieldName);
     }
 
     private static void tryInvokeNoArgByName(Object target, String methodName) {
-        if (target == null || TextUtils.isEmpty(methodName)) {
-            return;
-        }
-        Class<?> current = target.getClass();
-        while (current != null) {
-            try {
-                Method method = current.getDeclaredMethod(methodName);
-                method.setAccessible(true);
-                method.invoke(target);
-                return;
-            } catch (Throwable ignored) {
-                current = current.getSuperclass();
-            }
-        }
+        OfficialLyricViewportSupport.tryInvokeNoArgByName(target, methodName);
     }
 
     private static Object invokeNoArgByName(Object target, String methodName) {
-        if (target == null || TextUtils.isEmpty(methodName)) {
-            return null;
-        }
-        Class<?> current = target.getClass();
-        while (current != null) {
-            try {
-                Method method = current.getDeclaredMethod(methodName);
-                method.setAccessible(true);
-                return method.invoke(target);
-            } catch (NoSuchMethodException ignored) {
-                current = current.getSuperclass();
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-        return null;
+        return OfficialLyricViewportSupport.invokeNoArgByName(target, methodName);
     }
 
     private static boolean invokeTwoIntByName(
@@ -14272,35 +14854,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             String methodName,
             int first,
             int second) {
-        if (target == null || TextUtils.isEmpty(methodName)) {
-            return false;
-        }
-        Class<?> current = target.getClass();
-        while (current != null) {
-            Method[] methods = current.getDeclaredMethods();
-            for (Method method : methods) {
-                Class<?>[] parameterTypes = method.getParameterTypes();
-                if (!methodName.equals(method.getName()) || parameterTypes.length != 2) {
-                    continue;
-                }
-                if (!isIntParameter(parameterTypes[0]) || !isIntParameter(parameterTypes[1])) {
-                    continue;
-                }
-                try {
-                    method.setAccessible(true);
-                    method.invoke(target, first, second);
-                    return true;
-                } catch (Throwable ignored) {
-                    // Try another overload or superclass implementation.
-                }
-            }
-            current = current.getSuperclass();
-        }
-        return false;
-    }
-
-    private static boolean isIntParameter(Class<?> type) {
-        return type == int.class || type == Integer.class;
+        return OfficialLyricViewportSupport.invokeTwoIntByName(target, methodName, first, second);
     }
 
     private static boolean isBooleanParameter(Class<?> type) {
@@ -14309,22 +14863,11 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private static Method findMethod(
             Class<?> clazz, String methodName, Class<?>... parameterTypes) throws NoSuchMethodException {
-        Class<?> current = clazz;
-        while (current != null) {
-            try {
-                Method method = current.getDeclaredMethod(methodName, parameterTypes);
-                method.setAccessible(true);
-                return method;
-            } catch (NoSuchMethodException ignored) {
-                current = current.getSuperclass();
-            }
-        }
-        throw new NoSuchMethodException(methodName);
+        return OfficialLyricViewportSupport.findMethod(clazz, methodName, parameterTypes);
     }
 
     private static int readIntField(Object target, String fieldName, int defaultValue) {
-        Object value = readFieldValue(target, fieldName);
-        return value instanceof Number ? ((Number) value).intValue() : defaultValue;
+        return OfficialLyricViewportSupport.readIntField(target, fieldName, defaultValue);
     }
 
     private static int readLyricsRecyclerCurrentIndex(Object recycler) {
@@ -14336,38 +14879,19 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static long readLongField(Object target, String fieldName, long defaultValue) {
-        Object value = readFieldValue(target, fieldName);
-        return value instanceof Number ? ((Number) value).longValue() : defaultValue;
+        return OfficialLyricViewportSupport.readLongField(target, fieldName, defaultValue);
     }
 
     private static float readFloatField(Object target, String fieldName, float defaultValue) {
-        Object value = readFieldValue(target, fieldName);
-        return value instanceof Number ? ((Number) value).floatValue() : defaultValue;
+        return OfficialLyricViewportSupport.readFloatField(target, fieldName, defaultValue);
     }
 
     private static boolean readBooleanField(Object target, String fieldName, boolean defaultValue) {
-        Object value = readFieldValue(target, fieldName);
-        return value instanceof Boolean ? ((Boolean) value).booleanValue() : defaultValue;
+        return OfficialLyricViewportSupport.readBooleanField(target, fieldName, defaultValue);
     }
 
     private static Object readFieldValue(Object target, String fieldName) {
-        if (target == null || TextUtils.isEmpty(fieldName)) {
-            return null;
-        }
-
-        Class<?> current = target.getClass();
-        while (current != null) {
-            try {
-                Field field = current.getDeclaredField(fieldName);
-                field.setAccessible(true);
-                return field.get(target);
-            } catch (NoSuchFieldException ignored) {
-                current = current.getSuperclass();
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-        return null;
+        return OfficialLyricViewportSupport.readFieldValue(target, fieldName);
     }
 
     @SuppressLint({"PrivateApi", "DiscouragedPrivateApi"})
@@ -14414,13 +14938,21 @@ public final class LockscreenLyricsModule extends XposedModule {
                         return;
                     }
                     String action = intent.getAction();
+                    boolean anyBackground = runtimeAppearanceSettings.anyBackgroundEnabled();
+                    boolean lyricActive = ZhiBridgeRuntime.active();
                     if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                        backgroundHost.stateChanged();
+                        if (anyBackground) {
+                            backgroundHost.stateChanged();
+                        }
                         screenTimeoutPausedByScreenOff = true;
                         screenTimeoutPausedByUserPresent = false;
                         screenTurnedOffForLockState = true;
                         invalidateScreenTimeoutKeyguardCache();
                         resetScreenTimeoutKeepAwakeWindow();
+                        if (!lyricActive) {
+                            releaseScreenTimeoutWakeLock("inactive");
+                            return;
+                        }
                         setAodLowFrameRateLyricMode(true);
                         reconcileWaitingDotsOnScreenStateChange(true);
                         beginScreenStateLyricSettleWindow();
@@ -14432,18 +14964,27 @@ public final class LockscreenLyricsModule extends XposedModule {
                         // Keyguard may become locked slightly after SCREEN_OFF; re-run once so the
                         // gate is evaluated against the settled lock state.
                         mainHandler.postDelayed(() -> {
-                            if (isDeviceKeyguardLocked(receiverContext)) {
+                            if (ZhiBridgeRuntime.active() && isDeviceKeyguardLocked(receiverContext)) {
                                 requestOplusTranslationActionRebind(currentTranslationPreferencePackage());
                             }
                         }, 600L);
                         return;
                     }
                     if (Intent.ACTION_SCREEN_ON.equals(action)) {
-                        backgroundHost.stateChanged();
+                        if (anyBackground) {
+                            backgroundHost.stateChanged();
+                        }
                         boolean wasPausedByScreenOff = screenTimeoutPausedByScreenOff;
                         screenTimeoutPausedByScreenOff = false;
                         screenTimeoutPausedByUserPresent = false;
                         invalidateScreenTimeoutKeyguardCache();
+                        if (!lyricActive) {
+                            if (!isDeviceKeyguardLocked(receiverContext)) {
+                                screenTurnedOffForLockState = false;
+                            }
+                            releaseScreenTimeoutWakeLock("inactive");
+                            return;
+                        }
                         setAodLowFrameRateLyricMode(false);
                         reconcileWaitingDotsOnScreenStateChange(false);
                         beginScreenStateLyricSettleWindow();
@@ -14460,16 +15001,19 @@ public final class LockscreenLyricsModule extends XposedModule {
                         return;
                     }
                     if (Intent.ACTION_USER_PRESENT.equals(action)) {
-                        setAodLowFrameRateLyricMode(false);
                         invalidateScreenTimeoutKeyguardCache();
                         resetScreenTimeoutKeepAwakeWindow();
                         screenTimeoutPausedByUserPresent = true;
                         releaseScreenTimeoutWakeLock("user present");
+                        screenTurnedOffForLockState = false;
+                        if (!lyricActive) {
+                            return;
+                        }
+                        setAodLowFrameRateLyricMode(false);
                         scheduleScreenTimeoutUserPresentRecheck(receiverContext);
                         maybeLogScreenTimeout(
                                 "Paused screen timeout keep-awake pending keyguard recheck",
                                 true);
-                        screenTurnedOffForLockState = false;
                         restoreOriginalPkgActionsRules();
                         infoAlways(BridgeDebugArea.PLAYER_SPECIAL, BridgeEvents.TRANSLATION_ACTION_REBIND,
                                 "Keyguard unlocked user present, requesting rebind for " + currentTranslationPreferencePackage());
@@ -15142,6 +15686,16 @@ public final class LockscreenLyricsModule extends XposedModule {
                 .build();
     }
 
+    @SuppressLint("WrongConstant")
+    private static MediaMetadata buildMetadataWithFallbackTitle(
+            MediaMetadata base,
+            String fallbackTitle) {
+        return new MediaMetadata.Builder(base)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, nullToEmpty(fallbackTitle))
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, nullToEmpty(fallbackTitle))
+                .build();
+    }
+
     private static String describeMetadataArtwork(MediaMetadata metadata) {
         if (metadata == null) return "metadata-null";
         Bitmap bitmap = firstNonNullBitmap(
@@ -15364,6 +15918,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                     || !payloadKey.equals(currentWordLyricModelTrackKey)
                     || !payloadKey.equals(payloadTrackKey(currentLyricProviderPayload))) return;
             reapplyCurrentTranslationButtonSetting();
+            if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
+                return;
+            }
             String rebindKey = translationPackage + "|" + payloadKey
                     + "|" + (currentTranslationCountForAction() > 0);
             if (!rebindKey.equals(lastTranslationModelRebindKey)
@@ -16336,6 +16893,9 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static String getText(MediaMetadata metadata, String key) {
+        if (metadata == null || TextUtils.isEmpty(key)) {
+            return "";
+        }
         CharSequence value = metadata.getText(key);
         if (value == null) {
             return "";
@@ -16479,15 +17039,15 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static String nullToEmpty(String value) {
-        return value == null ? "" : value;
+        return OfficialLyricViewportSupport.nullToEmpty(value);
     }
 
     private static int dp(Context context, float value) {
-        return Math.round(value * context.getResources().getDisplayMetrics().density);
+        return OfficialLyricViewportSupport.dp(context, value);
     }
 
     private static float sp(Context context, float value) {
-        return value * context.getResources().getDisplayMetrics().scaledDensity;
+        return OfficialLyricViewportSupport.sp(context, value);
     }
 
     void info(BridgeDebugArea area, String event, String message) {
@@ -16590,6 +17150,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             configureBridgeDiagnostics(next);
         } else {
             StructuredBridgeLog.setLogTagForcesDebug(Log.isLoggable(TAG, Log.DEBUG));
+        }
+        if (SYSTEMUI_PACKAGE.equals(logProcessName)) {
+            dynamicArtworkRuntime.onDiagnosticsChanged();
         }
         if (!announce) {
             return;
@@ -16719,4717 +17282,54 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
-    private static final class OfficialLyricTextRenderer {
-        private int fontChoice = LyricAppearanceSettings.APPLE;
-        private boolean romanizationEnabled = true;
-        private final LyricRomanizationLayout romanizationLayouts = new LyricRomanizationLayout();
-        private final Paint romanizationGeometryPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        boolean setAppearance(LyricAppearanceSettings settings) {
-            if (fontChoice == settings.font && romanizationEnabled == settings.romanization) return false;
-            fontChoice = settings.font;
-            romanizationEnabled = settings.romanization;
-            configuredTypefaceCached = false;
-            romanizationLayouts.clear();
-            clearGlowCache();
-            return true;
-        }
-
-        private LyricRomanizationLayout.Entry romanizationLayout(TextView view, WordLine line,
-                float width, boolean secondary) {
-            romanizationGeometryPaint.set(translationPaint);
-            if (secondary) romanizationGeometryPaint.setTextSize(translationPaint.getTextSize() * secondaryTextRatio());
-            return romanizationLayouts.resolve(line, romanizationEnabled, romanizationGeometryPaint, width,
-                    line == null ? drawingAlignment : LyricSecondaryLayoutPolicy.alignment(uiConfig.alignment,line.sourceAlignment),
-                    view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
-        }
-
-        private float romanizationHeight(TextView view, WordLine line, float width, boolean secondary) {
-            LyricRomanizationLayout.Entry layout = romanizationLayout(view,line,width,secondary);
-            return layout == null ? 0f : dp(view.getContext(),2f) + layout.height();
-        }
-
-        private void drawRomanizationPass(Canvas canvas, TextView view, LyricGroupDrawContext state) {
-            LyricRomanizationLayout.Entry layout = romanizationLayout(view,state.line,state.availableWidth,false);
-            if (layout != null) layout.draw(canvas,view.getPaddingLeft(),
-                    state.top + state.mainHeight + dp(view.getContext(),2f),
-                    scaleAlpha(auxiliaryBaseColor(state),drawBaseFade));
-        }
-
-        private static long lyricAnimationTimeMillis() {
-            LockscreenLyricsModule module = zhiInstance;
-            return module == null ? SystemClock.elapsedRealtime()
-                    : module.lyricFrameScheduler.sampleTimeMillis();
-        }
-        private final WeakHashMap<WordLine, SampledPosition> sampledPositions = new WeakHashMap<>();
-        private static final class SampledPosition {
-            long time = Long.MIN_VALUE, position, glow;
-        }
-
-        // The leading word-progress edge is intentionally broad. It should read as a soft
-        // illuminated wash, rather than a narrow rectangular scanner moving across the text.
-        private static final float ACTIVE_FEATHER_WIDTH_FACTOR = 0.58f;
-        private static final float GLOW_FEATHER_WIDTH_FACTOR = 0.74f;
-        private static final int SOFTWARE_GLOW_FEATHER_BANDS = 12;
-        // Keep the configured bloom warm and expressive; it is intentionally allowed to hug
-        // the glyph a little more than the ultra-diffuse experiment did.
-        private static final float SETTLED_GLOW_RADIUS_FACTOR = 1.22f;
-        private static final float SETTLED_GLOW_ALPHA_FACTOR = 0.88f;
-        private static final float WRAPPED_LINE_BASE_GAP_DP = 1f;
-        // Sub-pixel lift is invisible; treat it as landed so the extra animation
-        // frames stop instead of running forever behind a settled row.
-        private static final float CHAR_LIFT_FRAME_EPSILON = 0.01f;
-        private static int visibleMainDrawLines(WordLine line) {
-            return line == null ? 2 : line.visibleWrappedLineLimit();
-        }
-        private static final long FOCUSED_REVEAL_ANIMATION_MS = 260L;
-        private static final float TRANSLATION_TOGGLE_SLIDE_DP = 3f;
-        private static final long TRANSLATION_TRANSIENT_MISS_GRACE_MS = 2_000L;
-        private static final float TRANSLATION_SCROLL_START_PROGRESS = 0.08f;
-        private static final float TRANSLATION_SCROLL_END_PROGRESS = 0.82f;
-        private static final float MODEL_SWITCH_REVEAL_START_ALPHA = 0.76f;
-        private final TextPaint inactivePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint playedPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint activePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint activeGlowPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint activeFeatherPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint translationPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint translationActivePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint translationFeatherPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final TextPaint glowRasterPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final Paint glowBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private final Paint introDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint glowFeatherMaskPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private final Paint.FontMetrics mainFontMetrics = new Paint.FontMetrics();
-        private final Paint.FontMetrics translationFontMetrics = new Paint.FontMetrics();
-        private final TextPaint secondaryGeometryPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final Paint.FontMetrics secondaryFontMetrics = new Paint.FontMetrics();
-        private final TextPaint secondaryTranslationGeometryPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint.FontMetrics secondaryTranslationFontMetrics = new Paint.FontMetrics();
-        private final Paint.FontMetrics glowFontMetrics = new Paint.FontMetrics();
-        private final Rect opticalTextBounds = new Rect();
-        private final Rect emphasisInkBounds = new Rect();
-        private final Rect emphasisClipBounds = new Rect();
-        private final LyricRevealFeatherPolicy.Bounds revealFeatherBounds =
-                new LyricRevealFeatherPolicy.Bounds();
-        private final LyricRevealFeatherPolicy.Bounds glowFeatherBounds =
-                new LyricRevealFeatherPolicy.Bounds();
-        private BlurMaskFilter emphasisMaskFilter;
-        private int emphasisMaskRadiusKey;
-        private final Matrix activeFeatherShaderMatrix = new Matrix();
-        private final Matrix glowFeatherMaskShaderMatrix = new Matrix();
-        private final LyricDrawLayoutEngine drawLayoutEngine =
-                new LyricDrawLayoutEngine(
-                        (text, start, end) -> inactivePaint.measureText(text, start, end));
-        private final List<LyricDrawLine> drawLines = drawLayoutEngine.lines();
-        // The engines pool mutable rows: building a vocal must never replace main rows.
-        private final LyricDrawLayoutEngine secondaryDrawLayoutEngine =
-                new LyricDrawLayoutEngine(
-                        (text, start, end) -> secondaryGeometryPaint.measureText(text, start, end));
-        private final List<LyricDrawLine> secondaryDrawLines = secondaryDrawLayoutEngine.lines();
-        private final LyricSecondaryWindowPolicy.TextWidth secondaryTextWidth =
-                (text, start, end) -> translationPaint.measureText(text, start, end);
-        private LinearGradient activeFeatherShader;
-        private String activeFeatherPrimaryColor;
-        // A continuous alpha mask keeps the cached glyph glow soft at the progress boundary.
-        private final LinearGradient glowFeatherMaskShader = new LinearGradient(
-                0f,
-                0f,
-                1f,
-                0f,
-                new int[]{
-                        0xFFFFFFFF,
-                        0xFAFFFFFF,
-                        0xE1FFFFFF,
-                        0xA0FFFFFF,
-                        0x52FFFFFF,
-                        0x15FFFFFF,
-                        0x00FFFFFF
-                },
-                new float[]{0f, 0.13f, 0.32f, 0.55f, 0.76f, 0.92f, 1f},
-                Shader.TileMode.CLAMP);
-        private final PorterDuffXfermode glowFeatherMaskXfermode =
-                new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
-        private final GlowSegmentCache[] emphasisGlowSegmentCaches = createEmphasisGlowCaches();
-        private static GlowSegmentCache[] createEmphasisGlowCaches() {
-            GlowSegmentCache[] result = new GlowSegmentCache[32];
-            for (int i = 0; i < result.length; i++) result[i] = new GlowSegmentCache();
-            return result;
-        }
-        private final GlowSegmentCache[] glowSegmentCaches = {
-                new GlowSegmentCache(),
-                new GlowSegmentCache(),
-                new GlowSegmentCache(),
-                new GlowSegmentCache(),
-                new GlowSegmentCache(),
-                new GlowSegmentCache()
-        };
-        private long glowCacheUseCounter;
-        private final GraphemeLayoutCache[] graphemeLayoutCaches = {
-                new GraphemeLayoutCache(),
-                new GraphemeLayoutCache(),
-                new GraphemeLayoutCache(),
-                new GraphemeLayoutCache()
-        };
-        private long graphemeCacheUseCounter;
-        private final CharLiftState charLift = new CharLiftState();
-        private final LyricDrawLine compactLiftLine = new LyricDrawLine();
-        private final int[] compactLiftStarts = {0}, compactLiftEnds = {0};
-        private final float[] compactLiftWidths = {0f};
-        /**
-         * Sticky after a lifted draw throws. A draw error reaching the
-         * coordinator blacklists the binding and falls back to native rendering
-         * for good, so this effect gives itself up instead.
-         */
-        private boolean charLiftUnavailable;
-        private BlurMaskFilter glowMaskFilter;
-        private int glowMaskRadiusKey = -1;
-        private float translationAnimationStartAmount = 1f;
-        private float translationAnimationTargetAmount = 1f;
-        private float translationLayoutAmount = 1f;
-        private long translationAnimationStartedAtMs = -1L;
-        private volatile boolean scrollScaleEnabled = LyricUiConfig.defaults().scaleEnabled;
-        private volatile boolean inactiveBlurEnabled = LyricUiConfig.defaults().blurEnabled;
-        private volatile boolean lineTimedProgressEnabled =
-                LyricUiSettings.DEFAULT_LINE_TIMED_PROGRESS_ENABLED;
-        private volatile boolean translationProgressEnabled =
-                LyricUiSettings.DEFAULT_TRANSLATION_PROGRESS_ENABLED;
-        private volatile boolean charLiftEnabled =
-                LyricUiSettings.DEFAULT_CHAR_LIFT_ENABLED;
-        private volatile int charLiftStrengthPercent =
-                LyricUiSettings.DEFAULT_CHAR_LIFT_STRENGTH_PERCENT;
-        private volatile LyricUiConfig uiConfig = LyricUiConfig.defaults();
-        private volatile LyricUiPalette palette = LyricUiPalette.from(uiConfig);
-        private volatile boolean aodLowFrameRateMode;
-        private volatile boolean playbackAdvancing;
-        private long lastOverflowStartLogAt;
-        private long rowEmphasisPosition;
-        private boolean rowEmphasisSelected;
-
-        private WordLine lastLine;
-        private long lineChangeElapsedMs = lyricAnimationTimeMillis();
-        private long lastRenderableTranslationLineTimeMillis = Long.MIN_VALUE;
-        private String lastRenderableTranslationNormalizedText = "";
-        private String lastRenderableTranslationText = "";
-        private long lastRenderableTranslationAtElapsedMs = -1L;
-        private final LyricWrappedWindowMotion.Sample mainLineWindow =
-                new LyricWrappedWindowMotion.Sample();
-        private final LyricWrappedWindowMotion.Sample secondaryLineWindow =
-                new LyricWrappedWindowMotion.Sample();
-        private final LyricTranslationMarqueeMotion.Sample translationMarqueeSample =
-                new LyricTranslationMarqueeMotion.Sample();
-        private Typeface configuredTypefaceSource;
-        private Typeface configuredTypeface;
-        private final OfficialLyricTypefaceResolver typefaceResolver = new OfficialLyricTypefaceResolver();
-        private int configuredTypefaceWeight = Integer.MIN_VALUE;
-        private boolean configuredTypefaceCached;
-        private final LyricGroupDrawContext lyricGroupDrawContext =
-                new LyricGroupDrawContext();
-        private long modelSwitchRevealStartedAtMs = -1L;
-        private final LyricWakeTransitionPolicy wakeTransition =
-                new LyricWakeTransitionPolicy(AOD_WORD_PROGRESS_TO_LINE_ANIMATION_MS);
-        private float frameAodAmount;
-        private float rowWakeActivation = 1f;
-        private float rowBrightInkAmount;
-        private float rowWakeFillAmount;
-        private boolean rowBrightActive;
-        private float mainProgressAodAmount;
-        private LinearGradient wakeHighlightShader;
-        private float wakeShaderX, wakeShaderWidth, wakeShaderReveal, wakeShaderAmount;
-        private int wakeShaderColor;
-        private float drawBaseFade = 1f;
-        private float rowVisualFade = 1f;
-        private float rowVisualBlurRadius = 0f;
-        private boolean rowVisualAnimationRunning;
-        private final Rect lyricViewportRect = new Rect();
-        private final Rect lyricClipBoundsRect = new Rect();
-        private final LyricViewportMotionPolicy.ViewportBounds lyricViewportBounds =
-                new LyricViewportMotionPolicy.ViewportBounds();
-        private final RectF lyricRowBounds = new RectF();
-        private final RectF lyricFocusBounds = new RectF();
-        private final RectF lyricVisibleContentBounds = new RectF();
-        private static final WeakHashMap<TextView, MainRowGeometry> MAIN_ROW_GEOMETRY = new WeakHashMap<>();
-
-        private static final class MainRowGeometry {
-            String boundText;
-            int viewWidth;
-            Typeface typeface;
-            float nativeTextSize;
-            float contentTop;
-            float top;
-            float mainHeight;
-            float groupHeight;
-            float introHeight;
-            float introAmount;
-
-            float focusCenter() {
-                return LyricMainAnchorPolicy.focusCenter(top, mainHeight, introHeight, introAmount);
-            }
-
-            float focusHeight() {
-                return LyricMainAnchorPolicy.focusHeight(mainHeight, introHeight, introAmount);
-            }
-        }
-
-        private static MainRowGeometry mainGeometry(TextView textView) {
-            if (textView == null) return null;
-            MainRowGeometry geometry = MAIN_ROW_GEOMETRY.get(textView);
-            return geometry != null && geometry.viewWidth == textView.getWidth()
-                    && geometry.typeface == textView.getTypeface()
-                    && geometry.nativeTextSize == textView.getTextSize()
-                    && TextUtils.equals(geometry.boundText, textView.getText()) ? geometry : null;
-        }
-
-        private void rememberMainGeometry(TextView textView, WordLine line,
-                float mainHeight, int collapsedHeight, float groupHeight) {
-            rememberMainGeometry(textView, line, mainHeight, collapsedHeight, groupHeight, 0f);
-        }
-
-        private void rememberMainGeometry(TextView textView, WordLine line,
-                float mainHeight, int collapsedHeight, float groupHeight,
-                float secondaryAboveOffset) {
-            MainRowGeometry geometry = MAIN_ROW_GEOMETRY.get(textView);
-            if (geometry == null) {
-                geometry = new MainRowGeometry();
-                MAIN_ROW_GEOMETRY.put(textView, geometry);
-            }
-            float baseTop = LyricMainAnchorPolicy.mainTop(mainHeight, collapsedHeight);
-            geometry.boundText = textView.getText().toString();
-            geometry.viewWidth = textView.getWidth();
-            geometry.typeface = textView.getTypeface();
-            geometry.nativeTextSize = textView.getTextSize();
-            geometry.contentTop = baseTop;
-            geometry.top = LyricSecondaryLayoutPolicy.mainTopWithSecondaryAbove(
-                    baseTop, secondaryAboveOffset > 0f, secondaryAboveOffset);
-            geometry.mainHeight = mainHeight;
-            geometry.groupHeight = groupHeight;
-            geometry.introHeight = 0f;
-            geometry.introAmount = 0f;
-            applyOfficialLyricScalePivot(textView);
-        }
-
-        private float estimateMainAnchor(View row, WordLine target) {
-            return estimateMainAnchor(row, target, false);
-        }
-
-        private float estimateMainAnchor(View row, WordLine target, boolean useTargetSecondary) {
-            TextView textView = findFirstTextView(row, new int[]{0});
-            if (textView == null || target == null) return -1f;
-            if (target.isWaitingDots) {
-                return estimateExpandedWaitingDotsHeight(textView) * 0.5f;
-            }
-            MainRowGeometry previous = MAIN_ROW_GEOMETRY.remove(textView);
-            float oldPivotX = textView.getPivotX();
-            float oldPivot = textView.getPivotY();
-            try {
-                measureSlotHeight(
-                        textView,
-                        target,
-                        resolveRenderableTranslation(target),
-                        false,
-                        true,
-                        false,
-                        useTargetSecondary,
-                        0f);
-                MainRowGeometry measured = MAIN_ROW_GEOMETRY.get(textView);
-                return measured == null ? -1f : lyricMainAnchorCenterInItem(row);
-            } finally {
-                if (previous == null) MAIN_ROW_GEOMETRY.remove(textView);
-                else MAIN_ROW_GEOMETRY.put(textView, previous);
-                textView.setPivotX(oldPivotX);
-                textView.setPivotY(oldPivot);
-            }
-        }
-
-        private static boolean mapMainLyricBounds(View row, View recycler, RectF bounds, boolean content) {
-            TextView textView = findFirstTextView(row, new int[]{0});
-            MainRowGeometry geometry = mainGeometry(textView);
-            if (geometry == null) return mapLyricBounds(row, recycler, bounds);
-            float center = geometry.focusCenter();
-            float height = geometry.focusHeight();
-            bounds.set(0f,
-                    content ? geometry.contentTop : center - height * 0.5f,
-                    textView.getWidth(),
-                    content ? geometry.contentTop + geometry.groupHeight : center + height * 0.5f);
-            return mapLocalLyricBounds(textView, recycler, bounds);
-        }
-        private final LyricViewportMotionPolicy.State viewportMotion =
-                new LyricViewportMotionPolicy.State();
-        private boolean viewportMoving;
-        private volatile boolean forceOfficialSlotHeight;
-        private int drawingAlignment = LyricUiConfig.ALIGN_CENTER;
-        private long trackRevealStartedAtMs = -1L;
-
-        synchronized void armTrackReveal() {
-            trackRevealStartedAtMs = lyricAnimationTimeMillis();
-            armModelSwitchReveal();
-        }
-
-        boolean prepareSecondaryLayout(WordLyricModel model, int focusedIndex, long position,
-                boolean animate, boolean playbackAdvancing) {
-            return prepareSecondaryLayout(
-                    model, focusedIndex, position, animate, playbackAdvancing, -1, false, false);
-        }
-
-        boolean prepareSecondaryLayout(WordLyricModel model, int focusedIndex, long position,
-                boolean animate, boolean playbackAdvancing, int targetPosHint) {
-            return prepareSecondaryLayout(
-                    model, focusedIndex, position, animate, playbackAdvancing, targetPosHint,
-                    false, false);
-        }
-
-        boolean prepareSecondaryLayout(WordLyricModel model, int focusedIndex, long position,
-                boolean animate, boolean playbackAdvancing, int targetPosHint,
-                boolean suppressForScrub, boolean forceAnimateHandoff) {
-            if (model == null) return false;
-            long now = lyricAnimationTimeMillis();
-            boolean useMotion = animate && !aodLowFrameRateMode
-                    && uiConfig.motionMode != LyricUiConfig.MOTION_OFF
-                    && android.animation.ValueAnimator.areAnimatorsEnabled();
-            boolean animatedWaitingDots = !aodLowFrameRateMode
-                    && LyricMotionPolicy.animate(
-                            uiConfig.motionMode,
-                            false,
-                            android.animation.ValueAnimator.areAnimatorsEnabled());
-            boolean running = false;
-            for (int i = 0; i < model.lines.size(); i++) {
-                WordLine line = model.lines.get(i);
-                if (line.isWaitingDots) {
-                    boolean active = !suppressForScrub && resolveWaitingDotsTargetActive(
-                            line, i, focusedIndex, position, targetPosHint, animatedWaitingDots);
-                    float dotsTarget = active ? 1f : 0f;
-                    boolean adjacentDots = forceAnimateHandoff
-                            || (line.waitingDotsLayoutInitialized
-                            && (focusedIndex < 0
-                                    || line.waitingDotsLayoutFocusIndex < 0
-                                    || Math.abs((long) focusedIndex - line.waitingDotsLayoutFocusIndex) <= 1L));
-                    if (!line.waitingDotsLayoutInitialized || !useMotion || !adjacentDots) {
-                        line.waitingDotsLayout.reset(dotsTarget);
-                    } else {
-                        long duration = Math.max(1L, LyricWaitingDotsPolicy.expandCollapseMillis(uiConfig.motionMode));
-                        boolean appleSpring = LyricMotionPolicy.appleMotion(uiConfig.motionMode);
-                        line.waitingDotsLayout.retarget(dotsTarget, now, duration, true, appleSpring);
-                    }
-                    line.waitingDotsLayoutInitialized = true;
-                    line.waitingDotsLayoutFocusIndex = focusedIndex;
-                    running |= line.waitingDotsLayout.isRunning(now);
-                }
-                boolean focused = i == focusedIndex;
-                float target = focused ? 1f : 0f;
-                boolean adjacent = forceAnimateHandoff
-                        || (line.secondaryLayoutInitialized
-                        && Math.abs((long) focusedIndex - line.secondaryLayoutFocusIndex) <= 1);
-                boolean useAppleLayoutSpring = LyricMotionPolicy.appleMotion(uiConfig.motionMode);
-                if (!line.secondaryLayoutInitialized || !useMotion || !adjacent) {
-                    line.secondaryLayout.reset(target);
-                    line.visualSecondary.reset(target);
-                    line.secondaryFocus = focused;
-                    line.secondaryChangedAtMs = now;
-                } else {
-                    line.secondaryLayout.retarget(target, now,
-                            Math.max(1L, LyricMotionPolicy.scrollMillis(uiConfig.motionMode)),
-                            true, useAppleLayoutSpring);
-                    if (line.secondaryFocus != focused) {
-                        line.secondaryFocus = focused;
-                        line.secondaryChangedAtMs = now;
-                    }
-                    boolean waiting = focused && now - line.secondaryChangedAtMs
-                            < LyricMotionPolicy.secondaryDelayMillis(uiConfig.motionMode);
-                    if (!waiting) line.visualSecondary.retarget(target, now,
-                            LyricMotionPolicy.secondaryMillis(uiConfig.motionMode), true);
-                    running |= waiting;
-                }
-                line.secondaryLayoutInitialized = true;
-                line.secondaryLayoutFocusIndex = focusedIndex;
-                running |= line.secondaryLayout.isRunning(now) || line.visualSecondary.isRunning(now);
-                WordLine vocal = line.secondaryLine;
-                boolean appleSecondaryMotion = LyricMotionPolicy.appleSecondaryMotion(uiConfig.secondaryMotionMode);
-                boolean singing = focused || model.isSingingLine(i, position);
-                boolean vocalVisible = !suppressForScrub && LyricSecondaryLayoutPolicy.isVocalVisible(
-                        line, singing, position, appleSecondaryMotion);
-                float vocalTarget = vocalVisible ? 1f : 0f;
-                if (!useMotion || !adjacent) {
-                    line.vocalLayout.reset(vocalTarget);
-                    line.vocalAppearance.reset(vocalTarget);
-                    line.vocalChangedAtMs = now;
-                    line.vocalVisible = vocalVisible;
-                } else {
-                    line.vocalLayout.retarget(vocalTarget, now,
-                            LyricMotionPolicy.scrollMillis(uiConfig.motionMode), true, useAppleLayoutSpring);
-                    if (line.vocalVisible != vocalVisible) {
-                        line.vocalVisible = vocalVisible;
-                        line.vocalChangedAtMs = now;
-                    }
-                    if (appleSecondaryMotion) {
-                        double stiffness = vocalVisible
-                                ? LyricMotionPolicy.APPLE_SECONDARY_SHOW_STIFFNESS
-                                : LyricMotionPolicy.APPLE_SECONDARY_HIDE_STIFFNESS;
-                        double damping = vocalVisible
-                                ? LyricMotionPolicy.APPLE_SECONDARY_SHOW_DAMPING
-                                : LyricMotionPolicy.APPLE_SECONDARY_HIDE_DAMPING;
-                        line.vocalAppearance.retargetSpring(vocalTarget, now, stiffness, damping, true);
-                    } else {
-                        boolean waiting = vocalVisible && now - line.vocalChangedAtMs
-                                < LyricMotionPolicy.secondaryDelayMillis(uiConfig.motionMode);
-                        if (!waiting) line.vocalAppearance.retarget(vocalTarget, now,
-                                LyricMotionPolicy.secondaryMillis(uiConfig.motionMode), true);
-                        running |= waiting;
-                    }
-                }
-                long threshold = LyricSecondaryLayoutPolicy.secondaryThresholdMillis(vocal);
-                running |= line.vocalLayout.isRunning(now) || line.vocalAppearance.isRunning(now)
-                        || (!suppressForScrub && !appleSecondaryMotion && useMotion && playbackAdvancing && singing
-                            && vocal != null && position < threshold);
-            }
-            return running;
-        }
-
-        private float focusLayoutAmount(WordLine line) {
-            return line == null ? 0f : line.secondaryLayout.value(lyricAnimationTimeMillis());
-        }
-
-        float waitingDotsLayoutAmount(WordLine line) {
-            if (line == null || !line.isWaitingDots) {
-                return 1f;
-            }
-            if (!line.waitingDotsLayoutInitialized) {
-                LockscreenLyricsModule module = zhiInstance;
-                long position = module == null ? -1L : module.estimatePlaybackPositionMillis();
-                boolean animatedDots = !aodLowFrameRateMode
-                        && LyricMotionPolicy.animate(
-                                uiConfig.motionMode,
-                                false,
-                                android.animation.ValueAnimator.areAnimatorsEnabled());
-                float initial = position >= 0L
-                        && LyricWaitingDotsPolicy.shouldExpandWaitingDotsLayout(
-                                line, position, animatedDots)
-                        ? 1f : 0f;
-                line.waitingDotsLayout.reset(initial);
-                line.waitingDotsLayoutInitialized = true;
-                return initial;
-            }
-            return Math.max(0f, Math.min(1f, line.waitingDotsLayout.value(lyricAnimationTimeMillis())));
-        }
-
-        String renderableTranslationForLine(WordLine line) {
-            return resolveRenderableTranslation(line);
-        }
-
-        int estimateExpandedWaitingDotsHeight(TextView textView) {
-            if (textView == null) {
-                return 0;
-            }
-            float mainSize = sp(textView.getContext(), LyricUiLayoutPolicy.mainTextSizeSp(uiConfig, true));
-            return Math.max(1, Math.round(LyricWaitingDotsPolicy.rowHeight(mainSize, 0f)));
-        }
-
-        private float rowTranslationAmount(WordLine line, float enabledAmount) {
-            return LyricSecondaryLayoutPolicy.translationAmount(
-                    uiConfig.translationDisplayMode == LyricUiConfig.TRANSLATION_ALL_LINES,
-                    enabledAmount, focusLayoutAmount(line));
-        }
-
-        private float secondaryTranslationAmount(WordLine line, float enabledAmount) {
-            return line == null || line.secondaryLine == null
-                    || LyricAuxiliaryTextPolicy.translation(line.secondaryLine).isEmpty()
-                    ? 0f : rowTranslationAmount(line, enabledAmount);
-        }
-
-        private float secondaryTextRatio() {
-            return uiConfig.secondaryFontRatioPercent / 100f;
-        }
-
-        private float secondaryTranslationHeight() {
-            secondaryTranslationGeometryPaint.set(translationPaint);
-            secondaryTranslationGeometryPaint.setTextSize(translationPaint.getTextSize() * secondaryTextRatio());
-            secondaryTranslationGeometryPaint.getFontMetrics(secondaryTranslationFontMetrics);
-            return LyricUiLayoutPolicy.fontOuterHeight(
-                    secondaryTranslationFontMetrics.top, secondaryTranslationFontMetrics.bottom);
-        }
-
-        private void setTranslationTextSize(float size) {
-            translationPaint.setTextSize(size);
-            translationActivePaint.setTextSize(size);
-            translationFeatherPaint.setTextSize(size);
-        }
-
-        synchronized void armModelSwitchReveal() {
-            modelSwitchRevealStartedAtMs = lyricAnimationTimeMillis();
-        }
-
-        synchronized void cancelModelSwitchReveal() {
-            modelSwitchRevealStartedAtMs = -1L;
-        }
-
-        synchronized void setTranslationEnabled(boolean enabled) {
-            if (aodLowFrameRateMode || uiConfig.motionMode == LyricUiConfig.MOTION_OFF
-                    || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                setTranslationEnabledImmediately(enabled);
-                return;
-            }
-            if (translationAnimationTargetAmount == (enabled ? 1f : 0f)) return;
-            long now = lyricAnimationTimeMillis();
-            float currentAmount = resolveTranslationAmount(now);
-            translationAnimationStartAmount = currentAmount;
-            translationLayoutAmount = currentAmount;
-            translationAnimationTargetAmount = enabled ? 1f : 0f;
-            translationAnimationStartedAtMs =
-                    Math.abs(currentAmount - translationAnimationTargetAmount) < 0.001f
-                            ? -1L
-                            : now;
-        }
-
-        synchronized void setTranslationEnabledImmediately(boolean enabled) {
-            translationAnimationStartAmount = enabled ? 1f : 0f;
-            translationAnimationTargetAmount = translationAnimationStartAmount;
-            translationLayoutAmount = translationAnimationStartAmount;
-            translationAnimationStartedAtMs = -1L;
-        }
-
-        void setStyleOptions(
-                boolean scrollScaleEnabled,
-                boolean inactiveBlurEnabled,
-                boolean lineTimedProgressEnabled,
-                boolean translationProgressEnabled) {
-            this.scrollScaleEnabled = scrollScaleEnabled;
-            this.inactiveBlurEnabled = inactiveBlurEnabled;
-            this.lineTimedProgressEnabled = lineTimedProgressEnabled;
-            this.translationProgressEnabled = translationProgressEnabled;
-        }
-
-        void setConfig(LyricUiConfig config) {
-            if (config == null || config.equals(uiConfig)) return;
-            LyricUiConfig previous = uiConfig;
-            uiConfig = config;
-            palette = LyricUiPalette.from(config);
-            if (!config.primaryColor.equals(previous.primaryColor)) {
-                activeFeatherShader = null;
-                activeFeatherPrimaryColor = null;
-            }
-            scrollScaleEnabled = config.scaleEnabled;
-            inactiveBlurEnabled = config.blurEnabled;
-            lineTimedProgressEnabled = config.lineTimedProgressEnabled;
-            translationProgressEnabled = config.translationProgressEnabled;
-            charLiftEnabled = config.charLiftEnabled;
-            charLiftStrengthPercent = config.charLiftStrengthPercent;
-            clearGlowCache();
-            if (isLyricLayoutDiagnosticsEnabled()) {
-                StructuredBridgeLog.info(
-                        BridgeDebugArea.RENDERER,
-                        BridgeEvents.RENDER_STATE_CHANGED,
-                        "Updated lyric renderer config"
-                        + " | previousAlignment=" + previous.alignment
-                        + ", alignment=" + config.alignment
-                        + ", fontSp10=" + config.mainFontTenthsSp
-                        + ", lineSpacingDp10=" + config.lineSpacingTenthsDp
-                        + ", wrappedLineSpacingDp10="
-                        + config.wrappedLineSpacingTenthsDp);
-            }
-        }
-
-        void setForceOfficialSlotHeight(boolean forceOfficialSlotHeight) {
-            this.forceOfficialSlotHeight = forceOfficialSlotHeight;
-        }
-
-        void setPlaybackAdvancing(boolean advancing) {
-            playbackAdvancing = advancing;
-        }
-
-        void setAodLowFrameRateMode(boolean aodLowFrameRateMode) {
-            if (this.aodLowFrameRateMode == aodLowFrameRateMode) {
-                return;
-            }
-            this.aodLowFrameRateMode = aodLowFrameRateMode;
-            wakeTransition.setAod(aodLowFrameRateMode);
-        }
-
-        synchronized void finishTranslationLayoutChange() {
-            translationAnimationStartAmount = translationAnimationTargetAmount;
-            translationLayoutAmount = translationAnimationTargetAmount;
-            translationAnimationStartedAtMs = -1L;
-        }
-
-        synchronized boolean advanceTranslationLayoutAnimation() {
-            translationLayoutAmount = resolveTranslationAmount(lyricAnimationTimeMillis());
-            return translationAnimationStartedAtMs >= 0L;
-        }
-
-        private synchronized float currentTranslationLayoutAmount() {
-            return translationLayoutAmount;
-        }
-
-        boolean applySlotHeight(TextView textView, WordLine line) {
-            return applySlotHeight(textView, line, false);
-        }
-
-        boolean applySlotHeight(TextView textView, WordLine line, boolean forceOfficialSlotHeight) {
-            int height = resolveSlotHeight(
-                    textView,
-                    line,
-                    resolveRenderableTranslation(line),
-                    forceOfficialSlotHeight);
-            if (height > 0 || (line != null && line.isWaitingDots)) {
-                boolean changed = setOfficialLyricSlotHeight(textView, height, line != null && line.isWaitingDots);
-                if (line != null && !line.isWaitingDots) {
-                    line.appliedSecondaryAmount = (line.secondaryLine != null
-                            && !TextUtils.isEmpty(line.secondaryLine.text))
-                            ? Math.max(0f, Math.min(1f, line.vocalLayout.value(lyricAnimationTimeMillis())))
-                            : 0f;
-                }
-                return changed;
-            }
-            return false;
-        }
-
-        void draw(Canvas canvas, TextView textView, DrawFrame frame) {
-            WordLine line = frame.line;
-            long sampleTime = lyricAnimationTimeMillis();
-            SampledPosition sampled = sampledPositions.get(line);
-            if (sampled == null) {
-                sampled = new SampledPosition();
-                sampledPositions.put(line, sampled);
-            }
-            boolean scrubActive = zhiInstance != null
-                    && (zhiInstance.isLyricScrubOrCommitActive()
-                            || zhiInstance.isPostSeekPhaseLocking());
-            if (sampled.time != sampleTime
-                    || Math.abs(frame.position - sampled.position) > 500L
-                    || (scrubActive && frame.position != sampled.position)) {
-                sampled.time = sampleTime;
-                sampled.position = frame.position;
-                sampled.glow = frame.glowPosition;
-            }
-            long position = sampled.position;
-            long glowPosition = sampled.glow;
-            if (canvas == null || textView == null || line == null || TextUtils.isEmpty(line.text)) {
-                return;
-            }
-            if (textView.getWidth() <= 0 || textView.getHeight() <= 0) {
-                return;
-            }
-            drawingAlignment = LyricSecondaryLayoutPolicy.alignment(uiConfig.alignment, line.sourceAlignment);
-            if (lastLine != line) {
-                lastLine = line;
-                lineChangeElapsedMs = lyricAnimationTimeMillis();
-            }
-
-            String text = line.text;
-            int leftPadding = textView.getPaddingLeft();
-            int rightPadding = textView.getPaddingRight();
-            float availableWidth = textView.getWidth() - leftPadding - rightPadding;
-            if (availableWidth <= 1f) {
-                return;
-            }
-
-            String renderableTranslation = resolveRenderableTranslation(line);
-            boolean forceSlotHeight = forceOfficialSlotHeight && (frame.active || frame.focused);
-            int fixedSlotHeight = resolveSlotHeight(
-                    textView,
-                    line,
-                    renderableTranslation,
-                    forceSlotHeight);
-            if (fixedSlotHeight <= 0) {
-                return;
-            }
-            // Binding/configuration and the shared translation-layout pass own row height.
-            // Mutating LayoutParams from onDraw can make RecyclerView relayout while the
-            // official SmoothScroller is settling, so drawing only consumes measured geometry.
-            float availableHeight = textView.getHeight();
-            if (availableHeight <= 0f) {
-                return;
-            }
-            if ((line.isWaitingDots
-                    || (line.secondaryLine != null && !TextUtils.isEmpty(line.secondaryLine.text)))
-                    && Math.abs(availableHeight - fixedSlotHeight) > 1f
-                    && !aodLowFrameRateMode
-                    && textView.isLaidOut()
-                    && !textView.isLayoutRequested()) {
-                LockscreenLyricsModule module = zhiInstance;
-                if (module != null) {
-                    module.requestSecondaryLyricLayoutRefresh();
-                }
-            }
-            boolean effectiveScrollScaleEnabled = scrollScaleEnabled;
-            mainProgressAodAmount = 0f;
-            // Advance custom opacity/blur state, but leave physical row scaling to the vendor
-            // LyricsRecyclerView. Applying a second Canvas scale made the active row disagree with
-            // the RecyclerView's n/animation state during page cross-fades and long seeks.
-            resolveOfficialRowVisualState(textView, line, frame);
-            drawBaseFade = resolveModelSwitchRevealAmount() * rowVisualFade;
-            // Hidden holders still prepare their display lists. Only a visible focus/active
-            // holder may advance the shared wake clock, so surface handoff cannot consume it.
-            boolean wakeFrameVisible = textView.getWindowVisibility() == View.VISIBLE
-                    && isEffectivelyVisible(textView);
-            if (frame.active || frame.focused
-                    || (line.aodVisualFocused && wakeTransition.amount() > 0f)) {
-                LockscreenLyricsModule module = zhiInstance;
-                if (wakeFrameVisible || module == null || !module.hasEffectivelyVisibleLyricSurface(null)) {
-                    wakeTransition.sample(lyricAnimationTimeMillis(), wakeFrameVisible,
-                            uiConfig.motionMode != LyricUiConfig.MOTION_OFF
-                                    && android.animation.ValueAnimator.areAnimatorsEnabled());
-                }
-                frameAodAmount = wakeTransition.amount();
-            } else {
-                frameAodAmount = wakeTransition.amount();
-            }
-            if (aodLowFrameRateMode) line.aodVisualFocused = frame.focused;
-            if (line.isWaitingDots) {
-                try {
-                    drawWaitingDotsRow(
-                            canvas,
-                            textView,
-                            frame,
-                            line,
-                            position,
-                            wakeFrameVisible,
-                            availableWidth,
-                            availableHeight);
-                } finally {
-                    drawBaseFade = 1f;
-                }
-                return;
-            }
-            rowBrightActive = frame.active || line.highlightExit.isExiting();
-            float brightActivation = line.highlightExit.highlightAmount();
-            rowBrightInkAmount = rowBrightActive ? brightActivation : 0f;
-            rowWakeActivation = LyricWakeRowPolicy.activation(
-                    line.aodVisualFocused, rowBrightActive, frameAodAmount, brightActivation);
-            rowWakeFillAmount = LyricWakeRowPolicy.fillAmount(
-                    line.aodVisualFocused, rowBrightActive, frameAodAmount, brightActivation);
-            boolean visualActiveLine = aodLowFrameRateMode ? frame.focused
-                    : rowBrightActive || (line.aodVisualFocused && frameAodAmount > 0f);
-            float aodLineFillAmount = visualActiveLine
-                    ? resolveAodProgressToLineAmount(line)
-                    : 1f;
-
-            float translationAmount = TextUtils.isEmpty(renderableTranslation)
-                    ? 0f
-                    : rowTranslationAmount(line, resolveTranslationAmount());
-            float translationLayoutAmount = TextUtils.isEmpty(renderableTranslation)
-                    ? 0f
-                    : rowTranslationAmount(line, currentTranslationLayoutAmount());
-            boolean hasSecondaryText = line.secondaryLine != null
-                    && !TextUtils.isEmpty(line.secondaryLine.text);
-            boolean compactSlot = !scrollScaleEnabled
-                    && !hasSecondaryText
-                    && TextUtils.isEmpty(renderableTranslation)
-                    && isCompactLyricSlot(textView, availableHeight);
-            boolean untranslatedLayout = TextUtils.isEmpty(renderableTranslation) && !hasSecondaryText;
-            configurePaints(textView, untranslatedLayout);
-            float focusAmount = resolveFocusAmount(
-                    line,
-                    visualActiveLine,
-                    frame.focused,
-                    frame.activeIndex,
-                    effectiveScrollScaleEnabled);
-            float appliedViewBlurRadius = resolveAppliedOfficialRowBlurRadius(textView, frame);
-            applyFocusedOfficialLyricViewEffects(
-                    textView,
-                    appliedViewBlurRadius,
-                    inactiveBlurEnabled && appliedViewBlurRadius > 0f);
-            boolean postSeekPhaseLocking = zhiInstance != null && zhiInstance.isPostSeekPhaseLocking();
-            if ((frame.focused && focusAmount < 1f)
-                    || (wakeFrameVisible && (frame.active || frame.focused
-                            || (line.aodVisualFocused && frameAodAmount > 0f)) && !aodLowFrameRateMode
-                            && (wakeTransition.isRunning() || wakeTransition.isArmed()))
-                    || (!aodLowFrameRateMode && (rowVisualAnimationRunning || postSeekPhaseLocking))) {
-                requestLyricAnimationFrame(textView);
-            }
-            applyFade(1f, focusAmount);
-            boolean lineAlreadySung = isLineAlreadySungForCharLift(
-                    frame.model,
-                    line,
-                    frame.lineIndex,
-                    frame.scaleActiveIndex,
-                    frame.active,
-                    position);
-            try {
-                if (compactSlot) {
-                    drawCompactLine(
-                            canvas,
-                            textView,
-                            frame.model,
-                            line,
-                            position,
-                            glowPosition,
-                            visualActiveLine,
-                            frame.active,
-                            lineAlreadySung,
-                            focusAmount,
-                            aodLineFillAmount,
-                            availableWidth,
-                            availableHeight);
-                    return;
-                }
-                drawLyricGroup(
-                        canvas,
-                        textView,
-                        frame.model,
-                        line,
-                        position,
-                        glowPosition,
-                        visualActiveLine,
-                        frame.active,
-                        lineAlreadySung,
-                        availableWidth,
-                        availableHeight,
-                        focusAmount,
-                        aodLineFillAmount,
-                        translationAmount,
-                        translationLayoutAmount,
-                        renderableTranslation);
-                drawBaseFade = 1f;
-                if (isTranslationAnimationRunning()
-                        || isModelSwitchRevealRunning()
-                        || (!aodLowFrameRateMode && rowVisualAnimationRunning)) {
-                    requestLyricAnimationFrame(textView);
-                }
-            } finally {
-                drawBaseFade = 1f;
-            }
-        }
-
-        private void drawWaitingDotsRow(
-                Canvas canvas,
-                TextView textView,
-                DrawFrame frame,
-                WordLine line,
-                long position,
-                boolean wakeFrameVisible,
-                float availableWidth,
-                float availableHeight) {
-            configurePaints(textView, true);
-            boolean visualActive = aodLowFrameRateMode
-                    ? frame.focused
-                    : frame.focused || (line.aodVisualFocused && frameAodAmount > 0f);
-            float focusAmount = resolveFocusAmount(
-                    line, visualActive, frame.focused, frame.activeIndex, scrollScaleEnabled);
-            float appliedViewBlurRadius = resolveAppliedOfficialRowBlurRadius(textView, frame);
-            applyFocusedOfficialLyricViewEffects(
-                    textView,
-                    appliedViewBlurRadius,
-                    inactiveBlurEnabled && appliedViewBlurRadius > 0f);
-            boolean playingAdvancing = zhiInstance != null && zhiInstance.isSecondaryPlaybackAdvancing();
-            boolean fullWaitingMotion = LyricMotionPolicy.fullMotion(uiConfig.motionMode)
-                    && !aodLowFrameRateMode && android.animation.ValueAnimator.areAnimatorsEnabled();
-            boolean postSeekPhaseLocking = zhiInstance != null && zhiInstance.isPostSeekPhaseLocking();
-            if ((frame.focused && focusAmount < 1f)
-                    || (!aodLowFrameRateMode && (rowVisualAnimationRunning
-                            || postSeekPhaseLocking
-                            || (wakeFrameVisible && (frame.focused
-                                    || (line.aodVisualFocused && frameAodAmount > 0f))
-                                    && (wakeTransition.isRunning() || wakeTransition.isArmed()))
-                            || LyricWaitingDotsPolicy.shouldAnimate(
-                                    line, position, playingAdvancing, fullWaitingMotion)))) {
-                requestLyricAnimationFrame(textView);
-            }
-            LyricWaitingDotsPolicy.DotFrameState dotState = LyricWaitingDotsPolicy.evaluateDots(
-                    line.timeMillis,
-                    line.endTimeMillis,
-                    position,
-                    fullWaitingMotion,
-                    playingAdvancing);
-            if (!dotState.anyVisible) {
-                return;
-            }
-            float mainSize = sp(textView.getContext(), LyricUiLayoutPolicy.mainTextSizeSp(uiConfig, true));
-            float size = LyricWaitingDotsPolicy.boundedTextSize(mainSize, availableWidth);
-            float baseRadius = size * (LyricWaitingDotsPolicy.DOT_DIAMETER_EM * 0.5f);
-            float centerY = availableHeight * 0.5f;
-            boolean rtl = textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-            float groupScale = dotState.groupScale;
-            float groupPivotX = LyricWaitingDotsPolicy.groupCenterX(
-                    drawingAlignment,
-                    rtl,
-                    textView.getPaddingLeft(),
-                    availableWidth,
-                    size);
-            int save = canvas.save();
-            try {
-                // Scale the entire 3-dot group uniformly around its center (matching Apple Music
-                // InstrumentalContentLayer breathing & exit gather/shrink, where dots and gaps
-                // expand/contract together instead of each dot pulsing in place).
-                canvas.scale(groupScale, groupScale, groupPivotX, centerY);
-                for (int i = 0; i < LyricWaitingDotsPolicy.DOT_COUNT; i++) {
-                    float alpha = dotState.opacities[i] * drawBaseFade;
-                    if (alpha <= 0.002f) {
-                        continue;
-                    }
-                    float centerX = LyricWaitingDotsPolicy.dotCenterX(
-                            i,
-                            drawingAlignment,
-                            rtl,
-                            textView.getPaddingLeft(),
-                            availableWidth,
-                            size);
-                    introDotPaint.setColor(scaleAlpha(palette.active, alpha));
-                    canvas.drawCircle(centerX, centerY, baseRadius, introDotPaint);
-                }
-            } finally {
-                canvas.restoreToCount(save);
-            }
-        }
-
-        private synchronized float resolveTranslationAmount() {
-            return resolveTranslationAmount(lyricAnimationTimeMillis());
-        }
-
-        private float resolveTranslationAmount(long now) {
-            if (aodLowFrameRateMode || uiConfig.motionMode == LyricUiConfig.MOTION_OFF
-                    || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                finishTranslationLayoutChange();
-                return translationAnimationTargetAmount;
-            }
-            if (translationAnimationStartedAtMs < 0L) {
-                return translationAnimationTargetAmount;
-            }
-            float rawProgress = Math.max(
-                    0f,
-                    Math.min(1f, (now - translationAnimationStartedAtMs)
-                            / (float) LyricMotionPolicy.scrollMillis(uiConfig.motionMode)));
-            if (rawProgress >= 1f) {
-                translationAnimationStartAmount = translationAnimationTargetAmount;
-                translationAnimationStartedAtMs = -1L;
-                return translationAnimationTargetAmount;
-            }
-            float eased = ZhiToolLyricMotion.easeOutCubic(rawProgress);
-            return translationAnimationStartAmount
-                    + (translationAnimationTargetAmount - translationAnimationStartAmount)
-                    * eased;
-        }
-
-        private synchronized String resolveRenderableTranslation(WordLine line) {
-            if (line == null) {
-                return "";
-            }
-            String translation = LyricAuxiliaryTextPolicy.translation(line);
-            long now = lyricAnimationTimeMillis();
-            if (!TextUtils.isEmpty(translation)) {
-                lastRenderableTranslationLineTimeMillis = line.timeMillis;
-                lastRenderableTranslationNormalizedText = line.normalizedText;
-                lastRenderableTranslationText = translation;
-                lastRenderableTranslationAtElapsedMs = now;
-                return translation;
-            }
-            if (line.advancedTranslationProvided || !nullToEmpty(line.romanization).isEmpty()) return "";
-            if (!TextUtils.isEmpty(line.normalizedText)
-                    && line.timeMillis == lastRenderableTranslationLineTimeMillis
-                    && line.normalizedText.equals(lastRenderableTranslationNormalizedText)
-                    && !TextUtils.isEmpty(lastRenderableTranslationText)
-                    && lastRenderableTranslationAtElapsedMs > 0L
-                    && now - lastRenderableTranslationAtElapsedMs
-                    <= TRANSLATION_TRANSIENT_MISS_GRACE_MS) {
-                return lastRenderableTranslationText;
-            }
-            return "";
-        }
-
-        private synchronized void clearRenderableTranslationCache() {
-            lastRenderableTranslationLineTimeMillis = Long.MIN_VALUE;
-            lastRenderableTranslationNormalizedText = "";
-            lastRenderableTranslationText = "";
-            lastRenderableTranslationAtElapsedMs = -1L;
-        }
-
-        private synchronized boolean isTranslationAnimationRunning() {
-            return translationAnimationStartedAtMs >= 0L;
-        }
-
-        private synchronized float resolveModelSwitchRevealAmount() {
-            if (aodLowFrameRateMode || uiConfig.motionMode == LyricUiConfig.MOTION_OFF
-                    || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                modelSwitchRevealStartedAtMs = -1L;
-                return 1f;
-            }
-            if (modelSwitchRevealStartedAtMs < 0L) {
-                return 1f;
-            }
-            long now = lyricAnimationTimeMillis();
-            float rawProgress = Math.max(
-                    0f,
-                    Math.min(1f, (now - modelSwitchRevealStartedAtMs)
-                            / (float) LyricMotionPolicy.songMillis(uiConfig.motionMode)));
-            if (rawProgress >= 1f) {
-                modelSwitchRevealStartedAtMs = -1L;
-                return 1f;
-            }
-            return MODEL_SWITCH_REVEAL_START_ALPHA
-                    + (1f - MODEL_SWITCH_REVEAL_START_ALPHA) * ZhiToolLyricMotion.easeOutCubic(rawProgress);
-        }
-
-        private synchronized boolean isModelSwitchRevealRunning() {
-            return modelSwitchRevealStartedAtMs >= 0L;
-        }
-
-        private float resolveFocusAmount(
-                WordLine line, boolean activeLine, boolean focusedLine,
-                int activeIndex, boolean effectiveScrollScaleEnabled) {
-            return line == null ? 0f : line.visualFocus.value(lyricAnimationTimeMillis());
-        }
-
-        private float resolveOfficialRowVisualState(TextView textView, WordLine line, DrawFrame frame) {
-            rowVisualFade = 1f;
-            rowVisualBlurRadius = 0f;
-            rowVisualAnimationRunning = false;
-            if (line == null || frame == null) return 1f;
-            long now = lyricAnimationTimeMillis();
-            sampleLyricViewport(textView, frame);
-            boolean animate = line.rowVisualScaleInitialized
-                    && textView != null
-                    && textView.isAttachedToWindow()
-                    && textView.getWindowVisibility() == View.VISIBLE
-                    // The native scale's 900 ms screen-settle gate does not own custom color/focus.
-                    && LyricMotionPolicy.animate(uiConfig.motionMode, aodLowFrameRateMode,
-                    android.animation.ValueAnimator.areAnimatorsEnabled());
-            boolean timedHighlight = !WordLyricRenderSupport.shouldUseTimestampHighlight(frame.model, line)
-                    && shouldDrawWordProgressForVisual(line, 0f);
-            long completionPosition = timedHighlight
-                    ? resolveCharLiftLineRevealEnd(frame.model, line) : frame.position;
-            boolean wasExiting = line.highlightExit.isExiting();
-            line.highlightExit.sample(frame.active, frame.position, now, animate,
-                    completionPosition, LyricMotionPolicy.focusMillis(uiConfig.motionMode));
-            if (!wasExiting && line.highlightExit.isExiting()) {
-                LyricAuxiliaryVisualPolicy.synchronizeExit(
-                        line, now, !LyricMotionPolicy.appleSecondaryMotion(uiConfig.secondaryMotionMode));
-            }
-            // Animate the focus change in time; sample spatial falloff directly from the
-            // full-screen viewport so it follows the native scroll without trailing it.
-            float fade = 1f;
-            if (!uiConfig.inactiveRowFadeEnabled) {
-                fade = 1f;
-            } else if (!frame.focused && !frame.active) {
-                fade = LyricVisualAlphaPolicy.inactiveRowFadeMultiplier(uiConfig);
-            }
-            float focus = frame.focused || frame.active ? 1f : 0f;
-            line.visualFade.retarget(fade, now, LyricMotionPolicy.scrollMillis(uiConfig.motionMode), animate);
-            line.visualFocus.retarget(focus, now, LyricMotionPolicy.focusMillis(uiConfig.motionMode), animate);
-            boolean scrubNeutralized = zhiInstance != null && zhiInstance.isLyricScrubScaleNeutralized();
-            float inactiveScale = LockscreenIntegrationPolicy.officialInactiveRowScale(
-                    uiConfig.scaleEnabled, uiConfig.inactiveScalePercent);
-            boolean rowScaleExpanded = !uiConfig.scaleEnabled
-                    || (!scrubNeutralized && (line.isWaitingDots
-                            ? frame.focused
-                            : (frame.active || frame.focused)));
-            float targetScale = rowScaleExpanded ? 1f : inactiveScale;
-            long scaleDuration = scrubNeutralized
-                    ? LyricScrubMotionController.TRACKING_BLUR_EXIT_MS
-                    : LyricMotionPolicy.focusMillis(uiConfig.motionMode);
-            if (!line.visualScaleInitialized) {
-                line.visualScale.reset(targetScale);
-                line.visualScaleInitialized = true;
-            } else {
-                line.visualScale.retargetFocus(
-                        targetScale,
-                        now,
-                        scaleDuration,
-                        animate,
-                        LyricMotionPolicy.appleMotion(uiConfig.motionMode));
-            }
-            float appliedScale = line.visualScale.value(now);
-            if (zhiInstance != null && zhiInstance.moduleOwnsOfficialRowScale() && textView != null) {
-                applyOfficialLyricScalePivot(textView);
-                if (Math.abs(textView.getScaleX() - appliedScale) > 0.0005f) {
-                    textView.setScaleX(appliedScale);
-                }
-                if (Math.abs(textView.getScaleY() - appliedScale) > 0.0005f) {
-                    textView.setScaleY(appliedScale);
-                }
-            }
-            line.rowVisualScaleInitialized = true;
-            line.rowVisualScaleActiveIndex = frame.scaleActiveIndex;
-            float spatialFade = viewportMotion.opacity(frame.active,
-                    uiConfig.inactiveRowFadeEnabled, 1f);
-            rowVisualFade = frame.active ? 1f
-                    : Math.max(0f, Math.min(1f, line.visualFade.value(now) * spatialFade));
-            float trackingBlurScale = zhiInstance == null
-                    ? 1f
-                    : zhiInstance.sampleScrubTrackingBlurFactor(now);
-            boolean trackingBlurAnimating = zhiInstance != null
-                    && zhiInstance.isScrubTrackingBlurAnimating(now);
-            rowVisualBlurRadius = frame.active ? 0f
-                    : viewportMotion.blurRadius(false, inactiveBlurEnabled,
-                    uiConfig.blurRadiusTenthsPx / 10f) * (1f - line.visualFocus.value(now))
-                    * trackingBlurScale;
-            rowVisualAnimationRunning = line.visualFade.isRunning(now)
-                    || line.visualFocus.isRunning(now)
-                    || line.visualScale.isRunning(now)
-                    || line.highlightExit.isExiting()
-                    || line.highlightExit.isEntering(now)
-                    || line.visualSecondary.isRunning(now)
-                    || line.secondaryLayout.isRunning(now)
-                    || line.vocalLayout.isRunning(now)
-                    || line.vocalAppearance.isRunning(now)
-                    || line.waitingDotsLayout.isRunning(now)
-                    || line.wrappedWindow.isAnimating(now)
-                    || line.translationMarquee.isAnimating(now)
-                    || (line.secondaryLine != null && (line.secondaryLine.wrappedWindow.isAnimating(now)
-                            || line.secondaryLine.translationMarquee.isAnimating(now)))
-                    || trackingBlurAnimating
-                    || viewportMoving;
-            return 1f;
-        }
-
-        private void sampleLyricViewport(TextView textView, DrawFrame frame) {
-            viewportMoving = false;
-            View recycler = findContainingLyricsRecyclerView(textView);
-            boolean cascadeMoving = false;
-            if (recycler instanceof ViewGroup) {
-                cascadeMoving = updateAppleLyricCascade(
-                        recycler,
-                        (ViewGroup) recycler,
-                        uiConfig.motionMode,
-                        aodLowFrameRateMode,
-                        lyricAnimationTimeMillis());
-            }
-            if (!(recycler instanceof ViewGroup)
-                    || !mapMainLyricBounds(textView, recycler, lyricRowBounds, false)
-                    || !mapMainLyricBounds(textView, recycler, lyricVisibleContentBounds, true)) {
-                LyricViewportMotionPolicy.resolve(Float.NaN, Float.NaN, Float.NaN,
-                        0f, 0f, 0f, viewportMotion);
-                viewportMoving = cascadeMoving;
-                return;
-            }
-            ViewGroup group = (ViewGroup) recycler;
-            boolean transientTransformOrClip =
-                    hasViewportTransformOrClip(recycler, lyricClipBoundsRect);
-            boolean localVisibleAvailable = !transientTransformOrClip
-                    && recycler.getLocalVisibleRect(lyricViewportRect);
-            if (!LyricViewportMotionPolicy.resolveViewportBounds(
-                    recycler.getHeight(),
-                    recycler.getPaddingTop(),
-                    recycler.getPaddingBottom(),
-                    group.getClipToPadding(),
-                    localVisibleAvailable,
-                    lyricViewportRect.top,
-                    lyricViewportRect.bottom,
-                    transientTransformOrClip,
-                    lyricViewportBounds)) {
-                LyricViewportMotionPolicy.resolve(Float.NaN, Float.NaN, Float.NaN,
-                        0f, 0f, 0f, viewportMotion);
-                viewportMoving = cascadeMoving;
-                return;
-            }
-            float viewportTop = lyricViewportBounds.top;
-            float viewportBottom = lyricViewportBounds.bottom;
-            float focusHeight = lyricRowBounds.height();
-            float focusCenter = viewportTop + focusHeight * 0.5f;
-            if (LyricsRecyclerFieldAccessor.isColorOs17Layout(recycler.getClass())) {
-                focusCenter = readIntField(recycler, "q", Math.round(viewportTop))
-                        + recycler.getPaddingTop()
-                        + lyricMainAnchorCenterInItem(textView);
-            }
-            for (int index = 0; index < group.getChildCount(); index++) {
-                View child = group.getChildAt(index);
-                if (readRecyclerChildPosition(recycler, child) == frame.scaleActiveIndex
-                        && mapMainLyricBounds(child, recycler, lyricFocusBounds, false)) {
-                    focusCenter = lyricFocusBounds.centerY();
-                    focusHeight = lyricFocusBounds.height();
-                    break;
-                }
-            }
-            LyricViewportMotionPolicy.resolveAnchored(lyricRowBounds.top, lyricRowBounds.bottom,
-                    lyricVisibleContentBounds.top, lyricVisibleContentBounds.bottom,
-                    focusCenter, focusHeight, viewportTop, viewportBottom, viewportMotion);
-            Object state = invokeNoArgByName(recycler, "getScrollState");
-            viewportMoving = (!aodLowFrameRateMode && state instanceof Number
-                    && ((Number) state).intValue() != 0) || cascadeMoving;
-        }
-
-        private static boolean hasViewportTransformOrClip(View recycler, Rect clipScratch) {
-            View current = recycler;
-            for (int depth = 0; current != null && depth < 32; depth++) {
-                boolean hasPartialClipBounds = current.getClipBounds(clipScratch)
-                        && (clipScratch.left > 0
-                        || clipScratch.top > 0
-                        || clipScratch.right < current.getWidth()
-                        || clipScratch.bottom < current.getHeight());
-                Matrix animationMatrix = current.getAnimationMatrix();
-                boolean hasAnimationMatrix = animationMatrix != null
-                        && !animationMatrix.isIdentity();
-                if (LyricViewportMotionPolicy.hasViewportTransformOrClip(
-                        current.getTranslationX(),
-                        current.getTranslationY(),
-                        current.getScaleX(),
-                        current.getScaleY(),
-                        current.getRotation(),
-                        current.getRotationX(),
-                        current.getRotationY(),
-                        hasPartialClipBounds,
-                        hasAnimationMatrix)) {
-                    return true;
-                }
-                current = current.getParent() instanceof View
-                        ? (View) current.getParent()
-                        : null;
-            }
-            return false;
-        }
-
-        private static boolean mapLyricBounds(View child, View recycler, RectF bounds) {
-            bounds.set(0f, 0f, child.getWidth(), child.getHeight());
-            return mapLocalLyricBounds(child, recycler, bounds);
-        }
-
-        private static boolean mapLocalLyricBounds(View child, View recycler, RectF bounds) {
-            View current = child;
-            for (int depth = 0; current != recycler && depth < 12; depth++) {
-                if (!(current.getParent() instanceof View)) return false;
-                View parent = (View) current.getParent();
-                current.getMatrix().mapRect(bounds);
-                bounds.offset(current.getLeft() - parent.getScrollX(),
-                        current.getTop() - parent.getScrollY());
-                current = parent;
-            }
-            return current == recycler;
-        }
-
-        private float resolveAppliedOfficialRowBlurRadius(TextView textView, DrawFrame frame) {
-            return rowVisualBlurRadius;
-        }
-
-        private void drawLyricGroup(
-                Canvas canvas,
-                TextView textView,
-                WordLyricModel model,
-                WordLine line,
-                long position,
-                long glowPosition,
-                boolean activeLine,
-                boolean sourceSelected,
-                boolean lineAlreadySung,
-                float availableWidth,
-                float availableHeight,
-                float focusAmount,
-                float aodLineFillAmount,
-                float translationAmount,
-                float translationLayoutAmount,
-                String renderableTranslation) {
-            LyricGroupDrawContext state = lyricGroupDrawContext;
-            if (!prepareLyricGroupDraw(
-                    textView,
-                    model,
-                    line,
-                    position,
-                    glowPosition,
-                    activeLine,
-                    availableWidth,
-                    availableHeight,
-                    focusAmount,
-                    aodLineFillAmount,
-                    translationAmount,
-                    translationLayoutAmount,
-                    renderableTranslation,
-                    state)) {
-                return;
-            }
-
-            state.liftSelected = sourceSelected;
-            state.lineAlreadySung = lineAlreadySung;
-            boolean mainOverflow = false;
-            for (int i = 0; i < drawLines.size(); i++) {
-                if (drawLines.get(i).width > state.availableWidth) {
-                    mainOverflow = true;
-                    break;
-                }
-            }
-            float revealTranslateY = 0f;
-            if (trackRevealStartedAtMs >= 0L) {
-                boolean animate = !aodLowFrameRateMode
-                        && uiConfig.motionMode != LyricUiConfig.MOTION_OFF
-                        && android.animation.ValueAnimator.areAnimatorsEnabled();
-                float progress = animate ? Math.min(1f, (lyricAnimationTimeMillis()
-                        - trackRevealStartedAtMs) / (float) LyricMotionPolicy.songMillis(uiConfig.motionMode)) : 1f;
-                if (progress < 1f) {
-                    revealTranslateY = dp(textView.getContext(), 24f)
-                            * (1f - ZhiToolLyricMotion.easeOutCubic(progress));
-                    requestLyricAnimationFrame(textView);
-                } else trackRevealStartedAtMs = -1L;
-            }
-            float viewWidth = textView.getWidth();
-            float viewHeight = textView.getHeight();
-            int mainSave = canvas.save();
-            try {
-                canvas.clipRect(
-                        mainOverflow ? textView.getPaddingLeft() : 0f,
-                        0f,
-                        mainOverflow ? viewWidth - textView.getPaddingRight() : viewWidth,
-                        viewHeight);
-                if (revealTranslateY != 0f) {
-                    canvas.translate(0f, revealTranslateY);
-                }
-                drawMainLyricPass(canvas, textView, state);
-            } finally {
-                canvas.restoreToCount(mainSave);
-            }
-            int auxSave = canvas.save();
-            try {
-                canvas.clipRect(
-                        textView.getPaddingLeft(),
-                        0f,
-                        viewWidth - textView.getPaddingRight(),
-                        viewHeight);
-                if (revealTranslateY != 0f) {
-                    canvas.translate(0f, revealTranslateY);
-                }
-                applyFade(1f, state.focusAmount);
-                drawRomanizationPass(canvas, textView, state);
-                drawTranslationPass(canvas, textView, state);
-                drawSecondaryPass(canvas, textView, state);
-            } finally {
-                canvas.restoreToCount(auxSave);
-            }
-        }
-
-        private boolean prepareLyricGroupDraw(
-                TextView textView,
-                WordLyricModel model,
-                WordLine line,
-                long position,
-                long glowPosition,
-                boolean activeLine,
-                float availableWidth,
-                float availableHeight,
-                float focusAmount,
-                float aodLineFillAmount,
-                float translationAmount,
-                float translationLayoutAmount,
-                String renderableTranslation,
-                LyricGroupDrawContext state) {
-            boolean sourceHasTranslation = !TextUtils.isEmpty(renderableTranslation);
-            boolean sourceHasSecondary = line.secondaryLine != null
-                    && !TextUtils.isEmpty(line.secondaryLine.text);
-            boolean untranslatedLayout = !sourceHasTranslation && !sourceHasSecondary;
-            String text = line.text;
-            buildDrawLines(line, text, availableWidth, false, untranslatedLayout);
-            if (drawLines.isEmpty()) {
-                return false;
-            }
-
-            boolean timestampHighlight = WordLyricRenderSupport.shouldUseTimestampHighlight(
-                    model,
-                    line);
-            boolean drawProgress = activeLine
-                    && !timestampHighlight
-                    && shouldDrawWordProgressForVisual(line, aodLineFillAmount);
-            float fullLineOverlayAmount = drawProgress
-                    ? aodLineFillAmount
-                    : 0f;
-            int wordIndex = drawProgress ? line.findWordIndex(position) : -1;
-            WordRange activeWord = wordIndex >= 0 && wordIndex < line.words.size()
-                    ? line.words.get(wordIndex)
-                    : null;
-            int glowWordIndex = drawProgress ? line.findWordIndex(glowPosition) : -1;
-            WordRange glowActiveWord =
-                    glowWordIndex >= 0 && glowWordIndex < line.words.size()
-                            ? line.words.get(glowWordIndex)
-                            : null;
-
-            long windowPosition = line.highlightExit.isExiting()
-                    ? line.highlightExit.renderPosition()
-                    : position;
-            WordRange windowActiveWord = activeWord;
-            if (line.highlightExit.isExiting() && drawProgress) {
-                int exitWordIndex = line.findWordIndex(windowPosition);
-                if (exitWordIndex >= 0 && exitWordIndex < line.words.size()) {
-                    windowActiveWord = line.words.get(exitWordIndex);
-                }
-            }
-
-            LyricWrappedWindowMotion.Sample lineWindow = resolveMainLineWindow(
-                    model, line, windowActiveWord, activeLine, availableWidth, windowPosition);
-            int visibleMainLineCount = LyricUiLayoutPolicy.visibleMainLineCount(
-                    drawLines.size(),
-                    visibleMainDrawLines(line));
-
-            inactivePaint.getFontMetrics(mainFontMetrics);
-            Paint.FontMetrics mainMetrics = mainFontMetrics;
-            float lineHeight = mainMetrics.descent - mainMetrics.ascent;
-            float lineGap = visibleMainLineCount > 1
-                    ? LyricUiLayoutPolicy.addWrappedLineSpacing(
-                            dp(textView.getContext(), WRAPPED_LINE_BASE_GAP_DP),
-                            dp(
-                                    textView.getContext(),
-                                    LyricUiLayoutPolicy.wrappedLineSpacingTenthsDp(uiConfig)
-                                            / 10f))
-                    : 0f;
-            float translationGap = sourceHasTranslation
-                    ? dp(textView.getContext(), 2f)
-                    : 0f;
-            translationPaint.getFontMetrics(translationFontMetrics);
-            Paint.FontMetrics translationMetrics = translationFontMetrics;
-            float mainHeight = LyricUiLayoutPolicy.mainTextBlockHeight(
-                    mainMetrics.top,
-                    mainMetrics.ascent,
-                    mainMetrics.descent,
-                    mainMetrics.bottom,
-                    visibleMainLineCount,
-                    lineGap);
-            float translationHeight = sourceHasTranslation
-                    ? LyricUiLayoutPolicy.fontOuterHeight(
-                            translationMetrics.top,
-                            translationMetrics.bottom)
-                    : 0f;
-            float secondaryAmount = line.secondaryLine == null ? 0f
-                    : Math.max(0f, Math.min(1f, line.vocalLayout.value(lyricAnimationTimeMillis())));
-            float secondaryHeight = secondaryTextBlockHeight(textView, line.secondaryLine, availableWidth);
-            int secondaryLineCount = line.secondaryLine == null ? 0
-                    : LyricUiLayoutPolicy.visibleMainLineCount(
-                            secondaryDrawLines.size(), visibleMainDrawLines(line.secondaryLine));
-            float secondaryGap = line.secondaryLine == null ? 0f : dp(textView.getContext(), 2f);
-            float secondaryTranslationAmount = secondaryTranslationAmount(
-                    line, currentTranslationLayoutAmount());
-            float secondaryTranslationHeight = secondaryTranslationAmount > 0f
-                    ? secondaryTranslationHeight() : 0f;
-            float secondaryTranslationGap = secondaryGap * secondaryTextRatio();
-            boolean secondaryAboveMain = LyricSecondaryLayoutPolicy.isSecondaryAboveMain(line);
-            float secondaryRomanizationHeight = romanizationHeight(textView, line.secondaryLine, availableWidth, true);
-            float secondaryBlockSpan = (line.secondaryLine == null || TextUtils.isEmpty(line.secondaryLine.text))
-                    ? 0f
-                    : (secondaryHeight + secondaryRomanizationHeight
-                            + (secondaryTranslationAmount > 0f
-                                    ? (secondaryTranslationGap + secondaryTranslationHeight) * secondaryTranslationAmount
-                                    : 0f));
-            float baseTop = LyricMainAnchorPolicy.mainTop(mainHeight, line.slotHeightCollapsedValue);
-            float mainRomanizationHeight = romanizationHeight(textView, line, availableWidth, false);
-            float rawAboveOffset = secondaryAboveMain
-                    ? (secondaryGap + secondaryBlockSpan) * secondaryAmount
-                    : 0f;
-            float nonSecondaryRequiredHeight = baseTop + mainHeight + mainRomanizationHeight
-                    + (sourceHasTranslation
-                            ? (translationGap + translationHeight) * translationLayoutAmount
-                            : 0f);
-            float effectiveAboveOffset = LyricSecondaryLayoutPolicy.effectiveAboveMainOffset(
-                    rawAboveOffset, availableHeight, nonSecondaryRequiredHeight);
-            float top = LyricSecondaryLayoutPolicy.mainTopWithSecondaryAbove(
-                    baseTop, secondaryAboveMain, effectiveAboveOffset);
-
-            state.model = model;
-            state.line = line;
-            state.text = text;
-            state.renderableTranslation = renderableTranslation;
-            state.activeWord = activeWord;
-            state.glowActiveWord = glowActiveWord;
-            state.lineWindow = lineWindow;
-            state.position = position;
-            state.glowPosition = glowPosition;
-            state.auxiliaryPosition = LyricAuxiliaryVisualPolicy.renderPosition(line, position);
-            float auxiliaryBright = Math.min(rowBrightInkAmount,
-                    LyricAuxiliaryVisualPolicy.highlightAmount(line, rowBrightActive, focusAmount));
-            state.auxiliaryProgress = (1f - frameAodAmount) * auxiliaryBright;
-            state.auxiliaryHighlight = (line.aodVisualFocused ? frameAodAmount : 0f)
-                    + state.auxiliaryProgress;
-            state.activeLine = activeLine;
-            state.drawProgress = drawProgress;
-            state.hasTranslation = translationAmount > 0.001f && sourceHasTranslation;
-            state.wordIndex = wordIndex;
-            state.glowWordIndex = glowWordIndex;
-            state.visibleMainLineCount = visibleMainLineCount;
-            state.availableWidth = availableWidth;
-            state.focusAmount = focusAmount;
-            state.fullLineOverlayAmount = fullLineOverlayAmount;
-            state.baseTop = baseTop;
-            state.top = top;
-            state.secondaryAboveMain = secondaryAboveMain;
-            state.mainHeight = mainHeight;
-            state.romanizationHeight = mainRomanizationHeight;
-            state.secondaryRomanizationHeight = secondaryRomanizationHeight;
-            state.y = top - LyricUiLayoutPolicy.outwardFontTop(mainMetrics.top);
-            state.lineHeight = lineHeight;
-            state.lineGap = lineGap;
-            state.translationGap = translationGap;
-            state.translationMetricsTop = translationMetrics.top;
-            state.translationAmount = translationAmount;
-            state.translationLayoutAmount = translationLayoutAmount;
-            state.translationHeight = translationHeight;
-            state.secondaryAmount = secondaryAmount;
-            state.secondaryGap = secondaryGap;
-            state.secondaryHeight = secondaryHeight;
-            state.secondaryLineCount = secondaryLineCount;
-            state.secondaryMetricsTop = secondaryFontMetrics.top;
-            state.secondaryLineHeight = secondaryFontMetrics.descent - secondaryFontMetrics.ascent;
-            state.secondaryLineGap = secondaryWrappedLineGap(textView.getContext(), secondaryLineCount);
-            state.secondaryTranslationAmount = secondaryTranslationAmount;
-            state.secondaryTranslationHeight = secondaryTranslationHeight;
-            state.secondaryTranslationGap = secondaryTranslationGap;
-            state.secondaryTranslationMetricsTop = secondaryTranslationFontMetrics.top;
-            return true;
-        }
-
-        private void drawMainLyricPass(
-                Canvas canvas,
-                TextView textView,
-                LyricGroupDrawContext state) {
-            LyricWrappedWindowMotion.Sample lineWindow = state.lineWindow;
-            if (lineWindow != null && lineWindow.animating) {
-                if (lineWindow.mode == LyricWrappedWindowMotion.MODE_LEGACY_CROSSFADE) {
-                    float slide = dp(textView.getContext(), LyricWrappedWindowMotion.LEGACY_SLIDE_DP);
-                    float direction =
-                            lineWindow.currentStart >= lineWindow.previousStart ? 1f : -1f;
-                    drawMainLineWindow(
-                            canvas,
-                            textView,
-                            state.model,
-                            state.line,
-                            state.text,
-                            state.activeWord,
-                            state.wordIndex,
-                            state.glowActiveWord,
-                            state.glowWordIndex,
-                            state.y - direction * slide * lineWindow.progress,
-                            state.lineHeight,
-                            state.lineGap,
-                            state.availableWidth,
-                            state.position,
-                            state.glowPosition,
-                            state.activeLine,
-                            state.liftSelected,
-                            state.lineAlreadySung,
-                            state.drawProgress,
-                            state.fullLineOverlayAmount,
-                            lineWindow.previousStart,
-                            lineWindow.visibleCount,
-                            state.focusAmount,
-                            lineWindow.outgoingAlpha);
-                    drawMainLineWindow(
-                            canvas,
-                            textView,
-                            state.model,
-                            state.line,
-                            state.text,
-                            state.activeWord,
-                            state.wordIndex,
-                            state.glowActiveWord,
-                            state.glowWordIndex,
-                            state.y + direction * slide * (1f - lineWindow.progress),
-                            state.lineHeight,
-                            state.lineGap,
-                            state.availableWidth,
-                            state.position,
-                            state.glowPosition,
-                            state.activeLine,
-                            state.liftSelected,
-                            state.lineAlreadySung,
-                            state.drawProgress,
-                            state.fullLineOverlayAmount,
-                            lineWindow.currentStart,
-                            lineWindow.visibleCount,
-                            state.focusAmount,
-                            lineWindow.incomingAlpha);
-                    requestLyricAnimationFrame(textView);
-                    return;
-                }
-                float viewHeight = textView.getHeight();
-                boolean hasAboveContent = state.secondaryAboveMain && state.secondaryAmount > 0.001f;
-                boolean hasBelowContent = state.hasTranslation
-                        || state.romanizationHeight > 0f
-                        || (!state.secondaryAboveMain && state.secondaryAmount > 0.001f);
-                float clipTop = hasAboveContent
-                        ? state.top
-                        : Math.max(0f, state.top - dp(textView.getContext(), 4f));
-                float clipBottom = hasBelowContent
-                        ? Math.min(viewHeight, state.top + state.mainHeight + dp(textView.getContext(), 1f))
-                        : Math.min(viewHeight, state.top + state.mainHeight + dp(textView.getContext(), 4f));
-                int windowClipSave = canvas.save();
-                try {
-                    if (clipBottom > clipTop) {
-                        canvas.clipRect(0f, clipTop, textView.getWidth(), clipBottom);
-                    }
-                    if (lineWindow.mode == LyricWrappedWindowMotion.MODE_CONTINUOUS_SCROLL) {
-                        drawMainLineContinuousWindow(
-                                canvas,
-                                textView,
-                                state.model,
-                                state.line,
-                                state.text,
-                                state.activeWord,
-                                state.wordIndex,
-                                state.glowActiveWord,
-                                state.glowWordIndex,
-                                state.y,
-                                state.lineHeight,
-                                state.lineGap,
-                                state.availableWidth,
-                                state.position,
-                                state.glowPosition,
-                                state.activeLine,
-                                state.liftSelected,
-                                state.lineAlreadySung,
-                                state.drawProgress,
-                                state.fullLineOverlayAmount,
-                                lineWindow.continuousOffset,
-                                lineWindow.visibleCount,
-                                state.focusAmount);
-                    } else {
-                        float rowStep = state.lineHeight + state.lineGap;
-                        float slide = LyricWrappedWindowMotion.crossfadeTravelPx(rowStep);
-                        float direction =
-                                lineWindow.currentStart >= lineWindow.previousStart ? 1f : -1f;
-                        drawMainLineWindow(
-                                canvas,
-                                textView,
-                                state.model,
-                                state.line,
-                                state.text,
-                                state.activeWord,
-                                state.wordIndex,
-                                state.glowActiveWord,
-                                state.glowWordIndex,
-                                state.y - direction * slide * lineWindow.progress,
-                                state.lineHeight,
-                                state.lineGap,
-                                state.availableWidth,
-                                state.position,
-                                state.glowPosition,
-                                state.activeLine,
-                                state.liftSelected,
-                                state.lineAlreadySung,
-                                state.drawProgress,
-                                state.fullLineOverlayAmount,
-                                lineWindow.previousStart,
-                                lineWindow.visibleCount,
-                                state.focusAmount,
-                                lineWindow.outgoingAlpha);
-                        drawMainLineWindow(
-                                canvas,
-                                textView,
-                                state.model,
-                                state.line,
-                                state.text,
-                                state.activeWord,
-                                state.wordIndex,
-                                state.glowActiveWord,
-                                state.glowWordIndex,
-                                state.y + direction * slide * (1f - lineWindow.progress),
-                                state.lineHeight,
-                                state.lineGap,
-                                state.availableWidth,
-                                state.position,
-                                state.glowPosition,
-                                state.activeLine,
-                                state.liftSelected,
-                                state.lineAlreadySung,
-                                state.drawProgress,
-                                state.fullLineOverlayAmount,
-                                lineWindow.currentStart,
-                                lineWindow.visibleCount,
-                                state.focusAmount,
-                                lineWindow.incomingAlpha);
-                    }
-                } finally {
-                    canvas.restoreToCount(windowClipSave);
-                }
-                requestLyricAnimationFrame(textView);
-                return;
-            }
-
-            int windowStart = lineWindow == null ? 0 : lineWindow.currentStart;
-            drawMainLineWindow(
-                    canvas,
-                    textView,
-                    state.model,
-                    state.line,
-                    state.text,
-                    state.activeWord,
-                    state.wordIndex,
-                    state.glowActiveWord,
-                    state.glowWordIndex,
-                    state.y,
-                    state.lineHeight,
-                    state.lineGap,
-                    state.availableWidth,
-                    state.position,
-                    state.glowPosition,
-                    state.activeLine,
-                    state.liftSelected,
-                    state.lineAlreadySung,
-                    state.drawProgress,
-                    state.fullLineOverlayAmount,
-                    windowStart,
-                    state.visibleMainLineCount,
-                    state.focusAmount,
-                    1f);
-        }
-
-        private void drawTranslationPass(
-                Canvas canvas,
-                TextView textView,
-                LyricGroupDrawContext state) {
-            if (!state.hasTranslation) {
-                return;
-            }
-            boolean allTranslations = uiConfig.translationDisplayMode == LyricUiConfig.TRANSLATION_ALL_LINES;
-            float secondary = allTranslations ? 1f
-                    : state.line.visualSecondary.value(lyricAnimationTimeMillis());
-            if (secondary <= 0.001f) return;
-            float translationBaseline = state.top
-                    + state.mainHeight + state.romanizationHeight
-                    + state.translationGap
-                    - LyricUiLayoutPolicy.outwardFontTop(state.translationMetricsTop)
-                    + (allTranslations ? 0f : dp(textView.getContext(), TRANSLATION_TOGGLE_SLIDE_DP))
-                    * (1f - state.translationAmount);
-            int baseColor = auxiliaryBaseColor(state);
-            float baseAlpha = state.translationAmount * drawBaseFade * secondary;
-            float progressAlphaMultiplier = auxiliaryProgressAmount(state);
-            int secondarySave = canvas.save();
-            float secondaryScale = allTranslations || uiConfig.motionMode == LyricUiConfig.MOTION_REDUCED
-                    ? 1f : 0.5f + 0.5f * secondary;
-            boolean rtl = textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-            float contentLeft = textView.getPaddingLeft();
-            float contentRight = textView.getWidth() - textView.getPaddingRight();
-            float pivotX = drawingAlignment == LyricUiConfig.ALIGN_CENTER
-                    ? (contentLeft + contentRight) * 0.5f
-                    : drawingAlignment == LyricUiConfig.ALIGN_END
-                    ? (rtl ? contentLeft : contentRight)
-                    : (rtl ? contentRight : contentLeft);
-            canvas.scale(secondaryScale, secondaryScale, pivotX,
-                    translationBaseline + state.translationMetricsTop);
-            drawMarqueeTranslationLine(
-                    canvas,
-                    textView,
-                    state.model,
-                    state.line,
-                    state.renderableTranslation,
-                    translationBaseline,
-                    state.auxiliaryPosition,
-                    state.activeLine,
-                    state.availableWidth,
-                    baseColor,
-                    baseAlpha,
-                    progressAlphaMultiplier);
-            canvas.restoreToCount(secondarySave);
-        }
-
-        private void drawSecondaryPass(Canvas canvas, TextView textView, LyricGroupDrawContext state) {
-            WordLine secondary = state.line.secondaryLine;
-            if (secondary == null || TextUtils.isEmpty(secondary.text) || state.secondaryAmount <= 0.001f) return;
-            float rawAppearance = state.line.vocalAppearance.value(lyricAnimationTimeMillis());
-            if (rawAppearance <= 0.001f) return;
-            float appearance = Math.max(0f, Math.min(1f, rawAppearance));
-            float baseline = state.secondaryAboveMain
-                    ? state.baseTop - LyricUiLayoutPolicy.outwardFontTop(state.secondaryMetricsTop)
-                    : state.top + state.mainHeight + state.romanizationHeight
-                            + (state.translationGap + state.translationHeight) * state.translationLayoutAmount
-                            + state.secondaryGap - LyricUiLayoutPolicy.outwardFontTop(state.secondaryMetricsTop);
-            float mainTranslationSize = translationPaint.getTextSize();
-            setTranslationTextSize(inactivePaint.getTextSize() * secondaryTextRatio());
-            int save = canvas.save();
-            try {
-                if (state.secondaryAboveMain && state.secondaryAmount < 0.999f) {
-                    canvas.clipRect(
-                            0f,
-                            Math.min(0f, state.baseTop),
-                            textView.getWidth(),
-                            Math.max(0f, state.top));
-                }
-                boolean appleSecondaryMotion = LyricMotionPolicy.appleSecondaryMotion(uiConfig.secondaryMotionMode);
-                float scale = LyricSecondaryLayoutPolicy.secondaryScale(
-                        appleSecondaryMotion,
-                        uiConfig.motionMode == LyricUiConfig.MOTION_REDUCED,
-                        appearance);
-                canvas.scale(scale, scale, LyricUiLayoutPolicy.horizontalScalePivot(drawingAlignment,
-                        textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL,
-                        textView.getPaddingLeft(), state.availableWidth), baseline + state.secondaryMetricsTop);
-                drawSecondaryTextBlock(canvas, textView, state, secondary, baseline, appearance);
-                if (state.secondaryRomanizationHeight > 0f) {
-                    romanizationGeometryPaint.set(translationPaint);
-                    romanizationGeometryPaint.setTextSize(mainTranslationSize * secondaryTextRatio());
-                    LyricRomanizationLayout.Entry phonetic = romanizationLayouts.resolve(secondary,
-                            romanizationEnabled,romanizationGeometryPaint,state.availableWidth,drawingAlignment,
-                            textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
-                    if (phonetic != null) phonetic.draw(canvas,textView.getPaddingLeft(),
-                            baseline + LyricUiLayoutPolicy.outwardFontTop(state.secondaryMetricsTop)
-                                    + state.secondaryHeight + dp(textView.getContext(),2f),
-                            scaleAlpha(auxiliaryBaseColor(state),drawBaseFade * appearance));
-                }
-                // The vocal's translation is independent of its word-progress switch.
-                if (state.secondaryTranslationAmount > 0.001f) {
-                    String translated = LyricAuxiliaryTextPolicy.translation(secondary);
-                    float translatedAppearance = uiConfig.translationDisplayMode == LyricUiConfig.TRANSLATION_ALL_LINES
-                            ? 1f : state.line.visualSecondary.value(lyricAnimationTimeMillis());
-                    float alpha = drawBaseFade * appearance * state.secondaryTranslationAmount * translatedAppearance;
-                    int baseColor = auxiliaryBaseColor(state);
-                    float progressAlphaMultiplier = auxiliaryProgressAmount(state);
-                    float originalTextSize = translationPaint.getTextSize();
-                    setTranslationTextSize(originalTextSize * uiConfig.translationFontRatioPercent / 100f);
-                    try {
-                        float translatedBaseline = baseline
-                                + LyricUiLayoutPolicy.outwardFontTop(state.secondaryMetricsTop)
-                                + state.secondaryHeight + state.secondaryRomanizationHeight + state.secondaryTranslationGap
-                                - LyricUiLayoutPolicy.outwardFontTop(state.secondaryTranslationMetricsTop);
-                        drawMarqueeTranslationLine(canvas, textView, null, secondary, translated,
-                                translatedBaseline, state.auxiliaryPosition, state.activeLine,
-                                state.availableWidth, baseColor, alpha, progressAlphaMultiplier);
-                    } finally {
-                        setTranslationTextSize(originalTextSize);
-                    }
-                }
-            } finally {
-                setTranslationTextSize(mainTranslationSize);
-                canvas.restoreToCount(save);
-            }
-        }
-
-        private void drawSecondaryTextBlock(Canvas canvas, TextView textView,
-                LyricGroupDrawContext state, WordLine secondary, float baseline, float appearance) {
-            int count = state.secondaryLineCount;
-            if (count <= 0) return;
-            int clipSave = canvas.save();
-            try {
-                float top = baseline + LyricUiLayoutPolicy.outwardFontTop(state.secondaryMetricsTop);
-                canvas.clipRect(textView.getPaddingLeft(), top,
-                        textView.getWidth() - textView.getPaddingRight(), top + state.secondaryHeight);
-
-                    int target = LyricSecondaryWindowPolicy.targetStart(secondary, secondaryDrawLines,
-                            secondaryTextWidth, state.auxiliaryPosition, visibleMainDrawLines(secondary));
-                    LyricWrappedWindowMotion.Sample window = resolveLineWindow(secondary, secondaryDrawLines,
-                            secondaryLineWindow, state.activeLine, state.availableWidth, target);
-                    if (window.animating) {
-                        if (window.mode == LyricWrappedWindowMotion.MODE_CONTINUOUS_SCROLL) {
-                            drawSecondaryTextContinuousRows(canvas, textView, state, secondary, baseline,
-                                    window.continuousOffset, window.visibleCount, appearance);
-                        } else {
-                            float slide = window.mode == LyricWrappedWindowMotion.MODE_LEGACY_CROSSFADE
-                                    ? dp(textView.getContext(), LyricWrappedWindowMotion.LEGACY_SLIDE_DP)
-                                    : LyricWrappedWindowMotion.crossfadeTravelPx(
-                                            state.secondaryLineHeight + state.secondaryLineGap);
-                            float direction = window.currentStart >= window.previousStart ? 1f : -1f;
-                            drawSecondaryTextRows(canvas, textView, state, secondary,
-                                    baseline - direction * slide * window.progress,
-                                    window.previousStart, window.visibleCount,
-                                    appearance * window.outgoingAlpha);
-                            drawSecondaryTextRows(canvas, textView, state, secondary,
-                                    baseline + direction * slide * (1f - window.progress),
-                                    window.currentStart, window.visibleCount,
-                                    appearance * window.incomingAlpha);
-                        }
-                        requestLyricAnimationFrame(textView);
-                    } else {
-                        drawSecondaryTextRows(canvas, textView, state, secondary, baseline,
-                                window.currentStart, count, appearance);
-                    }
-
-                if (playbackAdvancing && state.activeLine && !aodLowFrameRateMode
-                        && state.position < secondary.endTimeMillis
-                        && (secondaryDrawLines.size() > count || uiConfig.secondaryProgressEnabled)) {
-                    requestLyricAnimationFrame(textView);
-                }
-            } finally {
-                canvas.restoreToCount(clipSave);
-            }
-        }
-
-        private void drawSecondaryTextContinuousRows(Canvas canvas, TextView textView,
-                LyricGroupDrawContext state, WordLine secondary, float baseline,
-                float continuousOffset, int visibleCount, float appearance) {
-            if (appearance <= 0.001f || visibleCount <= 0 || secondaryDrawLines.isEmpty()) return;
-            float rowStep = state.secondaryLineHeight + state.secondaryLineGap;
-            int firstRow = Math.max(0, (int) Math.floor(continuousOffset) - 1);
-            int lastRow = Math.min(secondaryDrawLines.size() - 1,
-                    (int) Math.ceil(continuousOffset) + visibleCount);
-            for (int i = firstRow; i <= lastRow; i++) {
-                float rowOffset = i - continuousOffset;
-                float rowAlpha = LyricWrappedWindowMotion.continuousRowAlpha(rowOffset, visibleCount);
-                if (rowAlpha <= 0.004f) continue;
-                float alpha = drawBaseFade * appearance * rowAlpha;
-                translationPaint.setColor(scaleAlpha(auxiliaryBaseColor(state), alpha));
-                translationActivePaint.setColor(scaleAlpha(palette.activeTranslationProgress,
-                        alpha * auxiliaryProgressAmount(state)));
-                translationFeatherPaint.setColor(translationActivePaint.getColor());
-                LyricDrawLine row = secondaryDrawLines.get(i);
-                float x = resolveTextX(textView, secondary.text, row.start, row.end,
-                        translationPaint, row.width, state.availableWidth);
-                float rowBaseline = baseline + rowOffset * rowStep;
-                canvas.drawText(secondary.text, row.start, row.end, x, rowBaseline, translationPaint);
-                if (state.activeLine && !aodLowFrameRateMode && uiConfig.secondaryProgressEnabled) {
-                    float reveal = LyricSecondaryWindowPolicy.rowRevealWidth(secondary,
-                            secondaryDrawLines, i, secondaryTextWidth, state.auxiliaryPosition);
-                    drawRevealedText(canvas, secondary.text, row.start, row.end, x, rowBaseline,
-                            row.width, reveal, translationActivePaint, translationFeatherPaint);
-                }
-            }
-        }
-
-        private void drawSecondaryTextRows(Canvas canvas, TextView textView,
-                LyricGroupDrawContext state, WordLine secondary, float baseline,
-                int startRow, int count, float appearance) {
-            if (appearance <= 0.001f) return;
-            float alpha = drawBaseFade * appearance;
-            translationPaint.setColor(scaleAlpha(auxiliaryBaseColor(state), alpha));
-            translationActivePaint.setColor(scaleAlpha(palette.activeTranslationProgress,
-                    alpha * auxiliaryProgressAmount(state)));
-            translationFeatherPaint.setColor(translationActivePaint.getColor());
-            int end = Math.min(secondaryDrawLines.size(), startRow + count);
-            for (int i = startRow; i < end; i++) {
-                LyricDrawLine row = secondaryDrawLines.get(i);
-                float x = resolveTextX(textView, secondary.text, row.start, row.end,
-                        translationPaint, row.width, state.availableWidth);
-                canvas.drawText(secondary.text, row.start, row.end, x, baseline, translationPaint);
-                if (state.activeLine && !aodLowFrameRateMode && uiConfig.secondaryProgressEnabled) {
-                    float reveal = LyricSecondaryWindowPolicy.rowRevealWidth(secondary,
-                            secondaryDrawLines, i, secondaryTextWidth, state.auxiliaryPosition);
-                    drawRevealedText(canvas, secondary.text, row.start, row.end, x, baseline,
-                            row.width, reveal, translationActivePaint, translationFeatherPaint);
-                }
-                baseline += state.secondaryLineHeight + state.secondaryLineGap;
-            }
-        }
-
-
-
-        private int auxiliaryBaseColor(LyricGroupDrawContext state) {
-            return LyricAuxiliaryVisualPolicy.baseColor(
-                    palette.inactiveTranslation, palette.activeTranslation, state.auxiliaryHighlight);
-        }
-
-        private float auxiliaryProgressAmount(LyricGroupDrawContext state) {
-            return state.auxiliaryProgress;
-        }
-
-
-        private void drawTranslationLine(
-                Canvas canvas,
-                TextView textView,
-                WordLyricModel model,
-                WordLine line,
-                String text,
-                float x,
-                float y,
-                long position,
-                boolean activeLine) {
-            canvas.drawText(text, x, y, translationPaint);
-            if (!activeLine
-                    || !shouldDrawTranslationProgress(line)
-                    || line == null
-                    || TextUtils.isEmpty(text)) {
-                return;
-            }
-            float width = translationPaint.measureText(text);
-            if (width <= 0f) {
-                return;
-            }
-            float progress = resolveTranslationRevealProgress(model, line, position);
-            float revealWidth = width * progress;
-            if (revealWidth <= 0f) {
-                if (progress < 1f && playbackAdvancing && !aodLowFrameRateMode) {
-                    requestLyricAnimationFrame(textView);
-                }
-                return;
-            }
-            drawProgressGlow(
-                    canvas,
-                    line,
-                    text,
-                    0,
-                    text.length(),
-                    x,
-                    y,
-                    width,
-                    revealWidth,
-                    translationActivePaint);
-            drawRevealedText(
-                    canvas,
-                    text,
-                    0,
-                    text.length(),
-                    x,
-                    y,
-                    width,
-                    revealWidth,
-                    translationActivePaint,
-                    translationFeatherPaint);
-            if (progress < 1f && playbackAdvancing && !aodLowFrameRateMode) {
-                requestLyricAnimationFrame(textView);
-            }
-        }
-
-        private boolean shouldDrawTranslationProgress(WordLine line) {
-            return !aodLowFrameRateMode
-                    && translationProgressEnabled
-                    && line != null;
-        }
-
-        private float resolveTranslationRevealProgress(
-                WordLyricModel model,
-                WordLine line,
-                long position) {
-            if (line == null) {
-                return 0f;
-            }
-            if (line.translationLine != null && line.translationLine != line) {
-                return resolveTranslationRevealProgress(null, line.translationLine, position);
-            }
-            if (line.timingMode == LyricTimingMode.LINE_TIMED && lineTimedProgressEnabled) {
-                return resolveLineElapsedProgress(model, line, position);
-            }
-            if (line.words == null || line.words.isEmpty() || TextUtils.isEmpty(line.text)) {
-                return resolveLineElapsedProgress(model, line, position);
-            }
-            if (WordLyricRenderSupport.shouldHoldWordTimedReveal(line, position)) {
-                return 0f;
-            }
-            int wordIndex = line.findWordIndex(position);
-            if (wordIndex < 0 || wordIndex >= line.words.size()) {
-                return resolveLineElapsedProgress(model, line, position);
-            }
-            if (wordIndex == line.words.size() - 1
-                    && position >= WordLyricRenderSupport.wordRevealEndMillis(model, line, wordIndex)) {
-                return 1f;
-            }
-            WordRange activeWord = line.words.get(wordIndex);
-            int activeStart = Math.max(0, Math.min(activeWord.start, line.text.length()));
-            int activeEnd = Math.max(activeStart, Math.min(activeWord.end, line.text.length()));
-            float fullWidth = inactivePaint.measureText(line.text);
-            if (fullWidth <= 0f || activeStart >= activeEnd) {
-                return resolveLineElapsedProgress(model, line, position);
-            }
-            float revealWidth = inactivePaint.measureText(line.text, 0, activeStart)
-                    + inactivePaint.measureText(line.text, activeStart, activeEnd)
-                    * WordLyricRenderSupport.wordRevealProgress(model, line, wordIndex, position);
-            return Math.max(0f, Math.min(1f, revealWidth / fullWidth));
-        }
-
-        private float resolveLineElapsedProgress(
-                WordLyricModel model,
-                WordLine line,
-                long position) {
-            if (line == null) {
-                return 0f;
-            }
-            long displayEndMillis = resolveLineDisplayEndMillis(model, line);
-            long duration = Math.max(1L, displayEndMillis - line.timeMillis);
-            return Math.max(
-                    0f,
-                    Math.min(1f, (position - line.timeMillis) / (float) duration));
-        }
-
-        private long resolveLineDisplayEndMillis(WordLyricModel model, WordLine line) {
-            long displayEndMillis = line.endTimeMillis;
-            if (model != null) {
-                int lineIndex = model.indexOfLine(line);
-                WordLine nextLine = lineIndex >= 0 ? model.lineAt(lineIndex + 1) : null;
-                if (nextLine != null && nextLine.timeMillis > line.timeMillis
-                        && !model.hasVerifiedOverlapAfter(line)) {
-                    displayEndMillis = nextLine.timeMillis;
-                } else if (lineIndex >= 0
-                        && line.timingMode == LyricTimingMode.LINE_TIMED
-                        && displayEndMillis - line.timeMillis <= 1_000L) {
-                    WordLine previousLine = model.lineAt(lineIndex - 1);
-                    long previousLineIntervalMillis = previousLine == null
-                            ? -1L
-                            : line.timeMillis - previousLine.timeMillis;
-                    displayEndMillis = line.timeMillis
-                            + LockscreenIntegrationPolicy.estimateFinalLineTimedDurationMillis(
-                            previousLineIntervalMillis,
-                            line.text);
-                }
-            }
-            return Math.max(line.timeMillis + 1L, displayEndMillis);
-        }
-
-        private void drawMarqueeTranslationLine(
-                Canvas canvas,
-                TextView textView,
-                WordLyricModel model,
-                WordLine line,
-                String renderableTranslation,
-                float baseline,
-                long position,
-                boolean activeLine,
-                float availableWidth,
-                int baseColor,
-                float baseAlpha,
-                float activeProgressAlphaMultiplier) {
-            float translationWidth = translationPaint.measureText(renderableTranslation);
-            float startX = resolveTextX(
-                    textView,
-                    renderableTranslation,
-                    0,
-                    renderableTranslation.length(),
-                    translationPaint,
-                    translationWidth,
-                    availableWidth);
-            float overflow = translationWidth - availableWidth;
-            boolean animateAllowed = !aodLowFrameRateMode
-                    && uiConfig.translationMarqueeEnabled
-                    && LyricMotionPolicy.animate(uiConfig.motionMode, false,
-                            android.animation.ValueAnimator.areAnimatorsEnabled())
-                    && line != null
-                    && !TextUtils.isEmpty(renderableTranslation);
-            float activeEasedProgress = 0f;
-            if (animateAllowed && activeLine && overflow > 0.5f) {
-                float lineProgress = resolveLineElapsedProgress(model, line, position);
-                float scrollProgress = Math.max(
-                        0f,
-                        Math.min(
-                                1f,
-                                (lineProgress - TRANSLATION_SCROLL_START_PROGRESS)
-                                        / (TRANSLATION_SCROLL_END_PROGRESS
-                                        - TRANSLATION_SCROLL_START_PROGRESS)));
-                activeEasedProgress = smoothStep(scrollProgress);
-                if (scrollProgress < 1f) {
-                    requestLyricAnimationFrame(textView);
-                }
-            }
-            LyricTranslationMarqueeMotion.Sample sample;
-            long now = lyricAnimationTimeMillis();
-            if (line != null && uiConfig.translationMarqueeReturnEnabled) {
-                boolean appleMotion = LyricMotionPolicy.appleMotion(uiConfig.motionMode);
-                boolean reducedMotion = uiConfig.motionMode == LyricUiConfig.MOTION_REDUCED;
-                boolean immediateSnap = zhiInstance != null && zhiInstance.isLyricScrubbingNow();
-                sample = line.translationMarquee.sample(
-                        activeEasedProgress,
-                        overflow,
-                        availableWidth,
-                        activeLine,
-                        animateAllowed,
-                        appleMotion,
-                        reducedMotion,
-                        immediateSnap,
-                        now,
-                        translationMarqueeSample);
-            } else if (line != null) {
-                sample = line.translationMarquee.sampleLegacy(
-                        activeEasedProgress,
-                        overflow,
-                        activeLine,
-                        animateAllowed,
-                        now,
-                        translationMarqueeSample);
-            } else {
-                sample = translationMarqueeSample;
-                sample.mode = LyricTranslationMarqueeMotion.MODE_STATIC;
-                sample.scrollProgress = 0f;
-                sample.animating = false;
-            }
-
-            float direction = textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 1f : -1f;
-            float wakeScale = 1f - frameAodAmount;
-            if (sample.animating
-                    && sample.mode == LyricTranslationMarqueeMotion.MODE_CROSSFADE_GLIDE
-                    && overflow > 0.5f) {
-                float travel = LyricTranslationMarqueeMotion.crossfadeTravelPx(overflow, availableWidth)
-                        * wakeScale;
-                if (sample.outgoingAlpha > 0.004f) {
-                    float outAlpha = baseAlpha * sample.outgoingAlpha;
-                    translationPaint.setColor(scaleAlpha(baseColor, outAlpha));
-                    translationActivePaint.setColor(scaleAlpha(
-                            palette.activeTranslationProgress,
-                            outAlpha * activeProgressAlphaMultiplier));
-                    translationFeatherPaint.setColor(translationActivePaint.getColor());
-                    float outX = startX + direction
-                            * (overflow * sample.fromProgress * wakeScale - travel * sample.progress);
-                    drawTranslationLine(
-                            canvas, textView, model, line, renderableTranslation,
-                            outX, baseline, position, activeLine);
-                }
-                if (sample.incomingAlpha > 0.004f) {
-                    float inAlpha = baseAlpha * sample.incomingAlpha;
-                    translationPaint.setColor(scaleAlpha(baseColor, inAlpha));
-                    translationActivePaint.setColor(scaleAlpha(
-                            palette.activeTranslationProgress,
-                            inAlpha * activeProgressAlphaMultiplier));
-                    translationFeatherPaint.setColor(translationActivePaint.getColor());
-                    float inX = startX + direction * travel * (1f - sample.progress);
-                    drawTranslationLine(
-                            canvas, textView, model, line, renderableTranslation,
-                            inX, baseline, position, activeLine);
-                }
-                requestLyricAnimationFrame(textView);
-                return;
-            }
-
-            translationPaint.setColor(scaleAlpha(baseColor, baseAlpha));
-            translationActivePaint.setColor(scaleAlpha(
-                    palette.activeTranslationProgress,
-                    baseAlpha * activeProgressAlphaMultiplier));
-            translationFeatherPaint.setColor(translationActivePaint.getColor());
-            float translationX = overflow > 0.5f
-                    ? startX + direction * overflow * sample.scrollProgress * wakeScale
-                    : startX;
-            drawTranslationLine(
-                    canvas, textView, model, line, renderableTranslation,
-                    translationX, baseline, position, activeLine);
-            if (sample.animating) {
-                requestLyricAnimationFrame(textView);
-            }
-        }
-
-        int peekSlotHeight(TextView textView, WordLine line) {
-            return measureSlotHeight(
-                    textView,
-                    line,
-                    resolveRenderableTranslation(line),
-                    false,
-                    false,
-                    false,
-                    false,
-                    0f);
-        }
-
-        private int resolveSlotHeight(
-                TextView textView,
-                WordLine line,
-                String renderableTranslation,
-                boolean forceOfficialSlotHeight) {
-            return resolveSlotHeight(textView, line, renderableTranslation, forceOfficialSlotHeight, 0f);
-        }
-
-        private int resolveSlotHeight(
-                TextView textView,
-                WordLine line,
-                String renderableTranslation,
-                boolean forceOfficialSlotHeight,
-                float fallbackWidthPx) {
-            return measureSlotHeight(
-                    textView,
-                    line,
-                    renderableTranslation,
-                    forceOfficialSlotHeight,
-                    true,
-                    true,
-                    false,
-                    fallbackWidthPx);
-        }
-
-        private int measureSlotHeight(
-                TextView textView,
-                WordLine line,
-                String renderableTranslation,
-                boolean forceOfficialSlotHeight,
-                boolean commitGeometry,
-                boolean commitLineCache,
-                boolean useTargetSecondary,
-                float fallbackWidthPx) {
-            if (textView == null || line == null) {
-                return 0;
-            }
-            Context context = textView.getContext();
-            int fallbackHeight = dp(context, WordLyricRenderConstants.LYRIC_SLOT_HEIGHT_DP);
-            float availableWidth = resolveAvailableWidth(textView, fallbackWidthPx);
-            if (line.isWaitingDots) {
-                configureGeometryPaints(textView, true);
-                int expandedHeight = estimateExpandedWaitingDotsHeight(textView);
-                int dotsHeight = Math.max(0, Math.round(expandedHeight * waitingDotsLayoutAmount(line)));
-                if (commitGeometry && textView.getWidth() > 0) {
-                    rememberMainGeometry(textView, line, dotsHeight, dotsHeight, dotsHeight, 0f);
-                }
-                if (commitLineCache) {
-                    int widthKey = availableWidth > 1f ? Math.max(1, Math.round(availableWidth)) : -1;
-                    int baseTextSizeKey = Math.max(1, Math.round(inactivePaint.getTextSize() * 10f));
-                    int typographyKey = 31 * uiConfig.fontWeight
-                            + (uiConfig.glowEnabled ? uiConfig.glowRadiusPercent : 0);
-                    line.slotHeightWidthKey = widthKey;
-                    line.slotHeightBaseTextSizeKey = baseTextSizeKey;
-                    line.slotHeightTypographyKey = typographyKey;
-                    line.slotHeightTranslationHash = 0;
-                    line.slotHeightTranslationLength = 0;
-                    line.slotHeightTranslationAmountKey = 0;
-                    line.slotHeightScrollScaleEnabled = scrollScaleEnabled;
-                    line.slotHeightForceOfficial = forceOfficialSlotHeight;
-                    line.slotHeightCollapsedValue = 0;
-                    line.slotHeightExpandedValue = expandedHeight;
-                    line.slotHeightValue = dotsHeight;
-                }
-                return dotsHeight;
-            }
-            if (availableWidth <= 1f || TextUtils.isEmpty(line.text)) {
-                return fallbackHeight;
-            }
-
-            boolean sourceHasTranslation = !TextUtils.isEmpty(renderableTranslation);
-            boolean sourceHasSecondary = line.secondaryLine != null
-                    && !TextUtils.isEmpty(line.secondaryLine.text);
-            boolean untranslatedLayout = !sourceHasTranslation && !sourceHasSecondary;
-            configureGeometryPaints(textView, untranslatedLayout);
-            int widthKey = Math.max(1, Math.round(availableWidth));
-            int baseTextSizeKey = Math.max(1, Math.round(inactivePaint.getTextSize() * 10f));
-            // The enclosing module advances one shared layout amount before each frame,
-            // then updates every bound row together. This avoids holder draw order making
-            // neighboring rows use different heights during the same translation frame.
-            float focusAmountForRow = useTargetSecondary
-                    ? Math.max(0f, Math.min(1f, line.secondaryLayout.target()))
-                    : focusLayoutAmount(line);
-            float translationAmount = sourceHasTranslation
-                    ? LyricSecondaryLayoutPolicy.translationAmount(
-                            uiConfig.translationDisplayMode == LyricUiConfig.TRANSLATION_ALL_LINES,
-                            currentTranslationLayoutAmount(),
-                            focusAmountForRow)
-                    : 0f;
-            float secondaryAmount = sourceHasSecondary
-                    ? Math.max(0f, Math.min(1f,
-                            useTargetSecondary
-                                    ? line.vocalLayout.target()
-                                    : line.vocalLayout.value(lyricAnimationTimeMillis())))
-                    : 0f;
-            float secondaryTranslationAmount = (line.secondaryLine == null
-                    || LyricAuxiliaryTextPolicy.translation(line.secondaryLine).isEmpty())
-                    ? 0f
-                    : LyricSecondaryLayoutPolicy.translationAmount(
-                            uiConfig.translationDisplayMode == LyricUiConfig.TRANSLATION_ALL_LINES,
-                            currentTranslationLayoutAmount(),
-                            focusAmountForRow);
-            int translationAmountKey = Math.round(translationAmount * 1000f);
-            int translationHash = sourceHasTranslation ? renderableTranslation.hashCode() : 0;
-            int typographyKey = 31 * Math.round(translationPaint.getTextSize() * 10f)
-                    + uiConfig.fontWeight;
-            typographyKey = 31 * typographyKey
-                    + (uiConfig.glowEnabled ? uiConfig.glowRadiusPercent : 0);
-            typographyKey = 31 * typographyKey + uiConfig.wrappedLineSpacingTenthsDp;
-            typographyKey = 31 * typographyKey + uiConfig.secondaryFontRatioPercent;
-            buildDrawLines(line, line.text, availableWidth, false, untranslatedLayout);
-            if (drawLines.isEmpty()) {
-                return fallbackHeight;
-            }
-
-            int fullMainLineCount = drawLines.size();
-            int visibleMainLineCount = LyricUiLayoutPolicy.visibleMainLineCount(
-                    fullMainLineCount,
-                    visibleMainDrawLines(line));
-
-            inactivePaint.getFontMetrics(mainFontMetrics);
-            Paint.FontMetrics mainMetrics = mainFontMetrics;
-            float lineHeight = mainMetrics.descent - mainMetrics.ascent;
-            float lineGap = visibleMainLineCount > 1
-                    ? LyricUiLayoutPolicy.addWrappedLineSpacing(
-                            dp(context, WRAPPED_LINE_BASE_GAP_DP),
-                            dp(
-                                    context,
-                                    LyricUiLayoutPolicy.wrappedLineSpacingTenthsDp(uiConfig)
-                                            / 10f))
-                    : 0f;
-            float mainHeight = LyricUiLayoutPolicy.mainTextBlockHeight(
-                    mainMetrics.top,
-                    mainMetrics.ascent,
-                    mainMetrics.descent,
-                    mainMetrics.bottom,
-                    visibleMainLineCount,
-                    lineGap);
-
-            float secondaryContribution = 0f;
-            if (sourceHasTranslation || sourceHasSecondary) {
-                translationPaint.getFontMetrics(translationFontMetrics);
-                Paint.FontMetrics translationMetrics = translationFontMetrics;
-                float translationHeight = LyricUiLayoutPolicy.fontOuterHeight(
-                        translationMetrics.top,
-                        translationMetrics.bottom);
-                secondaryContribution = dp(context, 2f) + translationHeight;
-            }
-            float vocalContribution = sourceHasSecondary
-                    ? secondaryVocalBaseContribution(textView, line.secondaryLine, availableWidth)
-                    : 0f;
-            float phoneticContribution = romanizationHeight(textView,line,availableWidth,false);
-            float expandedGroupHeight = mainHeight + phoneticContribution
-                    + (sourceHasTranslation ? secondaryContribution : 0f) + vocalContribution;
-            float secondaryTranslationContribution =
-                    secondaryVocalTranslationContribution(context, secondaryTranslationAmount);
-            expandedGroupHeight += secondaryTranslationContribution;
-
-            // Variable-height rows are safe as long as a row's height is content/config
-            // driven and does not change when focus, progress, AOD, blur, or scale animates.
-            // Keep the same padding for scale presets so bold glyphs and glow are not
-            // clipped at the TextView/item boundary.
-            int minHeight = scrollScaleEnabled && forceOfficialSlotHeight ? fallbackHeight
-                    : dp(context, WordLyricRenderConstants.LYRIC_SLOT_MIN_HEIGHT_DP);
-            int verticalPadding = dp(context, WordLyricRenderConstants.LYRIC_SLOT_VERTICAL_PADDING_DP);
-            if (uiConfig.glowEnabled) {
-                int glowDrawingRoom = Math.round(
-                        inactivePaint.getTextSize()
-                                * uiConfig.glowRadiusPercent
-                                / 50f)
-                        + dp(context, 2f);
-                verticalPadding = Math.max(verticalPadding, glowDrawingRoom);
-            }
-            int collapsedHeight = LyricUiLayoutPolicy.requiredSlotHeight(
-                    mainHeight,
-                    verticalPadding,
-                    dp(context, WordLyricRenderConstants.LYRIC_SLOT_BOTTOM_SAFETY_DP),
-                    minHeight);
-            int expandedHeight = LyricMainAnchorPolicy.slotHeight(collapsedHeight, mainHeight, expandedGroupHeight);
-            float fullSecondarySpan = sourceHasSecondary
-                    ? vocalContribution + secondaryTranslationContribution * secondaryTranslationAmount
-                    : 0f;
-            float groupHeight = phoneticContribution + LyricSecondaryLayoutPolicy.groupHeight(mainHeight,
-                            sourceHasTranslation ? secondaryContribution : 0f, translationAmount,
-                            fullSecondarySpan,
-                            secondaryAmount);
-            int resolvedHeight = LyricMainAnchorPolicy.slotHeight(collapsedHeight, mainHeight, groupHeight);
-            float secondaryAboveOffset = (sourceHasSecondary
-                    && LyricSecondaryLayoutPolicy.isSecondaryAboveMain(line))
-                    ? fullSecondarySpan * secondaryAmount
-                    : 0f;
-            if (commitGeometry) {
-                rememberMainGeometry(
-                        textView, line, mainHeight, collapsedHeight, groupHeight, secondaryAboveOffset);
-            }
-            if (commitLineCache) {
-                line.slotHeightWidthKey = widthKey;
-                line.slotHeightBaseTextSizeKey = baseTextSizeKey;
-                line.slotHeightTypographyKey = typographyKey;
-                line.slotHeightTranslationHash = translationHash;
-                line.slotHeightTranslationLength = renderableTranslation.length();
-                line.slotHeightTranslationAmountKey = translationAmountKey;
-                line.slotHeightScrollScaleEnabled = scrollScaleEnabled;
-                line.slotHeightForceOfficial = forceOfficialSlotHeight;
-                line.slotHeightCollapsedValue = collapsedHeight;
-                line.slotHeightExpandedValue = expandedHeight;
-                line.slotHeightValue = resolvedHeight;
-            }
-            return resolvedHeight;
-        }
-
-        float estimateSecondaryVocalContribution(TextView textView, WordLine line) {
-            if (textView == null
-                    || line == null
-                    || line.isWaitingDots
-                    || line.secondaryLine == null
-                    || TextUtils.isEmpty(line.secondaryLine.text)) {
-                return 0f;
-            }
-            float availableWidth = resolveAvailableWidth(textView, 0f);
-            if (availableWidth <= 1f || TextUtils.isEmpty(line.text)) {
-                return 0f;
-            }
-            configureGeometryPaints(textView, false);
-            float secondaryTranslationAmount = secondaryTranslationAmount(
-                    line, currentTranslationLayoutAmount());
-            float vocalBase = secondaryVocalBaseContribution(
-                    textView, line.secondaryLine, availableWidth);
-            float secondaryTrans = secondaryVocalTranslationContribution(
-                    textView.getContext(), secondaryTranslationAmount);
-            return vocalBase + secondaryTrans * secondaryTranslationAmount;
-        }
-
-        private float secondaryVocalBaseContribution(
-                TextView textView, WordLine secondaryLine, float availableWidth) {
-            if (secondaryLine == null || TextUtils.isEmpty(secondaryLine.text)) {
-                return 0f;
-            }
-            return dp(textView.getContext(), 2f)
-                    + secondaryTextBlockHeight(textView, secondaryLine, availableWidth)
-                    + romanizationHeight(textView, secondaryLine, availableWidth, true);
-        }
-
-        private float secondaryVocalTranslationContribution(
-                Context context, float secondaryTranslationAmount) {
-            return secondaryTranslationAmount > 0f
-                    ? dp(context, 2f) * secondaryTextRatio() + secondaryTranslationHeight()
-                    : 0f;
-        }
-
-        private float resolveAvailableWidth(TextView textView, float fallbackWidthPx) {
-            if (textView == null) {
-                return 0f;
-            }
-            int leftPadding = textView.getPaddingLeft();
-            int rightPadding = textView.getPaddingRight();
-            float availableWidth = textView.getWidth() - leftPadding - rightPadding;
-            if (availableWidth <= 1f) {
-                View itemView = findLyricsRecyclerItemView(textView);
-                if (itemView != null && itemView != textView) {
-                    availableWidth = itemView.getWidth() - leftPadding - rightPadding;
-                }
-            }
-            if (availableWidth <= 1f) {
-                View recycler = findContainingLyricsRecyclerView(textView);
-                if (recycler != null && recycler.getWidth() > 0) {
-                    int recyclerContentWidth = recycler.getWidth()
-                            - recycler.getPaddingLeft()
-                            - recycler.getPaddingRight();
-                    availableWidth = recyclerContentWidth - leftPadding - rightPadding;
-                }
-            }
-            if (availableWidth <= 1f && fallbackWidthPx > 1f) {
-                availableWidth = fallbackWidthPx - leftPadding - rightPadding;
-            }
-            return availableWidth;
-        }
-
-        private LyricWrappedWindowMotion.Sample resolveMainLineWindow(
-                WordLyricModel model,
-                WordLine line,
-                WordRange activeWord,
-                boolean activeLine,
-                float availableWidth,
-                long position) {
-            return resolveLineWindow(line, drawLines, mainLineWindow, activeLine, availableWidth,
-                    targetMainLineWindowStart(model, line, activeWord, drawLines.size(), position));
-        }
-
-        private LyricWrappedWindowMotion.Sample resolveLineWindow(
-                WordLine line,
-                List<LyricDrawLine> rows,
-                LyricWrappedWindowMotion.Sample output,
-                boolean activeLine,
-                float availableWidth,
-                int targetStart) {
-            int totalLines = rows.size();
-            int visibleLimit = visibleMainDrawLines(line);
-            int layoutKey = mainLineWindowLayoutKey(line, availableWidth);
-            long now = lyricAnimationTimeMillis();
-            if (line == null) {
-                int count = LyricUiLayoutPolicy.visibleMainLineCount(totalLines, visibleLimit);
-                return LyricWrappedWindowMotion.staticSample(0, count, output);
-            }
-            boolean systemAnimators = android.animation.ValueAnimator.areAnimatorsEnabled();
-            boolean holdForWakeBlend = !aodLowFrameRateMode && frameAodAmount > 0f;
-            LyricWrappedWindowMotion.Sample sample;
-            if (uiConfig.wrappedWindowMotionEnabled) {
-                boolean animateAllowed = LyricMotionPolicy.animate(
-                        uiConfig.motionMode,
-                        aodLowFrameRateMode,
-                        systemAnimators);
-                boolean appleMotion = LyricMotionPolicy.appleMotion(uiConfig.motionMode);
-                boolean reducedMotion = uiConfig.motionMode == LyricUiConfig.MOTION_REDUCED;
-                boolean immediateSnap = zhiInstance != null && zhiInstance.isLyricScrubbingNow();
-                sample = line.wrappedWindow.sample(
-                        layoutKey,
-                        totalLines,
-                        visibleLimit,
-                        targetStart,
-                        activeLine,
-                        animateAllowed,
-                        appleMotion,
-                        reducedMotion,
-                        holdForWakeBlend,
-                        immediateSnap,
-                        now,
-                        output);
-            } else {
-                boolean fullMotionAllowed = !aodLowFrameRateMode
-                        && LyricMotionPolicy.fullMotion(uiConfig.motionMode)
-                        && systemAnimators;
-                sample = line.wrappedWindow.sampleLegacy(
-                        layoutKey,
-                        totalLines,
-                        visibleLimit,
-                        targetStart,
-                        activeLine,
-                        fullMotionAllowed,
-                        holdForWakeBlend,
-                        now,
-                        output);
-            }
-            line.mainLineWindowLayoutKey = line.wrappedWindow.layoutKey();
-            line.mainLineWindowStart = line.wrappedWindow.currentStart();
-            line.mainLineWindowPreviousStart = line.wrappedWindow.previousStart();
-            line.mainLineWindowChangedAtMs = line.wrappedWindow.changedAtMs();
-            return sample;
-        }
-
-        private static int mainLineWindowLayoutKey(WordLine line, float availableWidth) {
-            int key = Math.max(1, Math.round(availableWidth));
-            key = 31 * key + (line == null ? 0 : line.rendererLayoutTextSizeKey);
-            key = 31 * key + (line == null ? 0 : line.rendererLayoutCount);
-            key = 31 * key + (line == null
-                    ? 0
-                    : System.identityHashCode(line.rendererLayoutTypeface));
-            return key;
-        }
-
-        private int targetMainLineWindowStart(
-                WordLyricModel model,
-                WordLine line,
-                WordRange activeWord,
-                int totalLines,
-                long position) {
-            if (line != null && line.timingMode == LyricTimingMode.LINE_TIMED) {
-                if (!lineTimedProgressEnabled && !aodLowFrameRateMode) {
-                    return 0;
-                }
-                return LockscreenIntegrationPolicy.lineTimedSlidingWindowStart(
-                        position,
-                        line.timeMillis,
-                        resolveLineDisplayEndMillis(model, line),
-                        line.rendererLayoutWidths,
-                        totalLines,
-                        visibleMainDrawLines(line));
-            }
-            if (activeWord == null) {
-                return 0;
-            }
-            for (int i = 0; i < drawLines.size(); i++) {
-                LyricDrawLine drawLine = drawLines.get(i);
-                if (activeWord.end > drawLine.start && activeWord.start < drawLine.end) {
-                    return LockscreenIntegrationPolicy.clampSlidingWindowStart(
-                            i,
-                            totalLines,
-                            visibleMainDrawLines(line));
-                }
-            }
-            return 0;
-        }
-
-        private float resolveAodProgressToLineAmount(WordLine line) {
-            if (!canDrawWordProgress(line)) {
-                return aodLowFrameRateMode ? 1f : 0f;
-            }
-            return rowWakeFillAmount;
-        }
-
-        private boolean shouldDrawWordProgressForVisual(WordLine line, float aodLineFillAmount) {
-            return canDrawWordProgress(line);
-        }
-
-        private boolean canDrawWordProgress(WordLine line) {
-            if (line == null) return false;
-            if (line.timingMode == LyricTimingMode.LINE_TIMED) {
-                return lineTimedProgressEnabled && !TextUtils.isEmpty(line.text);
-            }
-            return line.words != null && !line.words.isEmpty();
-        }
-
-        private void drawMainLineWindow(
-                Canvas canvas,
-                TextView textView,
-                WordLyricModel model,
-                WordLine line,
-                String text,
-                WordRange activeWord,
-                int wordIndex,
-                WordRange glowActiveWord,
-                int glowWordIndex,
-                float y,
-                float lineHeight,
-                float lineGap,
-                float availableWidth,
-                long position,
-                long glowPosition,
-                boolean activeLine,
-                boolean liftSelected,
-                boolean lineAlreadySung,
-                boolean drawProgress,
-                float fullLineOverlayAmount,
-                int windowStart,
-                int count,
-                float focusAmount,
-                float alpha) {
-            if (alpha <= 0.01f || count <= 0) {
-                return;
-            }
-            // Lift uses real source timing and selection, never the highlight completion clock.
-            long liftPosition = position;
-            boolean exitingHighlight = line.highlightExit.isExiting();
-            if (exitingHighlight) {
-                // Each text lane consumes this row's shared exit sample while retaining
-                // its own word/translation timing. Layout controllers keep their own clocks.
-                position = line.highlightExit.renderPosition();
-                glowPosition = position;
-                activeLine = true;
-                drawProgress = !WordLyricRenderSupport.shouldUseTimestampHighlight(model, line)
-                        && shouldDrawWordProgressForVisual(line, 0f);
-                wordIndex = drawProgress ? line.findWordIndex(position) : -1;
-                activeWord = wordIndex >= 0 && wordIndex < line.words.size()
-                        ? line.words.get(wordIndex) : null;
-                glowWordIndex = wordIndex;
-                glowActiveWord = activeWord;
-                fullLineOverlayAmount = rowWakeFillAmount;
-            }
-            applyFade(alpha, focusAmount);
-            mainProgressAodAmount = fullLineOverlayAmount;
-            int start = Math.max(0, Math.min(windowStart, drawLines.size()));
-            int end = Math.min(drawLines.size(), start + count);
-            rowEmphasisPosition = liftPosition;
-            rowEmphasisSelected = liftSelected;
-            if (exitingHighlight) {
-                liftPosition = Math.max(liftPosition, position);
-            } else if (lineAlreadySung) {
-                liftPosition = Math.max(liftPosition, resolveCharLiftLineRevealEnd(model, line));
-            }
-            if (line.timingMode == LyricTimingMode.LINE_TIMED) {
-                liftPosition = position;
-                liftSelected |= exitingHighlight;
-            }
-            liftSelected |= exitingHighlight || lineAlreadySung;
-            beginCharLiftLine(model, line, textView, text, liftPosition, liftSelected, false);
-            float lineY = y;
-            for (int i = start; i < end; i++) {
-                LyricDrawLine drawLine = drawLines.get(i);
-                float segmentWidth = drawLine.width;
-                float x = resolveTextX(
-                        textView,
-                        text,
-                        drawLine.start,
-                        drawLine.end,
-                        inactivePaint,
-                        segmentWidth,
-                        availableWidth);
-                drawSegment(
-                        canvas,
-                        model,
-                        line,
-                        text,
-                        drawLine,
-                        activeWord,
-                        wordIndex,
-                        glowActiveWord,
-                        glowWordIndex,
-                        x,
-                        lineY,
-                        position,
-                        glowPosition,
-                        activeLine,
-                        drawProgress,
-                        fullLineOverlayAmount);
-                lineY += lineHeight + lineGap;
-            }
-            // An already-triggered spring can finish during pause, then owns no more frames.
-            if (charLift.lineActive && (charLift.motion.isRunning() || charLift.emphasis.isRunning())) {
-                requestLyricAnimationFrame(textView);
-            }
-        }
-
-        private void drawMainLineContinuousWindow(
-                Canvas canvas,
-                TextView textView,
-                WordLyricModel model,
-                WordLine line,
-                String text,
-                WordRange activeWord,
-                int wordIndex,
-                WordRange glowActiveWord,
-                int glowWordIndex,
-                float y,
-                float lineHeight,
-                float lineGap,
-                float availableWidth,
-                long position,
-                long glowPosition,
-                boolean activeLine,
-                boolean liftSelected,
-                boolean lineAlreadySung,
-                boolean drawProgress,
-                float fullLineOverlayAmount,
-                float continuousOffset,
-                int visibleCount,
-                float focusAmount) {
-            if (visibleCount <= 0 || drawLines.isEmpty()) {
-                return;
-            }
-            long liftPosition = position;
-            boolean exitingHighlight = line.highlightExit.isExiting();
-            if (exitingHighlight) {
-                position = line.highlightExit.renderPosition();
-                glowPosition = position;
-                activeLine = true;
-                drawProgress = !WordLyricRenderSupport.shouldUseTimestampHighlight(model, line)
-                        && shouldDrawWordProgressForVisual(line, 0f);
-                wordIndex = drawProgress ? line.findWordIndex(position) : -1;
-                activeWord = wordIndex >= 0 && wordIndex < line.words.size()
-                        ? line.words.get(wordIndex) : null;
-                glowWordIndex = wordIndex;
-                glowActiveWord = activeWord;
-                fullLineOverlayAmount = rowWakeFillAmount;
-            }
-            mainProgressAodAmount = fullLineOverlayAmount;
-            rowEmphasisPosition = liftPosition;
-            rowEmphasisSelected = liftSelected;
-            if (exitingHighlight) {
-                liftPosition = Math.max(liftPosition, position);
-            } else if (lineAlreadySung) {
-                liftPosition = Math.max(liftPosition, resolveCharLiftLineRevealEnd(model, line));
-            }
-            if (line.timingMode == LyricTimingMode.LINE_TIMED) {
-                liftPosition = position;
-                liftSelected |= exitingHighlight;
-            }
-            liftSelected |= exitingHighlight || lineAlreadySung;
-            beginCharLiftLine(model, line, textView, text, liftPosition, liftSelected, false);
-
-            float rowStep = lineHeight + lineGap;
-            int firstRow = Math.max(0, (int) Math.floor(continuousOffset) - 1);
-            int lastRow = Math.min(drawLines.size() - 1, (int) Math.ceil(continuousOffset) + visibleCount);
-            for (int i = firstRow; i <= lastRow; i++) {
-                float rowOffset = i - continuousOffset;
-                float rowAlpha = LyricWrappedWindowMotion.continuousRowAlpha(rowOffset, visibleCount);
-                if (rowAlpha <= 0.004f) {
-                    continue;
-                }
-                applyFade(rowAlpha, focusAmount);
-                LyricDrawLine drawLine = drawLines.get(i);
-                float segmentWidth = drawLine.width;
-                float x = resolveTextX(
-                        textView,
-                        text,
-                        drawLine.start,
-                        drawLine.end,
-                        inactivePaint,
-                        segmentWidth,
-                        availableWidth);
-                drawSegment(
-                        canvas,
-                        model,
-                        line,
-                        text,
-                        drawLine,
-                        activeWord,
-                        wordIndex,
-                        glowActiveWord,
-                        glowWordIndex,
-                        x,
-                        y + rowOffset * rowStep,
-                        position,
-                        glowPosition,
-                        activeLine,
-                        drawProgress,
-                        fullLineOverlayAmount);
-            }
-            if (charLift.lineActive && (charLift.motion.isRunning() || charLift.emphasis.isRunning())) {
-                requestLyricAnimationFrame(textView);
-            }
-        }
-
-        private boolean isLineAlreadySungForCharLift(
-                WordLyricModel model,
-                WordLine line,
-                int lineIndex,
-                int scaleActiveIndex,
-                boolean active,
-                long position) {
-            if (line == null
-                    || active
-                    || line.highlightExit.isExiting()
-                    || position < line.timeMillis) {
-                return false;
-            }
-            if (lineIndex >= 0 && scaleActiveIndex > lineIndex) {
-                return true;
-            }
-            if (line.timingMode == LyricTimingMode.LINE_TIMED) {
-                return position >= resolveCharLiftLineRevealEnd(model, line);
-            }
-            return line.words != null && !line.words.isEmpty()
-                    && position >= resolveCharLiftLineRevealEnd(model, line);
-        }
-
-        /** Source syllables and line-progress crossings both trigger independent UI-clock springs. */
-        private void beginCharLiftLine(
-                WordLyricModel model, WordLine line, TextView textView, String text,
-                long position, boolean selected, boolean compact) {
-            charLift.reset();
-            if (line == null) return;
-            boolean liftEnabled = charLiftEnabled && charLiftStrengthPercent > 0;
-            boolean emphasisEnabled = uiConfig.wordEmphasisEnabled
-                    && line.timingMode == LyricTimingMode.WORD_TIMED;
-            if ((!liftEnabled && !emphasisEnabled) || charLiftUnavailable
-                    || aodLowFrameRateMode
-                    || !LyricMotionPolicy.fullMotion(uiConfig.motionMode)
-                    || !android.animation.ValueAnimator.areAnimatorsEnabled()
-                    || (line.timingMode == LyricTimingMode.LINE_TIMED && !lineTimedProgressEnabled)
-                    || "transliteration".equals(line.sourceRole) || "romanization".equals(line.sourceRole)
-                    || (line.timingMode == LyricTimingMode.WORD_TIMED
-                    && (line.words == null || line.words.isEmpty())) || TextUtils.isEmpty(text)
-                    || WordLyricRenderSupport.shouldUseTimestampHighlight(model, line)) {
-                line.syllableLift.reset();
-                line.wordEmphasis.reset();
-                line.resetLineProgressLift();
-                return;
-            }
-            try {
-                if (line.timingMode == LyricTimingMode.WORD_TIMED) {
-                    if (liftEnabled) line.syllableLift.sample(position, lyricAnimationTimeMillis(), selected, true);
-                    else line.syllableLift.reset();
-                    charLift.motion = line.syllableLift;
-                    if (emphasisEnabled) line.wordEmphasis.sample(rowEmphasisPosition, lyricAnimationTimeMillis(),
-                            rowEmphasisSelected, true, line.sourceLanguage, uiConfig.chineseTailEmphasisEnabled);
-                    else line.wordEmphasis.reset();
-                } else {
-                    line.wordEmphasis.reset();
-                    charLift.motion = resolveLineProgressLift(model, line, text, compact).motion;
-                    charLift.motion.sample(position, lyricAnimationTimeMillis(), selected, true);
-                }
-                charLift.emphasis = line.wordEmphasis;
-                charLift.emphasisStrength = emphasisEnabled
-                        ? LyricWakeTransitionPolicy.liftAmount(1f, frameAodAmount) : 0f;
-                charLift.emphasisGlowRadius = dp(textView.getContext(), WordEmphasisGeometry.EMPHASIS_GLOW_RADIUS_DP);
-                charLift.line = line;
-                charLift.maxLift = liftEnabled ? LyricWakeTransitionPolicy.liftAmount(
-                        dp(textView.getContext(), SyllableLiftMotion.LIFT_DP)
-                                * charLiftStrengthPercent / 100f, frameAodAmount) : 0f;
-                charLift.lineActive = charLift.maxLift > CHAR_LIFT_FRAME_EPSILON
-                        || charLift.emphasisStrength > CHAR_LIFT_FRAME_EPSILON;
-            } catch (RuntimeException error) {
-                StructuredBridgeLog.warn(BridgeDebugArea.RENDERER, BridgeEvents.CHAR_LIFT_UNAVAILABLE,
-                        "Syllable lift disabled until the next cache reset: " + error);
-                charLiftUnavailable = true;
-                charLift.reset();
-            }
-        }
-
-        /** Layout misses alone measure visual crossing thresholds; canonical words stay untouched. */
-        private LineProgressLiftMotion resolveLineProgressLift(
-                WordLyricModel model, WordLine line, String text, boolean compact) {
-            int[] starts = line.rendererLayoutStarts, ends = line.rendererLayoutEnds;
-            float[] widths = line.rendererLayoutWidths;
-            int count = line.rendererLayoutCount;
-            if (compact) {
-                compactLiftStarts[0] = 0;
-                compactLiftEnds[0] = text.length();
-                compactLiftWidths[0] = compactLiftLine.width;
-                starts = compactLiftStarts; ends = compactLiftEnds; widths = compactLiftWidths; count = 1;
-            }
-            long end = resolveLineDisplayEndMillis(model, line);
-            int textSizeKey = Math.max(1, Math.round(inactivePaint.getTextSize() * 10f));
-            Typeface typeface = inactivePaint.getTypeface();
-            LineProgressLiftMotion cached = compact ? line.compactLineProgressLift : line.lineProgressLift;
-            if (cached != null && cached.matches(line.timeMillis, end, textSizeKey, typeface,
-                    starts, ends, widths, count)) return cached;
-            int[] boundaries = CharLiftGeometry.graphemeBoundaries(text, 0, text.length());
-            float[] flowStarts = new float[Math.max(0, boundaries.length - 1)];
-            float totalWidth = 0f;
-            for (int i = 0; i < count; i++) totalWidth += widths[i];
-            int segment = 0;
-            float beforeWidth = 0f;
-            for (int i = 0; i < flowStarts.length && count > 0; i++) {
-                while (segment + 1 < count && boundaries[i] >= ends[segment]) {
-                    beforeWidth += widths[segment++];
-                }
-                int boundary = Math.max(starts[segment], Math.min(ends[segment], boundaries[i]));
-                flowStarts[i] = beforeWidth + Math.max(0f, Math.min(widths[segment],
-                        inactivePaint.measureText(text, starts[segment], boundary)));
-            }
-            cached = new LineProgressLiftMotion(line.timeMillis, end, textSizeKey, typeface,
-                    starts, ends, widths, count, boundaries, flowStarts, totalWidth);
-            if (compact) line.compactLineProgressLift = cached;
-            else line.lineProgressLift = cached;
-            return cached;
-        }
-
-        /** Reveal completion remains a property of the highlight, not the lift spring. */
-        private long resolveCharLiftLineRevealEnd(WordLyricModel model, WordLine line) {
-            if (line == null) {
-                return 0L;
-            }
-            if (line.timingMode == LyricTimingMode.LINE_TIMED || line.words == null || line.words.isEmpty()) {
-                return resolveLineDisplayEndMillis(model, line);
-            }
-            return WordLyricRenderSupport.wordRevealEndMillis(
-                    model,
-                    line,
-                    line.words.size() - 1);
-        }
-
-        private static float smoothStep(float progress) {
-            float value = Math.max(0f, Math.min(1f, progress));
-            return value * value * (3f - 2f * value);
-        }
-
-        private static float interpolate(float from, float to, float amount) {
-            float clamped = Math.max(0f, Math.min(1f, amount));
-            return from + (to - from) * clamped;
-        }
-
-        private static float smootherStep(float progress) {
-            float value = Math.max(0f, Math.min(1f, progress));
-            return value * value * value * (value * (value * 6f - 15f) + 10f);
-        }
-
-        private void drawCompactLine(
-                Canvas canvas, TextView textView, WordLyricModel model, WordLine line,
-                long position, long glowPosition, boolean activeLine, boolean sourceSelected,
-                boolean lineAlreadySung,
-                float focusAmount, float aodLineFillAmount, float availableWidth, float availableHeight) {
-            long liftPosition = position;
-            if (line.highlightExit.isExiting()) {
-                activeLine = true;
-                position = line.highlightExit.renderPosition();
-                glowPosition = position;
-                aodLineFillAmount = rowWakeFillAmount;
-            }
-            float originalSize = inactivePaint.getTextSize();
-            fitSingleLineText(textView, line.text, availableWidth, originalSize, sp(textView.getContext(), 10f));
-            applyFade(1f, focusAmount);
-            inactivePaint.getFontMetrics(mainFontMetrics);
-            float outerHeight = LyricUiLayoutPolicy.fontOuterHeight(mainFontMetrics.top, mainFontMetrics.bottom);
-            float y = textView.getPaddingTop() + Math.max(0f, (availableHeight - outerHeight) / 2f)
-                    - LyricUiLayoutPolicy.outwardFontTop(mainFontMetrics.top);
-            compactLiftLine.start = 0;
-            compactLiftLine.end = line.text.length();
-            compactLiftLine.width = inactivePaint.measureText(line.text);
-            float x = resolveTextX(textView, line.text, 0, line.text.length(), inactivePaint,
-                    compactLiftLine.width, availableWidth);
-            rowEmphasisPosition = liftPosition;
-            rowEmphasisSelected = sourceSelected;
-            if (line.highlightExit.isExiting()) {
-                liftPosition = Math.max(liftPosition, position);
-            } else if (lineAlreadySung) {
-                liftPosition = Math.max(liftPosition, resolveCharLiftLineRevealEnd(model, line));
-            }
-            if (line.timingMode == LyricTimingMode.LINE_TIMED) {
-                liftPosition = position;
-                sourceSelected |= line.highlightExit.isExiting();
-            }
-            sourceSelected |= line.highlightExit.isExiting() || lineAlreadySung;
-            beginCharLiftLine(model, line, textView, line.text, liftPosition, sourceSelected, true);
-            int save = canvas.save();
-            try {
-                boolean compactOverflow = compactLiftLine.width > availableWidth;
-                canvas.clipRect(
-                        compactOverflow ? textView.getPaddingLeft() : 0f,
-                        0f,
-                        compactOverflow ? textView.getWidth() - textView.getPaddingRight() : textView.getWidth(),
-                        textView.getHeight());
-                boolean drawProgress = activeLine
-                        && !WordLyricRenderSupport.shouldUseTimestampHighlight(model, line)
-                        && shouldDrawWordProgressForVisual(line, aodLineFillAmount);
-                int wordIndex = drawProgress ? line.findWordIndex(position) : -1;
-                int glowIndex = drawProgress ? line.findWordIndex(glowPosition) : -1;
-                WordRange word = wordIndex >= 0 ? line.words.get(wordIndex) : null;
-                WordRange glowWord = glowIndex >= 0 ? line.words.get(glowIndex) : null;
-                mainProgressAodAmount = aodLineFillAmount;
-                drawSegment(canvas, model, line, line.text, compactLiftLine, word, wordIndex,
-                        glowWord, glowIndex, x, y, position, glowPosition,
-                        activeLine, drawProgress, aodLineFillAmount);
-                if (charLift.lineActive && (charLift.motion.isRunning() || charLift.emphasis.isRunning())) requestLyricAnimationFrame(textView);
-            } finally {
-                canvas.restoreToCount(save);
-                if (inactivePaint.getTextSize() != originalSize) setTextSize(originalSize);
-            }
-        }
-
-        private void fitSingleLineText(TextView textView, String text, float availableWidth, float originalSize, float minimumSize) {
-            float width = inactivePaint.measureText(text);
-            if (width > availableWidth) {
-                float fitted = Math.max(minimumSize, originalSize * availableWidth / Math.max(1f, width));
-                inactivePaint.setTextSize(fitted);
-                playedPaint.setTextSize(fitted);
-                activePaint.setTextSize(fitted);
-                activeGlowPaint.setTextSize(fitted);
-                activeFeatherPaint.setTextSize(fitted);
-                translationPaint.setTextSize(fitted * 0.70f);
-            }
-        }
-
-        private void drawSegment(
-                Canvas canvas,
-                WordLyricModel model,
-                WordLine line,
-                String text,
-                LyricDrawLine drawLine,
-                WordRange activeWord,
-                int wordIndex,
-                WordRange glowActiveWord,
-                int glowWordIndex,
-                float x,
-                float y,
-                long position,
-                long glowPosition,
-                boolean activeLine,
-                boolean drawProgress,
-                float fullLineOverlayAmount) {
-            boolean timestampHighlight = activeLine
-                    && !drawProgress
-                    && WordLyricRenderSupport.shouldUseTimestampHighlight(model, line);
-            TextPaint basePaint = timestampHighlight
-                    ? inactivePaint
-                    : activeLine && !drawProgress && !line.highlightExit.isExiting()
-                            && rowWakeActivation >= 1f
-                    ? activePaint : inactivePaint;
-            float segmentWidth = drawLine.width;
-            float revealWidth = drawProgress
-                    ? resolveWordRevealWidthForSegment(
-                    model,
-                    line,
-                    text,
-                    drawLine,
-                    activeWord,
-                    wordIndex,
-                    position,
-                    segmentWidth)
-                    : 0f;
-            boolean lifted = charLift.lineActive
-                    && prepareSyllableLiftSegment(line, text, drawLine);
-            int baseColor = basePaint.getColor();
-            float baseAodAmount = fullLineOverlayAmount * rowWakeActivation;
-            if (drawProgress) basePaint.setColor(scaleAlpha(baseColor, 1f - baseAodAmount));
-            boolean fadingPlainActive = activeLine && !drawProgress && !timestampHighlight
-                    && (rowWakeActivation < 1f || line.highlightExit.isExiting());
-            if (fadingPlainActive) basePaint.setColor(scaleAlpha(baseColor, 1f - rowWakeActivation));
-            if (lifted) {
-                drawLiftedGraphemes(
-                        canvas,
-                        text,
-                        drawLine,
-                        x,
-                        y,
-                        basePaint,
-                        segmentWidth,
-                        revealWidth,
-                        false);
-            } else {
-                canvas.drawText(text, drawLine.start, drawLine.end, x, y, basePaint);
-            }
-            basePaint.setColor(baseColor);
-            if (!drawProgress) {
-                if (timestampHighlight) {
-                    drawProgressGlow(
-                            canvas,
-                            line,
-                            text,
-                            drawLine.start,
-                            drawLine.end,
-                            x,
-                            y,
-                            drawLine.width,
-                            drawLine.width);
-                    canvas.drawText(
-                            text,
-                            drawLine.start,
-                            drawLine.end,
-                            x,
-                            y,
-                            activePaint);
-                } else if (line.highlightExit.isExiting() || fadingPlainActive) {
-                    if (lifted) drawLiftedGraphemes(canvas, text, drawLine, x, y, activePaint,
-                            segmentWidth, revealWidth, false);
-                    else canvas.drawText(text, drawLine.start, drawLine.end, x, y, activePaint);
-                }
-                return;
-            }
-
-            if (activeWord == null && line.timingMode != LyricTimingMode.LINE_TIMED) {
-                if (fullLineOverlayAmount > 0f) {
-                    if (lifted) {
-                        drawLiftedGraphemes(canvas, text, drawLine, x, y, basePaint, segmentWidth, 0f, true);
-                    } else {
-                        drawRevealedText(canvas, text, drawLine.start, drawLine.end, x, y, segmentWidth, 0f);
-                    }
-                }
-                return;
-            }
-
-            float glowRevealWidth = revealWidth;
-            if (glowPosition != position) {
-                glowRevealWidth = resolveWordRevealWidthForSegment(
-                        model,
-                        line,
-                        text,
-                        drawLine,
-                        glowActiveWord,
-                        glowWordIndex,
-                        glowPosition,
-                        segmentWidth);
-            }
-            if (glowRevealWidth > 0f) {
-                if (lifted) {
-                    drawSyllableLiftLayer(canvas, line, text, drawLine, x, y, basePaint,
-                            segmentWidth, glowRevealWidth, 2);
-                } else {
-                drawProgressGlow(
-                        canvas,
-                        line,
-                        text,
-                        drawLine.start,
-                        drawLine.end,
-                        x,
-                        y,
-                        segmentWidth,
-                        glowRevealWidth);
-                }
-            }
-            if (revealWidth > 0f || fullLineOverlayAmount > 0f) {
-                if (lifted) {
-                    drawLiftedGraphemes(
-                            canvas,
-                            text,
-                            drawLine,
-                            x,
-                            y,
-                            basePaint,
-                            segmentWidth,
-                            revealWidth,
-                            true);
-                } else {
-                    drawRevealedText(
-                            canvas,
-                            text,
-                            drawLine.start,
-                            drawLine.end,
-                            x,
-                            y,
-                            segmentWidth,
-                            revealWidth);
-                }
-            }
-        }
-
-        /**
-         * Revealed width of {@code drawLine} for one word, including the cheap
-         * fully-before / fully-after answers. Only the highlight uses reveal width;
-         * syllable transforms have their own finite animation clock.
-         */
-        private float resolveWordRevealWidthForSegment(
-                WordLyricModel model,
-                WordLine line,
-                String text,
-                LyricDrawLine drawLine,
-                WordRange word,
-                int wordIndex,
-                long position,
-                float segmentWidth) {
-            // A line-only reveal does not depend on the synthetic whole-row WordRange.
-            // In particular, an early selected row remains dark until its own timestamp.
-            if (line.timingMode == LyricTimingMode.LINE_TIMED && lineTimedProgressEnabled) {
-                float totalWidth = 0f, beforeWidth = 0f;
-                if (drawLine == compactLiftLine) {
-                    totalWidth = segmentWidth;
-                } else {
-                    for (LyricDrawLine candidate : drawLines) {
-                        totalWidth += candidate.width;
-                        if (candidate.start < drawLine.start) beforeWidth += candidate.width;
-                    }
-                }
-                return LineTimedProgress.revealWidth(position, line.timeMillis,
-                        resolveLineDisplayEndMillis(model, line), totalWidth, beforeWidth, segmentWidth);
-            }
-            if (word == null) {
-                return 0f;
-            }
-            if (drawLine.end <= word.start) {
-                return segmentWidth;
-            }
-            if (drawLine.start >= word.end) {
-                return 0f;
-            }
-            return resolveSegmentRevealWidth(
-                    model,
-                    line,
-                    text,
-                    drawLine,
-                    word,
-                    wordIndex,
-                    position);
-        }
-
-        /** Resolve shaping geometry on cache misses; waiting segments keep one whole draw. */
-        private boolean prepareSyllableLiftSegment(WordLine line, String text, LyricDrawLine drawLine) {
-            float[] widths = resolveGraphemePrefixWidths(line, text, drawLine);
-            if (widths == null || charLift.boundaries == null) return false;
-            charLift.prefixWidths = widths;
-            for (int i = 0; i + 1 < charLift.boundaries.length; i++) {
-                if (Math.abs(charLift.motion.amountForCharacter(charLift.boundaries[i])
-                        * charLift.maxLift) > CHAR_LIFT_FRAME_EPSILON
-                        || charLift.emphasis.amountForCharacter(charLift.boundaries[i])
-                        * charLift.emphasisStrength > CHAR_LIFT_FRAME_EPSILON
-                        || charLift.emphasis.glowAmountForCharacter(charLift.boundaries[i])
-                        * charLift.emphasisStrength > CHAR_LIFT_FRAME_EPSILON) return true;
-            }
-            return false;
-        }
-
-        private void drawLiftedGraphemes(
-                Canvas canvas, String text, LyricDrawLine drawLine, float x, float y,
-                TextPaint basePaint, float segmentWidth, float revealWidth, boolean revealedLayer) {
-            drawSyllableLiftLayer(canvas, charLift.line, text, drawLine, x, y, basePaint,
-                    segmentWidth, revealWidth, revealedLayer ? 1 : 0);
-        }
-
-        /**
-         * Adjacent glyphs sharing one source-syllable transform are clipped as a group.
-         * Every pass draws the original shaped segment; base, glow and reveal share
-         * the exact same sample, including across a wrap. No letter clocks are invented.
-         */
-        private void drawSyllableLiftLayer(
-                Canvas canvas, WordLine line, String text, LyricDrawLine drawLine,
-                float x, float y, TextPaint basePaint, float segmentWidth, float revealWidth, int layer) {
-            float[] widths = charLift.prefixWidths;
-            int[] boundaries = charLift.boundaries;
-            if (widths == null || boundaries == null) return;
-            if (!charLift.lineActive) {
-                if (layer == 2) drawProgressGlow(canvas, line, text, drawLine.start, drawLine.end, x, y, segmentWidth, revealWidth);
-                else if (layer == 1) drawRevealedText(canvas, text, drawLine.start, drawLine.end, x, y, segmentWidth, revealWidth);
-                else canvas.drawText(text, drawLine.start, drawLine.end, x, y, basePaint);
-                return;
-            }
-            inactivePaint.getFontMetrics(mainFontMetrics);
-            float headroom = Math.max(0f, y + mainFontMetrics.top);
-            canvas.getClipBounds(emphasisClipBounds);
-            try {
-                int count = boundaries.length - 1;
-                for (int first = 0; first < count;) {
-                    float amount = charLift.motion.amountForCharacter(boundaries[first]);
-                    float emphasis = Math.max(0f, charLift.emphasis.amountForCharacter(boundaries[first])
-                            * charLift.emphasisStrength);
-                    float emphasisGlow = Math.max(0f, charLift.emphasis.glowAmountForCharacter(boundaries[first])
-                            * charLift.emphasisStrength);
-                    boolean chineseTail = emphasis > CHAR_LIFT_FRAME_EPSILON
-                            && charLift.emphasis.isChineseTailForCharacter(boundaries[first]);
-                    int wordStart = emphasis > CHAR_LIFT_FRAME_EPSILON
-                            ? charLift.emphasis.wordStartForCharacter(boundaries[first]) : -1;
-                    int wordEnd = emphasis > CHAR_LIFT_FRAME_EPSILON
-                            ? charLift.emphasis.wordEndForCharacter(boundaries[first]) : -1;
-                    int end = first + 1;
-                    while (end < count && !chineseTail) {
-                        float nextAmount = charLift.motion.amountForCharacter(boundaries[end]);
-                        float nextEmphasis = Math.max(0f, charLift.emphasis.amountForCharacter(boundaries[end])
-                                * charLift.emphasisStrength);
-                        float nextGlow = Math.max(0f, charLift.emphasis.glowAmountForCharacter(boundaries[end])
-                                * charLift.emphasisStrength);
-                        if (emphasis <= CHAR_LIFT_FRAME_EPSILON && emphasisGlow <= CHAR_LIFT_FRAME_EPSILON) {
-                            if (nextAmount != amount
-                                    || nextEmphasis > CHAR_LIFT_FRAME_EPSILON
-                                    || nextGlow > CHAR_LIFT_FRAME_EPSILON) {
-                                break;
-                            }
-                        } else {
-                            if (charLift.emphasis.isChineseTailForCharacter(boundaries[end])
-                                    || Math.abs(nextAmount - amount) > 1e-4f
-                                    || Math.abs(nextEmphasis - emphasis) > 1e-4f
-                                    || Math.abs(nextGlow - emphasisGlow) > 1e-4f
-                                    || charLift.emphasis.wordStartForCharacter(boundaries[end]) != wordStart
-                                    || charLift.emphasis.wordEndForCharacter(boundaries[end]) != wordEnd) {
-                                break;
-                            }
-                        }
-                        end++;
-                    }
-                    float left = WordEmphasisGeometry.expandedLeftClip(
-                            x, widths, charLift.inkLefts, charLift.inkRights, first);
-                    float right = WordEmphasisGeometry.expandedRightClip(
-                            x, widths, charLift.inkLefts, charLift.inkRights, end, canvas.getWidth());
-                    float pivotX = x + (widths[first] + widths[end]) / 2f;
-                    int a = first, b = end;
-                    if (emphasis > CHAR_LIFT_FRAME_EPSILON) {
-                        while (a > 0 && boundaries[a] > wordStart) a--;
-                        while (b < count && boundaries[b] < wordEnd) b++;
-                        pivotX = x + (widths[a] + widths[b]) / 2f;
-                    }
-                    float pivotY = y + (mainFontMetrics.ascent + mainFontMetrics.descent) / 2f;
-                    float topDistance = Math.max(1f, pivotY - y - mainFontMetrics.top);
-                    float lift = Math.min(charLift.maxLift * amount, headroom);
-                    float scale = 1f + Math.min(0.14f * emphasis, Math.max(0f, headroom - lift) / topDistance);
-                    float outwardOffset = 0f;
-                    if (emphasis > CHAR_LIFT_FRAME_EPSILON && charLift.spacingSafe
-                            && charLift.emphasis.isChineseTailForCharacter(boundaries[first])
-                            && end == first + 1) {
-                        float inkLeft = x + charLift.inkLefts[first];
-                        float inkRight = x + charLift.inkRights[first];
-                        float inkWidth = inkRight - inkLeft;
-                        boolean preceding = charLift.hasPrecedingInk[first];
-                        float limit = emphasisClipBounds.right;
-                        for (int next = end; next < count; next++) {
-                            if (charLift.inkRights[next] <= charLift.inkLefts[next]) continue;
-                            float followingLeft = x + charLift.inkLefts[next];
-                            float gap = Math.max(0f, followingLeft - inkRight);
-                            limit = Math.min(limit, followingLeft - Math.min(1f, gap * 0.25f));
-                            break;
-                        }
-                        if (preceding) {
-                            scale = WordEmphasisGeometry.fitScale(scale, inkWidth,
-                                    Math.max(0f, limit - inkRight), true);
-                        } else {
-                            scale = WordEmphasisGeometry.fitCenteredScale(scale,
-                                    Math.max(0f, pivotX - inkLeft), Math.max(0f, inkRight - pivotX),
-                                    Math.max(0f, inkLeft - emphasisClipBounds.left),
-                                    Math.max(0f, limit - inkRight));
-                        }
-                        outwardOffset = WordEmphasisGeometry.outwardOffset(scale,
-                                widths[end] - widths[first], charLift.inkLefts[first] - widths[first], preceding);
-                    } else if (emphasis > CHAR_LIFT_FRAME_EPSILON && !chineseTail && emphasisClipBounds.width() > 0) {
-                        float minInk = widths[a];
-                        float maxInk = widths[b];
-                        boolean hasInk = false;
-                        for (int k = a; k < b; k++) {
-                            if (charLift.inkRights[k] > charLift.inkLefts[k]) {
-                                minInk = hasInk ? Math.min(minInk, charLift.inkLefts[k]) : charLift.inkLefts[k];
-                                maxInk = hasInk ? Math.max(maxInk, charLift.inkRights[k]) : charLift.inkRights[k];
-                                hasInk = true;
-                            }
-                        }
-                        float inkLeft = x + minInk;
-                        float inkRight = x + maxInk;
-                        scale = WordEmphasisGeometry.fitCenteredScale(scale,
-                                Math.max(0f, pivotX - inkLeft), Math.max(0f, inkRight - pivotX),
-                                Math.max(0f, inkLeft - emphasisClipBounds.left),
-                                Math.max(0f, emphasisClipBounds.right - inkRight));
-                    }
-                    int save = canvas.save();
-                    try {
-                        canvas.translate(outwardOffset, -lift);
-                        if (emphasis > CHAR_LIFT_FRAME_EPSILON) {
-                            canvas.scale(scale, scale, pivotX, pivotY);
-                        }
-                        if (amount > 0f && amount < 1f) {
-                            canvas.rotate(WordLyricRenderConstants.CHAR_LIFT_SUBPIXEL_TILT_DEGREES, x + widths[first], y);
-                        }
-                        // Blur an isolated source mask before applying the ink-cell clip.
-                        if (layer == 1 && emphasisGlow > CHAR_LIFT_FRAME_EPSILON) {
-                            float maskOverhangCap = Math.max(2f, activePaint.getTextSize() * 0.25f);
-                            float leftMaskExpand = first == 0 ? maskOverhangCap
-                                    : Math.min(maskOverhangCap, Math.max(0f, x + widths[first] - left));
-                            float rightMaskExpand = end == count ? maskOverhangCap
-                                    : Math.min(maskOverhangCap, Math.max(0f, right - (x + widths[end])));
-                            drawWordEmphasisGlow(canvas, line, text, drawLine, boundaries[first], boundaries[end],
-                                    x, y, widths[first], widths[end] - widths[first],
-                                    leftMaskExpand, rightMaskExpand, emphasisGlow);
-                        }
-                        canvas.clipRect(left, 0f, right, canvas.getHeight());
-                        if (layer == 2) {
-                            drawProgressGlow(canvas, line, text, drawLine.start, drawLine.end,
-                                    x, y, segmentWidth, revealWidth);
-                        } else if (layer == 1) {
-                            drawRevealedText(canvas, text, drawLine.start, drawLine.end,
-                                    x, y, segmentWidth, revealWidth);
-                        } else {
-                            canvas.drawText(text, drawLine.start, drawLine.end, x, y, basePaint);
-                        }
-                    } finally {
-                        canvas.restoreToCount(save);
-                    }
-                    first = end;
-                }
-            } catch (RuntimeException error) {
-                StructuredBridgeLog.warn(BridgeDebugArea.RENDERER, BridgeEvents.CHAR_LIFT_UNAVAILABLE,
-                        "Syllable lift disabled until the next cache reset: " + error);
-                charLiftUnavailable = true;
-                charLift.lineActive = false;
-                if (layer == 2) {
-                    drawProgressGlow(canvas, line, text, drawLine.start, drawLine.end, x, y, segmentWidth, revealWidth);
-                } else if (layer == 1) {
-                    drawRevealedText(canvas, text, drawLine.start, drawLine.end, x, y, segmentWidth, revealWidth);
-                } else {
-                    canvas.drawText(text, drawLine.start, drawLine.end, x, y, basePaint);
-                }
-            }
-        }
-
-        /**
-         * Advance width from {@code drawLine.start} to every grapheme boundary
-         * in the segment, measured with the same paint the reveal width uses.
-         * Cached per segment: the boundary walk and the prefix measurements are
-         * far too expensive to repeat every frame.
-         */
-        private float[] resolveGraphemePrefixWidths(
-                WordLine line,
-                String text,
-                LyricDrawLine drawLine) {
-            if (line == null || TextUtils.isEmpty(text) || drawLine.start >= drawLine.end) {
-                return null;
-            }
-            int textSizeKey = Math.max(1, Math.round(inactivePaint.getTextSize() * 10f));
-            Typeface typeface = inactivePaint.getTypeface();
-            GraphemeLayoutCache target = null;
-            for (GraphemeLayoutCache cache : graphemeLayoutCaches) {
-                if (cache.matches(
-                        line, text, drawLine.start, drawLine.end, textSizeKey, typeface)) {
-                    cache.lastUsed = ++graphemeCacheUseCounter;
-                    charLift.boundaries = cache.boundaries;
-                    charLift.inkLefts = cache.inkLefts;
-                    charLift.inkRights = cache.inkRights;
-                    charLift.hasPrecedingInk = cache.hasPrecedingInk;
-                    charLift.spacingSafe = cache.spacingSafe;
-                    return cache.prefixWidths;
-                }
-                if (target == null || cache.lastUsed < target.lastUsed) {
-                    target = cache;
-                }
-            }
-            if (target == null) {
-                return null;
-            }
-            int[] boundaries = CharLiftGeometry.graphemeBoundaries(
-                    text, drawLine.start, drawLine.end);
-            if (boundaries.length < 2) {
-                return null;
-            }
-            float[] prefixWidths = new float[boundaries.length];
-            for (int i = 1; i < boundaries.length; i++) {
-                prefixWidths[i] = inactivePaint.measureText(text, drawLine.start, boundaries[i]);
-            }
-            int glyphCount = boundaries.length - 1;
-            float[] inkLefts = new float[glyphCount], inkRights = new float[glyphCount];
-            boolean[] hasPrecedingInk = new boolean[glyphCount];
-            boolean inkSeen = false;
-            for (int i = 0; i < glyphCount; i++) {
-                inactivePaint.getTextBounds(text, boundaries[i], boundaries[i + 1], emphasisInkBounds);
-                inkLefts[i] = prefixWidths[i] + emphasisInkBounds.left;
-                inkRights[i] = emphasisInkBounds.isEmpty() ? inkLefts[i]
-                        : prefixWidths[i] + emphasisInkBounds.right;
-                hasPrecedingInk[i] = inkSeen;
-                inkSeen |= !emphasisInkBounds.isEmpty();
-            }
-            boolean spacingSafe = new java.text.Bidi(text.substring(drawLine.start, drawLine.end),
-                    java.text.Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).isLeftToRight();
-            target.inkLefts = charLift.inkLefts = inkLefts;
-            target.inkRights = charLift.inkRights = inkRights;
-            target.hasPrecedingInk = charLift.hasPrecedingInk = hasPrecedingInk;
-            target.spacingSafe = charLift.spacingSafe = spacingSafe;
-            target.line = line;
-            target.text = text;
-            target.start = drawLine.start;
-            target.end = drawLine.end;
-            target.textSizeKey = textSizeKey;
-            target.typeface = typeface;
-            target.prefixWidths = prefixWidths;
-            target.boundaries = boundaries;
-            charLift.boundaries = boundaries;
-            target.lastUsed = ++graphemeCacheUseCounter;
-            return prefixWidths;
-        }
-
-        private float resolveSegmentRevealWidth(
-                WordLyricModel model,
-                WordLine line,
-                String text,
-                LyricDrawLine drawLine,
-                WordRange activeWord,
-                int wordIndex,
-                long position) {
-            int activeStart = Math.max(0, Math.min(activeWord.start, text.length()));
-            int activeEnd = Math.max(activeStart, Math.min(activeWord.end, text.length()));
-            int segmentActiveStart = Math.max(drawLine.start, activeStart);
-            int segmentActiveEnd = Math.min(drawLine.end, activeEnd);
-            if (segmentActiveStart >= segmentActiveEnd) {
-                return drawLine.end <= activeStart
-                        ? inactivePaint.measureText(text, drawLine.start, drawLine.end)
-                        : 0f;
-            }
-
-            float activeWidth = inactivePaint.measureText(text, segmentActiveStart, segmentActiveEnd);
-            float beforeActiveInSegment = inactivePaint.measureText(
-                    text,
-                    drawLine.start,
-                    segmentActiveStart);
-
-            if (activeStart >= drawLine.start && activeEnd <= drawLine.end) {
-                return beforeActiveInSegment
-                        + activeWidth * resolveWordRevealProgress(model, line, wordIndex, position);
-            }
-
-            float totalActiveWidth = 0f;
-            float activeWidthBeforeSegment = 0f;
-            for (LyricDrawLine candidate : drawLines) {
-                int start = Math.max(candidate.start, activeStart);
-                int end = Math.min(candidate.end, activeEnd);
-                if (start >= end) {
-                    continue;
-                }
-                float width = inactivePaint.measureText(text, start, end);
-                if (candidate.end <= drawLine.start) {
-                    activeWidthBeforeSegment += width;
-                }
-                totalActiveWidth += width;
-            }
-            if (totalActiveWidth <= 0f) {
-                return 0f;
-            }
-
-            float revealedActiveWidth =
-                    totalActiveWidth * resolveWordRevealProgress(model, line, wordIndex, position);
-            float revealedInsideSegment = Math.max(
-                    0f,
-                    Math.min(activeWidth, revealedActiveWidth - activeWidthBeforeSegment));
-            return beforeActiveInSegment + revealedInsideSegment;
-        }
-
-        private float resolveWordRevealProgress(
-                WordLyricModel model,
-                WordLine line,
-                int wordIndex,
-                long position) {
-            if (line == null) {
-                return 0f;
-            }
-            return WordLyricRenderSupport.wordRevealProgress(model, line, wordIndex, position);
-        }
-
-        private void drawProgressGlow(
-                Canvas canvas,
-                WordLine line,
-                String text,
-                int start,
-                int end,
-                float x,
-                float y,
-                float segmentWidth,
-                float revealWidth) {
-            drawProgressGlow(
-                    canvas,
-                    line,
-                    text,
-                    start,
-                    end,
-                    x,
-                    y,
-                    segmentWidth,
-                    revealWidth,
-                    activePaint);
-        }
-
-        private void drawProgressGlow(
-                Canvas canvas,
-                WordLine line,
-                String text,
-                int start,
-                int end,
-                float x,
-                float y,
-                float segmentWidth,
-                float revealWidth,
-                TextPaint progressPaint) {
-            if (TextUtils.isEmpty(text) || start >= end || segmentWidth <= 0f || revealWidth <= 0f) {
-                return;
-            }
-
-            float visibleWidth = Math.max(0f, Math.min(segmentWidth, revealWidth));
-            if (visibleWidth <= 0f) {
-                return;
-            }
-
-            float segmentLeft = x;
-            float glowPad = Math.max(1f, progressPaint.getTextSize() * 0.22f);
-            float featherWidth = Math.max(
-                    6f,
-                    progressPaint.getTextSize() * GLOW_FEATHER_WIDTH_FACTOR);
-            LyricRevealFeatherPolicy.resolve(
-                    segmentLeft,
-                    segmentWidth,
-                    visibleWidth,
-                    featherWidth * 0.58f,
-                    featherWidth * 0.78f,
-                    glowPad,
-                    glowPad,
-                    glowFeatherBounds);
-            if (!glowFeatherBounds.visible) {
-                return;
-            }
-            int paintAlpha = (progressPaint.getColor() >>> 24) & 0xFF;
-            if (progressPaint == activePaint) {
-                paintAlpha = Math.round(paintAlpha * (1f - mainProgressAodAmount));
-            }
-            if (paintAlpha <= 0) return;
-
-            GlowSegmentCache glowCache = obtainGlowSegmentCache(
-                    line,
-                    text,
-                    start,
-                    end,
-                    segmentWidth,
-                    glowPad,
-                    progressPaint);
-            if (glowCache == null || glowCache.bitmap == null) {
-                return;
-            }
-            float bitmapLeft = x - glowCache.padding;
-            float bitmapTop = y - glowCache.baseline;
-            if (glowFeatherBounds.solid) {
-                drawGlowBitmapBand(
-                        canvas,
-                        glowCache,
-                        bitmapLeft,
-                        bitmapTop,
-                        glowFeatherBounds.clipLeft,
-                        glowFeatherBounds.clipRight,
-                        paintAlpha);
-                return;
-            }
-
-            // Keep the bloom a little behind and in front of the actual reveal point. The
-            // foreground text uses the same wide, soft transition, so this reads as one wet
-            // highlight instead of two independently moving vertical edges.
-            float solidEnd = Math.min(glowFeatherBounds.clipRight, glowFeatherBounds.featherStart);
-            if (solidEnd > glowFeatherBounds.clipLeft) {
-                drawGlowBitmapBand(
-                        canvas,
-                        glowCache,
-                        bitmapLeft,
-                        bitmapTop,
-                        glowFeatherBounds.clipLeft,
-                        solidEnd,
-                        paintAlpha);
-            }
-            float featherClipLeft = Math.max(glowFeatherBounds.clipLeft, glowFeatherBounds.featherStart);
-            float featherClipRight = Math.min(glowFeatherBounds.clipRight, glowFeatherBounds.featherEnd);
-            if (featherClipRight > featherClipLeft) {
-                if (canvas.isHardwareAccelerated()) {
-                    drawContinuousGlowFeather(
-                            canvas,
-                            glowCache,
-                            bitmapLeft,
-                            bitmapTop,
-                            glowFeatherBounds.featherStart,
-                            glowFeatherBounds.featherEnd,
-                            featherClipLeft,
-                            featherClipRight,
-                            paintAlpha);
-                } else {
-                    // Software canvases cannot reliably compose DST_IN through a saveLayer. Keep a
-                    // denser, eased fallback so they retain the same visual intent without seams.
-                    drawSoftwareGlowFeather(
-                            canvas,
-                            glowCache,
-                            bitmapLeft,
-                            bitmapTop,
-                            glowFeatherBounds.featherStart,
-                            glowFeatherBounds.featherEnd,
-                            featherClipLeft,
-                            featherClipRight,
-                            paintAlpha);
-                }
-            }
-            glowBitmapPaint.setAlpha(255);
-        }
-
-        private void drawContinuousGlowFeather(
-                Canvas canvas,
-                GlowSegmentCache glowCache,
-                float bitmapLeft,
-                float bitmapTop,
-                float featherStart,
-                float featherEnd,
-                float featherClipLeft,
-                float featherClipRight,
-                int paintAlpha) {
-            if (featherClipRight <= featherClipLeft || featherEnd <= featherStart || paintAlpha <= 0) {
-                return;
-            }
-            int layerSave = canvas.saveLayer(
-                    featherClipLeft,
-                    0f,
-                    featherClipRight,
-                    canvas.getHeight(),
-                    null);
-            try {
-                drawGlowBitmapBand(
-                        canvas,
-                        glowCache,
-                        bitmapLeft,
-                        bitmapTop,
-                        featherClipLeft,
-                        featherClipRight,
-                        paintAlpha);
-                float featherSpan = Math.max(1f, featherEnd - featherStart);
-                glowFeatherMaskShaderMatrix.setScale(featherSpan, 1f);
-                glowFeatherMaskShaderMatrix.postTranslate(featherStart, 0f);
-                glowFeatherMaskShader.setLocalMatrix(glowFeatherMaskShaderMatrix);
-                glowFeatherMaskPaint.setShader(glowFeatherMaskShader);
-                glowFeatherMaskPaint.setXfermode(glowFeatherMaskXfermode);
-                canvas.drawRect(
-                        featherClipLeft,
-                        0f,
-                        featherClipRight,
-                        canvas.getHeight(),
-                        glowFeatherMaskPaint);
-            } finally {
-                glowFeatherMaskPaint.setXfermode(null);
-                glowFeatherMaskPaint.setShader(null);
-                canvas.restoreToCount(layerSave);
-            }
-        }
-
-        private void drawSoftwareGlowFeather(
-                Canvas canvas,
-                GlowSegmentCache glowCache,
-                float bitmapLeft,
-                float bitmapTop,
-                float featherStart,
-                float featherEnd,
-                float featherClipLeft,
-                float featherClipRight,
-                int paintAlpha) {
-            for (int band = 0; band < SOFTWARE_GLOW_FEATHER_BANDS; band++) {
-                float startAmount = band / (float) SOFTWARE_GLOW_FEATHER_BANDS;
-                float endAmount = (band + 1f) / SOFTWARE_GLOW_FEATHER_BANDS;
-                float bandLeft = Math.max(
-                        featherClipLeft,
-                        featherStart + (featherEnd - featherStart) * startAmount);
-                float bandRight = Math.min(
-                        featherClipRight,
-                        featherStart + (featherEnd - featherStart) * endAmount);
-                if (bandRight <= bandLeft) {
-                    continue;
-                }
-                float alphaAmount = 1f - smootherStep(
-                        (band + 0.5f) / SOFTWARE_GLOW_FEATHER_BANDS);
-                drawGlowBitmapBand(
-                        canvas,
-                        glowCache,
-                        bitmapLeft,
-                        bitmapTop,
-                        bandLeft,
-                        bandRight,
-                        Math.round(paintAlpha * alphaAmount));
-            }
-        }
-
-        private void drawGlowBitmapBand(
-                Canvas canvas,
-                GlowSegmentCache glowCache,
-                float bitmapLeft,
-                float bitmapTop,
-                float clipLeft,
-                float clipRight,
-                int alpha) {
-            if (canvas == null
-                    || glowCache == null
-                    || glowCache.bitmap == null
-                    || clipRight <= clipLeft
-                    || alpha <= 0) {
-                return;
-            }
-            glowBitmapPaint.setAlpha(Math.max(0, Math.min(255, alpha)));
-            int save = canvas.save();
-            try {
-                canvas.clipRect(clipLeft, 0f, clipRight, canvas.getHeight());
-                canvas.drawBitmap(glowCache.bitmap, bitmapLeft, bitmapTop, glowBitmapPaint);
-            } finally {
-                canvas.restoreToCount(save);
-            }
-        }
-
-        /** A glyph-local mask keeps the full shaping context, then lets the bloom extend beyond its cell. */
-        private void drawWordEmphasisGlow(Canvas canvas, WordLine line, String text, LyricDrawLine row,
-                int start, int end, float x, float y, float prefix, float advance,
-                float leftExpand, float rightExpand, float amount) {
-            if (!uiConfig.glowEnabled || uiConfig.glowIntensityPercent <= 0) return;
-            GlowSegmentCache cache = obtainEmphasisGlowCache(
-                    line, text, row, start, end, prefix, advance, leftExpand, rightExpand);
-            if (cache == null || cache.bitmap == null) return;
-            int alpha = Math.round(((activePaint.getColor() >>> 24) & 255)
-                    * WordEmphasisGeometry.EMPHASIS_GLOW_ALPHA * amount * uiConfig.glowIntensityPercent / 100f);
-            glowBitmapPaint.setAlpha(Math.max(0, Math.min(255, alpha)));
-            canvas.drawBitmap(cache.bitmap, x + prefix - cache.padding, y - cache.baseline, glowBitmapPaint);
-        }
-
-        private GlowSegmentCache obtainEmphasisGlowCache(WordLine line, String text, LyricDrawLine row,
-                int start, int end, float prefix, float advance, float leftExpand, float rightExpand) {
-            if (advance <= 0f || start >= end) return null;
-            int sizeKey = Math.max(1, Math.round(activePaint.getTextSize() * 10f));
-            int widthKey = Math.max(1, Math.round(advance * 10f));
-            int radiusKey = Math.max(1, Math.round(charLift.emphasisGlowRadius * 10f));
-            Typeface typeface = activePaint.getTypeface();
-            GlowSegmentCache target = null;
-            for (GlowSegmentCache cache : emphasisGlowSegmentCaches) {
-                if (cache.matches(line, text, start, end, sizeKey, widthKey, typeface)
-                        && cache.contextStart == row.start && cache.contextEnd == row.end
-                        && cache.radiusKey == radiusKey) {
-                    cache.lastUsed = ++glowCacheUseCounter;
-                    return cache;
-                }
-                if (target == null || cache.lastUsed < target.lastUsed) target = cache;
-            }
-            if (target == null) return null;
-            if (emphasisMaskFilter == null || emphasisMaskRadiusKey != radiusKey) {
-                emphasisMaskFilter = new BlurMaskFilter(charLift.emphasisGlowRadius, BlurMaskFilter.Blur.NORMAL);
-                emphasisMaskRadiusKey = radiusKey;
-            }
-            glowRasterPaint.set(activePaint);
-            glowRasterPaint.setStyle(Paint.Style.FILL);
-            glowRasterPaint.clearShadowLayer();
-            glowRasterPaint.setShader(null);
-            glowRasterPaint.setColorFilter(null);
-            glowRasterPaint.setMaskFilter(null);
-            glowRasterPaint.setColor(0xFFFFFFFF);
-            glowRasterPaint.getFontMetrics(glowFontMetrics);
-            float safeLeftExpand = Math.max(0f, leftExpand);
-            float safeRightExpand = Math.max(0f, rightExpand);
-            int extraMaskPad = (int) Math.ceil(Math.max(safeLeftExpand, safeRightExpand));
-            int padding = Math.max(2, (int) Math.ceil(charLift.emphasisGlowRadius * 2.2f)) + extraMaskPad;
-            float baseline = padding - LyricUiLayoutPolicy.outwardFontTop(glowFontMetrics.top);
-            int width = Math.max(1, (int) Math.ceil(advance) + padding * 2 + 2);
-            int height = Math.max(1, (int) LyricUiLayoutPolicy.fontOuterHeight(
-                    glowFontMetrics.top, glowFontMetrics.bottom) + padding * 2 + 2);
-            target.ensureBitmap(width, height);
-            target.ensureMaskBitmap(width, height);
-            if (target.bitmap == null || target.maskBitmap == null) return null;
-            target.bitmap.eraseColor(0);
-            target.maskBitmap.eraseColor(0);
-            int save = target.maskCanvas.save();
-            try {
-                target.maskCanvas.clipRect(
-                        padding - safeLeftExpand,
-                        0f,
-                        padding + advance + safeRightExpand,
-                        height);
-                target.maskCanvas.drawText(text, row.start, row.end, padding - prefix, baseline, glowRasterPaint);
-            } finally {
-                target.maskCanvas.restoreToCount(save);
-            }
-            try {
-                glowRasterPaint.setColor(palette.glowShadow);
-                glowRasterPaint.setMaskFilter(emphasisMaskFilter);
-                target.canvas.drawBitmap(target.maskBitmap, 0f, 0f, glowRasterPaint);
-            } finally {
-                glowRasterPaint.setMaskFilter(null);
-            }
-            target.line = line; target.text = text; target.typeface = typeface;
-            target.start = start; target.end = end;
-            target.contextStart = row.start; target.contextEnd = row.end; target.radiusKey = radiusKey;
-            target.textSizeKey = sizeKey; target.widthKey = widthKey;
-            target.padding = padding; target.baseline = baseline; target.lastUsed = ++glowCacheUseCounter;
-            return target;
-        }
-
-        private GlowSegmentCache obtainGlowSegmentCache(
-                WordLine line,
-                String text,
-                int start,
-                int end,
-                float segmentWidth,
-                float glowPad,
-                TextPaint progressPaint) {
-            if (line == null || TextUtils.isEmpty(text) || start >= end) {
-                return null;
-            }
-            int textSizeKey = Math.max(1, Math.round(progressPaint.getTextSize() * 10f));
-            int widthKey = Math.max(1, Math.round(segmentWidth));
-            Typeface typeface = progressPaint.getTypeface();
-            GlowSegmentCache target = null;
-            for (GlowSegmentCache cache : glowSegmentCaches) {
-                if (cache.matches(line, text, start, end, textSizeKey, widthKey, typeface)) {
-                    cache.lastUsed = ++glowCacheUseCounter;
-                    return cache;
-                }
-                if (target == null || cache.lastUsed < target.lastUsed) {
-                    target = cache;
-                }
-            }
-            if (target == null) {
-                return null;
-            }
-
-            if (!uiConfig.glowEnabled || uiConfig.glowIntensityPercent <= 0) {
-                return null;
-            }
-            float glowRadius = Math.max(
-                    2f,
-                    progressPaint.getTextSize()
-                            * uiConfig.glowRadiusPercent
-                            / 100f
-                            * SETTLED_GLOW_RADIUS_FACTOR);
-            int radiusKey = Math.max(1, Math.round(glowRadius * 10f));
-            if (glowMaskFilter == null || glowMaskRadiusKey != radiusKey) {
-                glowMaskFilter = new BlurMaskFilter(glowRadius, BlurMaskFilter.Blur.NORMAL);
-                glowMaskRadiusKey = radiusKey;
-            }
-            int padding = Math.max(2, (int) Math.ceil(Math.max(glowPad, glowRadius * 2.2f)));
-            glowRasterPaint.setTypeface(typeface);
-            glowRasterPaint.setTextSize(progressPaint.getTextSize());
-            glowRasterPaint.setStyle(Paint.Style.FILL);
-            glowRasterPaint.clearShadowLayer();
-            glowRasterPaint.setShader(null);
-            glowRasterPaint.setColorFilter(null);
-            glowRasterPaint.getFontMetrics(glowFontMetrics);
-            float baseline = padding
-                    - LyricUiLayoutPolicy.outwardFontTop(glowFontMetrics.top);
-            int requiredWidth = Math.max(1, (int) Math.ceil(segmentWidth) + padding * 2 + 2);
-            int requiredHeight = Math.max(
-                    1,
-                    (int) LyricUiLayoutPolicy.fontOuterHeight(
-                            glowFontMetrics.top,
-                            glowFontMetrics.bottom)
-                            + padding * 2
-                            + 2);
-            target.ensureBitmap(requiredWidth, requiredHeight);
-            if (target.bitmap == null || target.canvas == null) {
-                return null;
-            }
-            target.bitmap.eraseColor(0);
-            int rasterSave = target.canvas.save();
-            try {
-                target.canvas.clipRect(0, 0, requiredWidth, requiredHeight);
-                glowRasterPaint.setColor(scaleAlpha(
-                        palette.glowShadow,
-                        SETTLED_GLOW_ALPHA_FACTOR));
-                glowRasterPaint.setMaskFilter(glowMaskFilter);
-                target.canvas.drawText(text, start, end, padding, baseline, glowRasterPaint);
-            } finally {
-                glowRasterPaint.setMaskFilter(null);
-                target.canvas.restoreToCount(rasterSave);
-            }
-            // The opaque active glyph is drawn immediately after this cached bloom. Do not add
-            // a second unblurred fill underneath it: its anti-aliased edge is what made the
-            // settled highlight look like it had a visible outline.
-
-            target.line = line;
-            target.text = text;
-            target.start = start;
-            target.end = end;
-            target.textSizeKey = textSizeKey;
-            target.widthKey = widthKey;
-            target.typeface = typeface;
-            target.padding = padding;
-            target.baseline = baseline;
-            target.lastUsed = ++glowCacheUseCounter;
-            return target;
-        }
-
-        void clearGlowCache() {
-            MAIN_ROW_GEOMETRY.clear();
-            for (GlowSegmentCache cache : glowSegmentCaches) {
-                cache.clear();
-            }
-            for (GlowSegmentCache cache : emphasisGlowSegmentCaches) {
-                cache.clear();
-            }
-            for (GraphemeLayoutCache cache : graphemeLayoutCaches) {
-                cache.clear();
-            }
-            charLift.reset();
-            charLiftUnavailable = false;
-            clearRenderableTranslationCache();
-        }
-
-        private void drawRevealedText(
-                Canvas canvas,
-                String text,
-                int start,
-                int end,
-                float x,
-                float y,
-                float segmentWidth,
-                float revealWidth) {
-            if (mainProgressAodAmount > 0f) {
-                drawWakeBlendedHighlight(canvas, text, start, end, x, y, segmentWidth, revealWidth);
-                return;
-            }
-            drawRevealedText(
-                    canvas,
-                    text,
-                    start,
-                    end,
-                    x,
-                    y,
-                    segmentWidth,
-                    revealWidth,
-                    activePaint,
-                    activeFeatherPaint);
-        }
-
-        private void drawWakeBlendedHighlight(Canvas canvas, String text, int start, int end,
-                float x, float y, float width, float reveal) {
-            if (TextUtils.isEmpty(text) || start >= end || width <= 0f) return;
-            float amount = mainProgressAodAmount;
-            int originalColor = activePaint.getColor();
-            if (amount >= 1f || reveal >= width) {
-                canvas.drawText(text, start, end, x, y, activePaint);
-                return;
-            }
-            if (reveal <= 0f) {
-                activePaint.setColor(scaleAlpha(originalColor, amount));
-            } else {
-                // One highlighter mask, rather than two overlapping active layers:
-                // sung ink stays bright, while unsung ink fades to its normal base.
-                if (wakeHighlightShader == null || wakeShaderX != x || wakeShaderWidth != width
-                        || wakeShaderReveal != reveal || wakeShaderAmount != amount
-                        || wakeShaderColor != originalColor) {
-                    float feather = Math.max(1f, activePaint.getTextSize() * ACTIVE_FEATHER_WIDTH_FACTOR);
-                    float backFeather = feather * 0.65f;
-                    float frontFeather = feather * 0.85f;
-                    float overhangPad = Math.min(
-                            Math.max(2f, activePaint.getTextSize() * 0.25f),
-                            frontFeather * 0.5f);
-                    LyricRevealFeatherPolicy.resolve(
-                            x,
-                            width,
-                            reveal,
-                            backFeather,
-                            frontFeather,
-                            overhangPad,
-                            overhangPad,
-                            revealFeatherBounds);
-                    float from = revealFeatherBounds.featherStart;
-                    float to = revealFeatherBounds.featherEnd;
-                    int[] colors = new int[palette.activeFeatherColors.length];
-                    for (int i = 0; i < colors.length; i++) {
-                        float wordMask = ((palette.activeFeatherColors[i] >>> 24) & 0xff) / 255f;
-                        int alpha = Math.round(255f * LyricWakeTransitionPolicy.highlightAmount(wordMask, amount));
-                        colors[i] = (originalColor & 0x00ffffff) | (alpha << 24);
-                    }
-                    wakeHighlightShader = new LinearGradient(from, 0f, to, 0f, colors,
-                            new float[]{0f, 0.13f, 0.32f, 0.55f, 0.76f, 0.92f, 1f}, Shader.TileMode.CLAMP);
-                    wakeShaderX = x;
-                    wakeShaderWidth = width;
-                    wakeShaderReveal = reveal;
-                    wakeShaderAmount = amount;
-                    wakeShaderColor = originalColor;
-                }
-                activePaint.setShader(wakeHighlightShader);
-            }
-            try {
-                canvas.drawText(text, start, end, x, y, activePaint);
-            } finally {
-                activePaint.setShader(null);
-                activePaint.setColor(originalColor);
-            }
-        }
-
-        private LinearGradient resolveActiveFeatherShader() {
-            String primaryColor = uiConfig.primaryColor;
-            if (activeFeatherShader == null
-                    || !primaryColor.equals(activeFeatherPrimaryColor)) {
-                activeFeatherShader = new LinearGradient(
-                        0f,
-                        0f,
-                        1f,
-                        0f,
-                        palette.activeFeatherColors,
-                        new float[]{0f, 0.13f, 0.32f, 0.55f, 0.76f, 0.92f, 1f},
-                        Shader.TileMode.CLAMP);
-                activeFeatherPrimaryColor = primaryColor;
-            }
-            return activeFeatherShader;
-        }
-
-        private void drawRevealedText(
-                Canvas canvas,
-                String text,
-                int start,
-                int end,
-                float x,
-                float y,
-                float segmentWidth,
-                float revealWidth,
-                TextPaint revealPaint,
-                TextPaint featherPaint) {
-            if (TextUtils.isEmpty(text) || start >= end || segmentWidth <= 0f || revealWidth <= 0f) {
-                return;
-            }
-
-            float featherWidth = Math.max(1f, revealPaint.getTextSize() * ACTIVE_FEATHER_WIDTH_FACTOR);
-            float backFeather = featherWidth * 0.65f;
-            float frontFeather = featherWidth * 0.85f;
-            float overhangPad = Math.min(
-                    Math.max(2f, revealPaint.getTextSize() * 0.25f),
-                    frontFeather * 0.5f);
-            LyricRevealFeatherPolicy.resolve(
-                    x,
-                    segmentWidth,
-                    revealWidth,
-                    backFeather,
-                    frontFeather,
-                    overhangPad,
-                    overhangPad,
-                    revealFeatherBounds);
-            if (!revealFeatherBounds.visible) {
-                return;
-            }
-
-            if (revealFeatherBounds.solid) {
-                canvas.drawText(text, start, end, x, y, revealPaint);
-                return;
-            }
-
-            float solidEnd = Math.min(revealFeatherBounds.clipRight, revealFeatherBounds.featherStart);
-            if (solidEnd > revealFeatherBounds.clipLeft) {
-                int solidSave = canvas.save();
-                try {
-                    canvas.clipRect(revealFeatherBounds.clipLeft, 0f, solidEnd, canvas.getHeight());
-                    canvas.drawText(text, start, end, x, y, revealPaint);
-                } finally {
-                    canvas.restoreToCount(solidSave);
-                }
-            }
-
-            float featherClipLeft = Math.max(revealFeatherBounds.clipLeft, revealFeatherBounds.featherStart);
-            float featherClipRight = Math.min(revealFeatherBounds.clipRight, revealFeatherBounds.featherEnd);
-            if (featherClipRight <= featherClipLeft) {
-                return;
-            }
-
-            float featherSpan = Math.max(1f, revealFeatherBounds.featherEnd - revealFeatherBounds.featherStart);
-            activeFeatherShaderMatrix.setScale(featherSpan, 1f);
-            activeFeatherShaderMatrix.postTranslate(revealFeatherBounds.featherStart, 0f);
-            LinearGradient featherShader = resolveActiveFeatherShader();
-            featherShader.setLocalMatrix(activeFeatherShaderMatrix);
-            featherPaint.setAlpha((revealPaint.getColor() >>> 24) & 0xFF);
-            featherPaint.setShader(featherShader);
-            int featherSave = canvas.save();
-            try {
-                canvas.clipRect(featherClipLeft, 0f, featherClipRight, canvas.getHeight());
-                canvas.drawText(text, start, end, x, y, featherPaint);
-            } finally {
-                canvas.restoreToCount(featherSave);
-                featherPaint.setShader(null);
-            }
-        }
-
-        private void buildDrawLines(
-                WordLine line,
-                String text,
-                float availableWidth,
-                boolean singleLine,
-                boolean balanceUntranslatedText) {
-            int textSizeKey = Math.max(1, Math.round(inactivePaint.getTextSize() * 10f));
-            drawLayoutEngine.build(
-                    line,
-                    text,
-                    availableWidth,
-                    singleLine,
-                    balanceUntranslatedText,
-                    textSizeKey,
-                    inactivePaint.getTypeface());
-        }
-
-        private float secondaryWrappedLineGap(Context context, int count) {
-            return count > 1 ? secondaryTextRatio() * LyricUiLayoutPolicy.addWrappedLineSpacing(
-                    dp(context, WRAPPED_LINE_BASE_GAP_DP),
-                    dp(context, LyricUiLayoutPolicy.wrappedLineSpacingTenthsDp(uiConfig) / 10f)) : 0f;
-        }
-
-        private float secondaryTextBlockHeight(TextView textView, WordLine line, float width) {
-            if (line == null || TextUtils.isEmpty(line.text)) return 0f;
-            secondaryGeometryPaint.set(inactivePaint);
-            secondaryGeometryPaint.setTextSize(inactivePaint.getTextSize() * secondaryTextRatio());
-            secondaryDrawLayoutEngine.build(line, line.text, width, false, false,
-                    Math.max(1, Math.round(secondaryGeometryPaint.getTextSize() * 10f)),
-                    secondaryGeometryPaint.getTypeface());
-            int count = LyricUiLayoutPolicy.visibleMainLineCount(
-                    secondaryDrawLines.size(), visibleMainDrawLines(line));
-            secondaryGeometryPaint.getFontMetrics(secondaryFontMetrics);
-            return LyricUiLayoutPolicy.mainTextBlockHeight(
-                    secondaryFontMetrics.top, secondaryFontMetrics.ascent,
-                    secondaryFontMetrics.descent, secondaryFontMetrics.bottom,
-                    count, secondaryWrappedLineGap(textView.getContext(), count));
-        }
-
-        private static boolean isCompactLyricSlot(TextView textView, float availableHeight) {
-            return availableHeight <= dp(textView.getContext(), 52f);
-        }
-
-        private void configurePaints(TextView textView, boolean untranslatedLayout) {
-            Typeface typeface = resolveConfiguredTypeface(typefaceResolver.resolve(
-                    findContainingLyricsRecyclerView(textView), textView.getTypeface()));
-            if (inactivePaint.getTypeface() != typeface
-                    || playedPaint.getTypeface() != typeface
-                    || activePaint.getTypeface() != typeface
-                    || activeGlowPaint.getTypeface() != typeface
-                    || activeFeatherPaint.getTypeface() != typeface
-                    || translationPaint.getTypeface() != typeface
-                    || translationActivePaint.getTypeface() != typeface
-                    || translationFeatherPaint.getTypeface() != typeface) {
-                inactivePaint.setTypeface(typeface);
-                playedPaint.setTypeface(typeface);
-                activePaint.setTypeface(typeface);
-                activeGlowPaint.setTypeface(typeface);
-                activeFeatherPaint.setTypeface(typeface);
-                translationPaint.setTypeface(typeface);
-                translationActivePaint.setTypeface(typeface);
-                translationFeatherPaint.setTypeface(typeface);
-            }
-            // Always plan at the configured full-size typography. Native focus changes
-            // own the View transform, never the glyph metrics or wrapped-line breaks.
-            float textSize = sp(textView.getContext(),
-                    LyricUiLayoutPolicy.mainTextSizeSp(uiConfig, untranslatedLayout));
-            float translationRatio = uiConfig.translationFontRatioPercent / 100f;
-            if (LyricPaintState.needsTextSizeSync(
-                    textSize,
-                    translationRatio,
-                    inactivePaint.getTextSize(),
-                    playedPaint.getTextSize(),
-                    activePaint.getTextSize(),
-                    activeGlowPaint.getTextSize(),
-                    activeFeatherPaint.getTextSize(),
-                    translationPaint.getTextSize(),
-                    translationActivePaint.getTextSize(),
-                    translationFeatherPaint.getTextSize())) {
-                setTextSize(textSize);
-            }
-            // Reveal drawing clears these after use. Reset only the two paints that can carry
-            // a transient shader so an interrupted draw cannot leak it into the next frame.
-            activeFeatherPaint.setShader(null);
-            translationFeatherPaint.setShader(null);
-        }
-
-        private void setTextSize(float size) {
-            inactivePaint.setTextSize(size);
-            playedPaint.setTextSize(size);
-            activePaint.setTextSize(size);
-            activeGlowPaint.setTextSize(size);
-            activeFeatherPaint.setTextSize(size);
-            float translationRatio = uiConfig.translationFontRatioPercent / 100f;
-            translationPaint.setTextSize(size * translationRatio);
-            translationActivePaint.setTextSize(size * translationRatio);
-            translationFeatherPaint.setTextSize(size * translationRatio);
-        }
-
-        private float resolveTextX(TextView textView, float measuredWidth, float availableWidth) {
-            float left = textView.getPaddingLeft();
-            if (measuredWidth > availableWidth) {
-                long now = lyricAnimationTimeMillis();
-                if (isLyricVerboseDiagnosticsEnabled()
-                        && now - lastOverflowStartLogAt >= 3_000L) {
-                    lastOverflowStartLogAt = now;
-                    StructuredBridgeLog.info(
-                            BridgeDebugArea.RENDERER,
-                            BridgeEvents.RENDER_STATE_CHANGED,
-                            "Wide lyric uses logical-start overflow policy"
-                                    + " | alignment=" + uiConfig.alignment
-                                    + ", measuredWidth=" + measuredWidth
-                                    + ", availableWidth=" + availableWidth
-                                    + ", layoutDirection=" + textView.getLayoutDirection());
-                }
-                return textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
-                        ? left + availableWidth - measuredWidth
-                        : left;
-            }
-            boolean rtl = textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-            if (drawingAlignment == LyricUiConfig.ALIGN_CENTER) {
-                return left + (availableWidth - measuredWidth) / 2f;
-            }
-            if (drawingAlignment == LyricUiConfig.ALIGN_END) {
-                return rtl ? left : left + availableWidth - measuredWidth;
-            }
-            return rtl ? left + availableWidth - measuredWidth : left;
-        }
-
-        private float resolveTextX(
-                TextView textView,
-                String text,
-                int start,
-                int end,
-                TextPaint paint,
-                float measuredWidth,
-                float availableWidth) {
-            float mathematicalX = resolveTextX(textView, measuredWidth, availableWidth);
-            if (drawingAlignment != LyricUiConfig.ALIGN_CENTER
-                    || measuredWidth > availableWidth
-                    || paint == null
-                    || TextUtils.isEmpty(text)) {
-                return mathematicalX;
-            }
-            int safeStart = Math.max(0, Math.min(start, text.length()));
-            int safeEnd = Math.max(safeStart, Math.min(end, text.length()));
-            if (safeStart >= safeEnd) {
-                return mathematicalX;
-            }
-            opticalTextBounds.setEmpty();
-            paint.getTextBounds(text, safeStart, safeEnd, opticalTextBounds);
-            if (opticalTextBounds.isEmpty()) {
-                return mathematicalX;
-            }
-            return LyricUiLayoutPolicy.opticallyCenteredBaselineX(
-                    textView.getPaddingLeft(),
-                    availableWidth,
-                    opticalTextBounds.left,
-                    opticalTextBounds.right);
-        }
-
-        private void configureGeometryPaints(TextView textView, boolean untranslatedLayout) {
-            Typeface typeface = resolveConfiguredTypeface(typefaceResolver.resolve(
-                    findContainingLyricsRecyclerView(textView), textView.getTypeface()));
-            inactivePaint.setTypeface(typeface);
-            translationPaint.setTypeface(typeface);
-            float mainSize = sp(
-                    textView.getContext(),
-                    LyricUiLayoutPolicy.mainTextSizeSp(uiConfig, untranslatedLayout));
-            inactivePaint.setTextSize(mainSize);
-            translationPaint.setTextSize(
-                    mainSize * uiConfig.translationFontRatioPercent / 100f);
-        }
-
-        private Typeface resolveConfiguredTypeface(Typeface officialTypeface) {
-            if (fontChoice == LyricAppearanceSettings.APPLE) officialTypeface = AppleLyricTypeface.resolve(true);
-            int weight = uiConfig.fontWeight;
-            if (configuredTypefaceCached
-                    && configuredTypefaceSource == officialTypeface
-                    && configuredTypefaceWeight == weight) {
-                return configuredTypeface;
-            }
-            Typeface resolved;
-            if (weight == LyricUiConfig.WEIGHT_SYSTEM) {
-                resolved = officialTypeface;
-            } else if (weight == LyricUiConfig.WEIGHT_BOLD) {
-                resolved = Typeface.create(officialTypeface, Typeface.BOLD);
-            } else if (weight == LyricUiConfig.WEIGHT_MEDIUM && Build.VERSION.SDK_INT >= 28) {
-                resolved = Typeface.create(officialTypeface, 500, false);
-            } else {
-                resolved = Typeface.create(officialTypeface, Typeface.NORMAL);
-            }
-            configuredTypefaceSource = officialTypeface;
-            configuredTypefaceWeight = weight;
-            configuredTypeface = resolved;
-            configuredTypefaceCached = true;
-            return resolved;
-        }
-
-        private void applyFade(float fade) {
-            applyFade(fade, 0f);
-        }
-
-        private void applyFade(float fade, float focusAmount) {
-            float resolvedFade = fade * drawBaseFade;
-            float amount = Math.max(0f, Math.min(1f, focusAmount));
-            int inactiveColor = palette.inactive;
-            int focusedColor = palette.focusedInactive;
-            int activeColor = palette.active;
-            int playedColor = palette.played;
-            int glowFill = palette.glowFill;
-            inactivePaint.setColor(scaleAlpha(blendColor(inactiveColor, focusedColor, amount), resolvedFade));
-            playedPaint.setColor(scaleAlpha(playedColor, resolvedFade));
-            activePaint.setColor(scaleAlpha(activeColor, resolvedFade * rowWakeActivation));
-            activeGlowPaint.setColor(scaleAlpha(glowFill, resolvedFade * rowWakeActivation));
-            activeFeatherPaint.setColor(scaleAlpha(activeColor, resolvedFade * rowWakeActivation));
-            translationPaint.setColor(scaleAlpha(blendColor(inactiveColor, focusedColor, amount), resolvedFade));
-            translationActivePaint.setColor(scaleAlpha(activeColor, resolvedFade));
-            translationFeatherPaint.setColor(scaleAlpha(activeColor, resolvedFade));
-        }
-
-        private static int blendColor(int fromColor, int toColor, float amount) {
-            float progress = Math.max(0f, Math.min(1f, amount));
-            int fromA = (fromColor >>> 24) & 0xFF;
-            int fromR = (fromColor >>> 16) & 0xFF;
-            int fromG = (fromColor >>> 8) & 0xFF;
-            int fromB = fromColor & 0xFF;
-            int toA = (toColor >>> 24) & 0xFF;
-            int toR = (toColor >>> 16) & 0xFF;
-            int toG = (toColor >>> 8) & 0xFF;
-            int toB = toColor & 0xFF;
-            int a = Math.round(fromA + (toA - fromA) * progress);
-            int r = Math.round(fromR + (toR - fromR) * progress);
-            int g = Math.round(fromG + (toG - fromG) * progress);
-            int b = Math.round(fromB + (toB - fromB) * progress);
-            return (a << 24) | (r << 16) | (g << 8) | b;
-        }
-
-        private static int scaleAlpha(int color, float scale) {
-            int alpha = Math.round(((color >>> 24) & 0xFF) * Math.max(0f, Math.min(1f, scale)));
-            return (color & 0x00FFFFFF) | (alpha << 24);
-        }
-
-        private static final class GlowSegmentCache {
-            Bitmap bitmap;
-            Canvas canvas;
-            Bitmap maskBitmap;
-            Canvas maskCanvas;
-            int contextStart, contextEnd, radiusKey;
-            WordLine line;
-            String text;
-            Typeface typeface;
-            int start;
-            int end;
-            int textSizeKey;
-            int widthKey;
-            int padding;
-            float baseline;
-            long lastUsed;
-
-            boolean matches(
-                    WordLine candidateLine,
-                    String candidateText,
-                    int candidateStart,
-                    int candidateEnd,
-                    int candidateTextSizeKey,
-                    int candidateWidthKey,
-                    Typeface candidateTypeface) {
-                return bitmap != null
-                        && !bitmap.isRecycled()
-                        && line == candidateLine
-                        && TextUtils.equals(text, candidateText)
-                        && start == candidateStart
-                        && end == candidateEnd
-                        && textSizeKey == candidateTextSizeKey
-                        && widthKey == candidateWidthKey
-                        && typeface == candidateTypeface;
-            }
-
-            void ensureBitmap(int width, int height) {
-                boolean replace = bitmap == null
-                        || bitmap.isRecycled()
-                        || bitmap.getWidth() < width
-                        || bitmap.getHeight() < height;
-                if (!replace) {
-                    return;
-                }
-                bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                canvas = new Canvas(bitmap);
-            }
-
-            void ensureMaskBitmap(int width, int height) {
-                if (maskBitmap == null || maskBitmap.isRecycled()
-                        || maskBitmap.getWidth() < width || maskBitmap.getHeight() < height) {
-                    maskBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
-                    maskCanvas = new Canvas(maskBitmap);
-                }
-            }
-
-            void clear() {
-                line = null;
-                text = null;
-                typeface = null;
-                contextStart = contextEnd = radiusKey = -1;
-                lastUsed = 0L;
-            }
-        }
-
-        /** Per-draw scratch; persistent spring state belongs to WordLine. */
-        private static final class CharLiftState {
-            boolean lineActive;
-            WordLine line;
-            SyllableLiftMotion motion;
-            WordEmphasisMotion emphasis;
-            float emphasisStrength;
-            float emphasisGlowRadius;
-            float maxLift;
-            float[] prefixWidths;
-            int[] boundaries;
-            float[] inkLefts, inkRights;
-            boolean[] hasPrecedingInk;
-            boolean spacingSafe;
-            void reset() {
-                lineActive = false;
-                line = null;
-                motion = null;
-                emphasis = null;
-                emphasisStrength = 0f;
-                emphasisGlowRadius = 0f;
-                maxLift = 0f;
-                prefixWidths = null;
-                boundaries = null;
-                inkLefts = inkRights = null;
-                hasPrecedingInk = null;
-                spacingSafe = false;
-            }
-        }
-
-        private static final class GraphemeLayoutCache {
-            WordLine line;
-            String text;
-            Typeface typeface;
-            int start;
-            int end;
-            int textSizeKey;
-            float[] prefixWidths;
-            float[] inkLefts, inkRights;
-            boolean[] hasPrecedingInk;
-            boolean spacingSafe;
-            int[] boundaries;
-            long lastUsed;
-
-            boolean matches(
-                    WordLine candidateLine,
-                    String candidateText,
-                    int candidateStart,
-                    int candidateEnd,
-                    int candidateTextSizeKey,
-                    Typeface candidateTypeface) {
-                return prefixWidths != null
-                        && line == candidateLine
-                        && TextUtils.equals(text, candidateText)
-                        && start == candidateStart
-                        && end == candidateEnd
-                        && textSizeKey == candidateTextSizeKey
-                        && typeface == candidateTypeface;
-            }
-
-            void clear() {
-                line = null;
-                text = null;
-                typeface = null;
-                prefixWidths = null;
-                boundaries = null;
-                inkLefts = inkRights = null;
-                hasPrecedingInk = null;
-                spacingSafe = false;
-                lastUsed = 0L;
-            }
-        }
-
-        private static final class LyricGroupDrawContext {
-            float romanizationHeight, secondaryRomanizationHeight;
-            WordLyricModel model;
-            WordLine line;
-            String text;
-            String renderableTranslation;
-            WordRange activeWord;
-            WordRange glowActiveWord;
-            LyricWrappedWindowMotion.Sample lineWindow;
-            long position;
-            long glowPosition;
-            long auxiliaryPosition;
-            float auxiliaryHighlight;
-            float auxiliaryProgress;
-            boolean activeLine;
-            boolean liftSelected;
-            boolean lineAlreadySung;
-            boolean drawProgress;
-            boolean hasTranslation;
-            int wordIndex;
-            int glowWordIndex;
-            int visibleMainLineCount;
-            float availableWidth;
-            float focusAmount;
-            float fullLineOverlayAmount;
-            float baseTop;
-            float top;
-            boolean secondaryAboveMain;
-            float mainHeight;
-            float y;
-            float lineHeight;
-            float lineGap;
-            float translationGap;
-            float translationMetricsTop;
-            float translationAmount;
-            float translationLayoutAmount;
-            float translationHeight;
-            float secondaryAmount;
-            float secondaryGap;
-            float secondaryHeight;
-            int secondaryLineCount;
-            float secondaryMetricsTop;
-            float secondaryLineHeight;
-            float secondaryLineGap;
-            float secondaryTranslationAmount;
-            float secondaryTranslationHeight;
-            float secondaryTranslationGap;
-            float secondaryTranslationMetricsTop;
-        }
-
-    }
-
-    private static final class OplusMediaWhitelistBypassList extends AbstractList<String> {
-        private final ArrayList<String> values = new ArrayList<>();
+    static final class OplusMediaWhitelistBypassList extends AbstractList<String> {
+        private final ArrayList<String> baseValues = new ArrayList<>();
 
         OplusMediaWhitelistBypassList(List<?> delegate) {
             if (delegate != null) {
                 for (Object value : delegate) {
                     if (value != null) {
-                        addIfAbsent(value.toString());
+                        addIfAbsent(baseValues, value.toString());
                     }
                 }
             }
-            for (String packageName : ZhiBridgeRuntime.packages().toArray(new String[0])) {
-                addIfAbsent(packageName);
-            }
-            extraGeneration = LyriconPlayerRegistry.bindingsGeneration();
-            for (String packageName : LyriconPlayerRegistry.extraHistoryPackages()) {
-                addIfAbsent(packageName);
+        }
+
+        private static void addIfAbsent(List<String> target, String value) {
+            if (value != null && !value.isEmpty() && !target.contains(value)) {
+                target.add(value);
             }
         }
 
-        private void addIfAbsent(String value) {
-            if (!TextUtils.isEmpty(value) && !values.contains(value)) {
-                values.add(value);
+        private ArrayList<String> effectiveValues() {
+            ArrayList<String> effective = new ArrayList<>(baseValues);
+            if (ZhiBridgeRuntime.systemMediaWhitelistEnabled()) {
+                for (String packageName : ZhiBridgeRuntime.packages().toArray(new String[0])) {
+                    addIfAbsent(effective, packageName);
+                }
             }
+            return effective;
         }
 
         @Override
         public String get(int index) {
-            refreshExtras();
-            return values.get(index);
+            return effectiveValues().get(index);
         }
 
         @Override
         public int size() {
-            refreshExtras();
-            return values.size();
+            return effectiveValues().size();
         }
 
-        private int extraGeneration = Integer.MIN_VALUE;
-
-        private void refreshExtras() {
-            int generation = LyriconPlayerRegistry.bindingsGeneration();
-            if (generation == extraGeneration) {
-                return;
-            }
-            extraGeneration = generation;
-            for (String packageName : LyriconPlayerRegistry.extraHistoryPackages()) {
-                addIfAbsent(packageName);
-            }
+        @Override
+        public boolean contains(Object object) {
+            return effectiveValues().contains(object);
         }
 
         @Override
         public String toString() {
-            return values.toString();
+            return effectiveValues().toString();
         }
     }
 
@@ -21457,48 +17357,6 @@ public final class LockscreenLyricsModule extends XposedModule {
             this.length = length;
             this.contentHash = contentHash;
             this.normalized = normalized;
-        }
-    }
-
-    private static final class LyricsRecyclerMatch {
-        final WeakReference<View> recycler;
-        final WeakReference<View> itemView;
-
-        LyricsRecyclerMatch(View recycler, View itemView) {
-            this.recycler = new WeakReference<>(recycler);
-            this.itemView = new WeakReference<>(itemView);
-        }
-
-        View recycler() {
-            return recycler.get();
-        }
-
-        View itemView() {
-            return itemView.get();
-        }
-
-        boolean isUsable(TextView owner) {
-            View currentRecycler = recycler();
-            View currentItemView = itemView();
-            if (owner == null
-                    || currentRecycler == null
-                    || currentItemView == null
-                    || !owner.isAttachedToWindow()
-                    || !currentRecycler.isAttachedToWindow()
-                    || !currentItemView.isAttachedToWindow()) {
-                return false;
-            }
-            View child = owner;
-            Object parent = child.getParent();
-            for (int depth = 0; depth < 12 && parent instanceof View; depth++) {
-                View parentView = (View) parent;
-                if (parentView == currentRecycler) {
-                    return child == currentItemView;
-                }
-                child = parentView;
-                parent = child.getParent();
-            }
-            return false;
         }
     }
 

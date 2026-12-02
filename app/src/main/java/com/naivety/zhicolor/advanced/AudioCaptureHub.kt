@@ -34,17 +34,21 @@ internal class AudioCaptureHub private constructor(context: Context) {
         val bands = bandState.asStateFlow()
         val loudness = loudnessState.asStateFlow()
         val backgroundAudio = backgroundState.asStateFlow()
+        @Volatile var sequence: Long = 0L
+            private set
+        @Volatile var onPublish: (() -> Unit)? = null
         private var closed = false
 
-        fun start(session: Int, route: String = "", trackKey: String = "", playerPackage: String = "") {
+        fun start(session: Int, route: String = "", trackKey: String = "", playerPackage: String = "", needsBands: Boolean = true) {
             synchronized(Companion) {
-                if (!closed) update(this, PlaybackCaptureRequest(session, route, trackKey, playerPackage))
+                if (!closed) update(this, PlaybackCaptureRequest(session, route, trackKey, playerPackage), needsBands)
             }
         }
-        fun stop() = synchronized(Companion) { if (!closed) update(this, null) }
+        fun stop() = synchronized(Companion) { if (!closed) update(this, null, false) }
         fun close() = synchronized(Companion) {
             if (!closed) {
-                update(this, null)
+                onPublish = null
+                update(this, null, false)
                 closed = true
                 leases.remove(this)
                 if (leases.isEmpty()) {
@@ -55,14 +59,22 @@ internal class AudioCaptureHub private constructor(context: Context) {
             }
         }
         internal fun publish(values: List<Float>, level: Float, background: BackgroundAudioFrame) {
+            if (sequence > 0L && level == 0f && loudnessState.value == 0f &&
+                background == BackgroundAudioFrame.SILENT && backgroundState.value == BackgroundAudioFrame.SILENT &&
+                values === ZERO_BANDS && bandState.value === ZERO_BANDS) {
+                return
+            }
             bandState.value = values
             loudnessState.value = level
             backgroundState.value = background
+            sequence++
+            onPublish?.invoke()
         }
     }
 
-    private fun update(lease: Lease, request: PlaybackCaptureRequest?) {
-        policy.update(lease, request)
+    private fun update(lease: Lease, request: PlaybackCaptureRequest?, needsBands: Boolean) {
+        policy.update(lease, request, needsBands)
+        controller.setSpectrumBandsNeeded(policy.needsSpectrumBands)
         val next = policy.selected
         if (next != capturing) {
             capturing = next

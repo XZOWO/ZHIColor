@@ -20,7 +20,7 @@ public final class SyllableLiftMotion {
     private final long[] beganAt;
     private final int[] characterStarts, characterEnds, characterRanges;
     private final int characterSegmentCount;
-    private boolean initialized, running;
+    private boolean initialized, running, allowScrubVelocity;
     private long lastPosition, lastNow;
 
     public SyllableLiftMotion(List<WordRange> ranges) {
@@ -310,12 +310,16 @@ public final class SyllableLiftMotion {
         return any;
     }
 
+    public void setAllowScrubVelocity(boolean allowScrubVelocity) {
+        this.allowScrubVelocity = allowScrubVelocity;
+    }
+
     /** First observation and discontinuities settle immediately; ordinary retargets keep velocity. */
     public void sample(long position, long now, boolean selected, boolean animate) {
         boolean continuous = initialized && now >= lastNow;
         long elapsed = continuous ? now - lastNow : 0L;
         if (elapsed < 0L || elapsed > MAX_OBSERVATION_GAP_MS) continuous = false;
-        if (continuous) {
+        if (continuous && !allowScrubVelocity) {
             double positionDelta = (double) position - lastPosition;
             continuous = positionDelta >= -POSITION_JUMP_TOLERANCE_MS
                     && positionDelta <= Math.max(POSITION_JUMP_TOLERANCE_MS, elapsed + 160d);

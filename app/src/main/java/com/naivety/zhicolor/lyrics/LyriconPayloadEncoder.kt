@@ -2,6 +2,7 @@ package com.naivety.zhicolor.lyrics
 
 import io.github.proify.lyricon.lyric.model.Song
 import io.github.proify.lyricon.lyric.model.LyricWord
+import com.naivety.zhicolor.bridge.HomeCardLyricBridge
 import com.naivety.zhicolor.bridge.render.TimedLyricTextMapper
 import com.naivety.zhicolor.bridge.render.WordRange
 import org.json.JSONArray
@@ -75,12 +76,64 @@ object LyriconPayloadEncoder {
                 result.put(JSONObject().put("begin",word.begin).put("end",finish).put("text",clean(word.text.orEmpty())))
             }
     }
-    fun matches(song: Song,title: String?,artist: String?): Boolean {
+    fun matches(song: Song,title: String?,artist: String?): Boolean = matches(song,title,artist,null)
+    fun matches(song: Song,title: String?,artist: String?,album: String?): Boolean {
         val wanted=normalize(song.name);if(wanted.isEmpty()) return false
         val observed=normalize(title); val observedArtist=normalize(artist)
         val wantedArtist=normalize(song.artist)
         val artistMatches=wantedArtist.isEmpty() || observedArtist.isEmpty() || wantedArtist==observedArtist
-        return (wanted==observed && artistMatches) || (observedArtist.contains(wanted) && normalize(song.artist).let { it.isNotEmpty()&&observedArtist.contains(it) })
+        if(wanted==observed && artistMatches) {
+            return true
+        }
+        if(observed.isEmpty() && observedArtist.isEmpty()) return false
+        if(HomeCardLyricBridge.doesSongMatchTrack(song.name,song.artist,title,artist)) {
+            return true
+        }
+        if(HomeCardLyricBridge.isLiveLyricInTitleCandidateNeedingTextCheck(song.name,song.artist,title,artist)) {
+            if(!HomeCardLyricBridge.isSameArtist(song.artist,artist)
+                && !album.isNullOrBlank()
+                && HomeCardLyricBridge.isSameArtist(song.artist,album)) {
+                return true
+            }
+            if(songContainsLyricLine(song,title)) {
+                return true
+            }
+        }
+        return false
+    }
+    private fun songContainsLyricLine(song: Song,query: String?): Boolean {
+        val normQuery=normalizeCompact(query)
+        if(normQuery.isEmpty()) return false
+        val lyrics=song.lyrics.orEmpty()
+        for(line in lyrics) {
+            if(matchesLyricField(normQuery,line.text)) return true
+            if(matchesLyricField(normQuery,line.translation)) return true
+            if(matchesLyricField(normQuery,line.roma)) return true
+            if(matchesLyricField(normQuery,line.secondary)) return true
+            val lineWords=line.words
+            if(!lineWords.isNullOrEmpty() && line.text.isNullOrBlank()) {
+                val joined=buildString { for(w in lineWords) append(w.text.orEmpty()) }
+                if(matchesLyricField(normQuery,joined)) return true
+            }
+        }
+        return false
+    }
+    private fun matchesLyricField(normQuery: String,candidate: String?): Boolean {
+        if(candidate.isNullOrBlank()) return false
+        val normCandidate=normalizeCompact(candidate)
+        if(normCandidate.isEmpty()) return false
+        if(normCandidate==normQuery) return true
+        return normQuery.length>=4 && normCandidate.length>=4 &&
+            (normCandidate.contains(normQuery) || normQuery.contains(normCandidate))
+    }
+    private fun normalizeCompact(text: String?): String {
+        if(text.isNullOrBlank()) return ""
+        val nfkc=Normalizer.normalize(text,Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        val sb=StringBuilder(nfkc.length)
+        for(ch in nfkc) {
+            if(Character.isLetterOrDigit(ch)) sb.append(ch)
+        }
+        return sb.toString()
     }
     private fun words(items: List<LyricWord>?,fallback: String,end: Long): String {
         val valid=items.orEmpty().filter { it.begin>=0 && (it.end>it.begin || it.duration>0) && !it.text.isNullOrEmpty() }.sortedBy { it.begin }

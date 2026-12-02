@@ -3,7 +3,6 @@
     <string name="scr_back">Back</string>
     <string name="scr_more">More</string>
     <string name="scr_translation">Translation</string>
-    <string name="scr_player_translations">Per-app translation</string>
     <string name="scr_cleanup">Intro cleanup</string>
     <string name="scr_logs">Logs</string>
     <string name="scr_import">Import settings</string>
@@ -20,7 +19,6 @@
     <string name="scr_import_failed">Could not import</string>
     <string name="scr_unlimited">No limit</string>
     <string name="scr_seconds">%1$d s</string>
-    <string name="scr_default_translation">Show translations by default</string>
     <string name="scr_default_translation_button">Show translation button by default</string>
     <string name="scr_translation_button">Translation button</string>
     <string name="scr_follow_global">Follow global settings</string>
@@ -28,8 +26,6 @@
     <string name="scr_status">Status</string>
     <string name="scr_connected">Connected</string>
     <string name="scr_disconnected">Disconnected</string>
-    <string name="scr_waiting">Waiting for connection</string>
-    <string name="scr_inactive">Inactive</string>
     <string name="scr_initialization">Initialization</string>
     <string name="scr_media">Media</string>
     <string name="scr_renderer">Rendering</string>
@@ -64,25 +60,14 @@
     <string name="scr_invalid_prefix_rule">Prefix must contain 2–40 characters</string>
     <string name="scr_invalid_exact_rule">Exact rule must contain 1–160 characters</string>
     <string name="scr_lyric_bridge">Lyric takeover</string>
-    <string name="scr_music_apps">Music apps</string>
+    <string name="scr_music_apps">Music plugins</string>
     <string name="scr_no_music_apps">No music apps</string>
-    <string name="scr_install_provider">Install a lyric source</string>
-    <string name="scr_device_info">Device information</string>
-    <string name="scr_device">Device</string>
-    <string name="scr_android_version">Android version</string>
-    <string name="scr_coloros_version">ColorOS version</string>
-    <string name="scr_app_version">App version</string>
-    <string name="scr_framework_permission">LSPosed access</string>
-    <string name="scr_lyric_source">Lyric source</string>
     <string name="scr_cover">Album artwork</string>
     <string name="scr_no_track">Nothing playing</string>
     <string name="scr_unknown_artist">Unknown artist</string>
-    <string name="scr_playing">Playing</string>
-    <string name="scr_paused">Paused</string>
     <string name="scr_restarting">Restarting…</string>
     <string name="scr_restart_scope">Restart scope</string>
     <string name="scr_restart_failed">Could not restart scope. Try again later.</string>
-    <string name="scr_unrecognized">Unknown</string>
     <string name="scr_root_required">Root access was not granted. Allow ZHIColor in your Root manager and try again.</string>
     <string name="scr_framework_required">Enable ZHIColor in LSPosed, then reopen the app.</string>
     <string name="scr_scope_empty">No restartable application scopes selected</string>
@@ -91,6 +76,7 @@
     <string name="scr_scope_system">Restart the device to apply system framework scopes</string>
     <string name="scr_separator">;\u0020</string>
     <string name="scr_background">Background</string>
+    <string name="scr_background_style">Background style</string>
     <string name="scr_font">Font</string>
     <string name="scr_lyric_position">Lyric Position</string>
     <string name="scr_follow_system">Follow system</string>
@@ -99,4 +85,9 @@
     <string name="scr_romanization">Romanization</string>
     <string name="scr_background_animation">Audio-reactive background</string>
     <string name="scr_background_animation_summary">May increase power consumption</string>
+    <string name="scr_card_glow_sync">Card glow sync</string>
+    <string name="scr_adaptive_text_color">Adaptive text color</string>
+    <string name="scr_system_media_whitelist">System media whitelist</string>
+    <string name="scr_aod_media_support">AOD media support</string>
+    <string name="scr_empty_title_fallback">Show title when blank</string>
 </resources>

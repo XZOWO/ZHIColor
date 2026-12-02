@@ -801,6 +801,44 @@ final class TranslationToggleMediaActionBinder {
                 TranslationActionPresentationPolicy.ACTION_ICON_INSET_FRACTION);
     }
 
+    Drawable createHeaderTranslationIconDrawable(String providerPackage) {
+        TranslationIcon translationIcon = findTranslationIcon(
+                host.currentApplicationContext(),
+                providerPackage);
+        if (translationIcon == null || translationIcon.drawable == null) return null;
+        Drawable drawable = translationIcon.drawable.mutate();
+        drawable.setTint(Color.WHITE);
+        return drawable;
+    }
+
+    synchronized boolean removePublicTranslationActionIfPresent(Object mediaButton) {
+        if (mediaButton == null) {
+            return false;
+        }
+        Object mediaButtonEx = invokeNoArgByName(mediaButton, "getMediaButtonEx");
+        Object actions = invokeNoArgByName(mediaButtonEx, "getRule0CustomActions");
+        if (!(actions instanceof List) || ((List<?>) actions).isEmpty()) {
+            return false;
+        }
+        ArrayList<Object> remaining = new ArrayList<>(((List<?>) actions).size());
+        boolean removed = false;
+        for (Object action : (List<?>) actions) {
+            if (LyricInfoContract.ACTION_TOGGLE_TRANSLATION.equals(actionIdReader.read(action))) {
+                removed = true;
+            } else {
+                remaining.add(action);
+            }
+        }
+        if (!removed) {
+            return false;
+        }
+        tryInvokeOneArgByName(mediaButtonEx, "setRule0CustomActions", remaining);
+        writeFieldValue(mediaButtonEx, "rule0CustomActions", remaining);
+        debug("Removed public translation action in favor of header slot, remaining="
+                + remaining.size());
+        return true;
+    }
+
     private void maybeLogConfiguredTranslationMediaAction(
             String packageName, String protocol, String originalActionId,
             Object mediaButton, Object mediaButtonEx) {

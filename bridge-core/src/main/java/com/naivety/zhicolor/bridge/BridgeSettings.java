@@ -30,6 +30,10 @@ public final class BridgeSettings {
         providers.put("com.netease.cloudmusic", "io.github.proify.lyricon.cmprovider");
         DEFAULT_PROVIDERS = Collections.unmodifiableMap(providers);
     }
+    static boolean hasCachedSnapshot(Context c) {
+        return c != null && c.getSharedPreferences(CONTROL_PREFS, 0).getBoolean(CACHED, false);
+    }
+
     public static SharedPreferences controls(Context c) {
         SharedPreferences preferences = c.getSharedPreferences(CONTROL_PREFS,0);
         initializeControls(preferences);
@@ -81,10 +85,35 @@ public final class BridgeSettings {
     public static void setEnabled(Context c, boolean v) { controls(c).edit().putBoolean(MASTER,v).apply(); sync(c); }
     public static boolean playerEnabled(Context c,String pkg) { return controls(c).getStringSet(APPS,DEFAULT_APPS).contains(pkg); }
     public static void recordProvider(Context c,String player,String provider) {
-        if(player==null||provider==null||player.equals("com.android.systemui")||player.equals(BuildConfig.APPLICATION_ID)||!MusicAppCatalog.isLyriconProvider(c,provider))return;
+        if(player==null||provider==null||player.equals("com.android.systemui")||player.equals(BuildConfig.APPLICATION_ID)||(!player.equals(provider)&&!MusicAppCatalog.isLyriconProvider(c,provider)))return;
         try{c.getPackageManager().getApplicationInfo(player,0);}catch(Exception e){return;}
         String key="provider."+player;if(provider.equals(controls(c).getString(key,"")))return;
         controls(c).edit().putString(key,provider).apply();MusicAppCatalog.invalidate();sync(c);
+    }
+    static boolean removeProviderBindings(Context c,String provider) {
+        if(c==null||provider==null||provider.isEmpty())return false;
+        SharedPreferences prefs=controls(c);
+        Map<String,?> all=prefs.getAll();
+        SharedPreferences.Editor editor=null;
+        for(Map.Entry<String,?> entry:all.entrySet()) {
+            String key=entry.getKey();
+            if(key.startsWith("provider.")&&provider.equals(entry.getValue())) {
+                if(editor==null) editor=prefs.edit();
+                editor.remove(key);
+            }
+        }
+        if(editor!=null) {
+            editor.apply();
+            MusicAppCatalog.invalidate();
+            return true;
+        }
+        return false;
+    }
+    public static void clearProviderBinding(Context c,String provider) {
+        if(c==null||provider==null||provider.isEmpty())return;
+        removeProviderBindings(c,provider);
+        MusicAppCatalog.invalidate();
+        sync(c);
     }
     public static void setPlayerEnabled(Context c,String pkg,boolean enabled) {
         Set<String> items=new HashSet<>(controls(c).getStringSet(APPS,DEFAULT_APPS));
@@ -119,14 +148,24 @@ public final class BridgeSettings {
         control.put(APPS,new LinkedHashSet<>(DEFAULT_APPS));
         control.put(LyricAppearanceSettings.BACKGROUND_ANIMATION,true);
         control.put(LyricAppearanceSettings.ROMANIZATION,true);
+        control.put(LyricAppearanceSettings.CARD_GLOW_SYNC,true);
+        control.put(LyricAppearanceSettings.ADAPTIVE_TEXT_COLOR,true);
+        control.put(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,true);
+        control.put(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,true);
+        control.put(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,true);
         next.put(CONTROL_PREFS,control);
 
         Map<String,Object> debug=new LinkedHashMap<>(next.get(BridgeDebugConfig.PREFS_NAME));
         for(String key:debugKeys())debug.put(key,!key.equals(BridgeDebugConfig.KEY_MASTER));
         next.put(BridgeDebugConfig.PREFS_NAME,debug);
         Map<String,Object> tools=new LinkedHashMap<>(next.get(ToolsSettings.PREFERENCES));
-        tools.put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP,false);
-        tools.put(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP,false);
+        tools.put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP,true);
+        tools.put(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP,true);
+        tools.put(ToolsSettings.HIDE_FLUID_CLOUD_MUSIC_APP,true);
+        tools.put(ToolsSettings.ENHANCE_FLUID_CLOUD_AUDIO_ANIMATION,true);
+        tools.put(ToolsSettings.REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO,true);
+        tools.put(ToolsSettings.REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO,true);
+        tools.put(ToolsSettings.REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO,true);
         next.put(ToolsSettings.PREFERENCES,tools);
 
         // The repository rolls back all domains if any preference commit fails.

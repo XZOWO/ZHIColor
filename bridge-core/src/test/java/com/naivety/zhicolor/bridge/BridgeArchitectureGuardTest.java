@@ -136,21 +136,27 @@ public final class BridgeArchitectureGuardTest {
     public void systemUiRuntimeContainsNoNetworkClientOrLeakyClassCache() throws Exception {
         String module = readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LockscreenLyricsModule.java");
+        String renderer = readProjectFile(
+                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/OfficialLyricTextRenderer.java");
+        String viewportSupport = readProjectFile(
+                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/OfficialLyricViewportSupport.java");
         String coordinator = readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/"
                         + "OfficialLyricDrawCoordinator.java");
         String accessor = readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/systemui/lyrics/"
                         + "LyricsRecyclerFieldAccessor.java");
-        assertFalse(module.contains("java.net.URL"));
-        assertFalse(module.contains("HttpURLConnection"));
-        assertFalse(module.contains("openConnection("));
-        assertFalse(module.contains("WeakReference<MediaController>"));
-        assertFalse(module.contains("WeakHashMap<Class<?>, Method"));
+        for (String runtimeSource : Arrays.asList(module, renderer, viewportSupport)) {
+            assertFalse(runtimeSource.contains("java.net.URL"));
+            assertFalse(runtimeSource.contains("HttpURLConnection"));
+            assertFalse(runtimeSource.contains("openConnection("));
+            assertFalse(runtimeSource.contains("WeakReference<MediaController>"));
+            assertFalse(runtimeSource.contains("WeakHashMap<Class<?>, Method"));
+            assertFalse(runtimeSource.contains("canvas.restore();"));
+            assertFalse(runtimeSource.contains("target.canvas.restore();"));
+        }
         assertFalse(accessor.contains("WeakHashMap<Class<?>, Field"));
         assertTrue(accessor.contains("WeakReference<Field>"));
-        assertFalse(module.contains("canvas.restore();"));
-        assertFalse(module.contains("target.canvas.restore();"));
         assertTrue(coordinator.contains("failedBindings.put(textView, model)"));
         assertTrue(coordinator.contains("return proceed.proceed();"));
     }

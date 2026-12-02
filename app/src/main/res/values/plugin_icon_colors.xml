@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_plugin_163_music_bg">#EA3E3C</color>
+    <color name="ic_plugin_qq_music_bg">#E8F5E9</color>
+    <color name="ic_plugin_qq_music_hd_bg">#E8F5E9</color>
+    <color name="ic_plugin_kugou_bg">#2196F3</color>
+    <color name="ic_plugin_kuwo_bg">#FFE533</color>
+    <color name="ic_plugin_qishui_bg">#000000</color>
+    <color name="ic_plugin_bodian_bg">#111318</color>
+    <color name="ic_plugin_spotify_bg">#212121</color>
+    <color name="ic_plugin_lx_bg">#FFFFFF</color>
+    <color name="ic_plugin_poweramp_bg">#FFFFFF</color>
+    <color name="ic_plugin_poweramp_fg">#000000</color>
+    <color name="ic_plugin_music_free_bg">#212121</color>
+    <color name="ic_plugin_splayer_bg">#212121</color>
+    <color name="ic_plugin_gramophone_bg">#FFF8F2</color>
+    <color name="ic_plugin_retro_bg">#FFF8F2</color>
+    <color name="ic_plugin_symfonium_bg">#212121</color>
+    <color name="ic_plugin_feiniu_bg">#21212A</color>
+    <color name="ic_plugin_cloud_provider_bg">#2196F3</color>
+</resources>

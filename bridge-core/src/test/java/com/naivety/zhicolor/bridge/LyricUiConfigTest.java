@@ -50,6 +50,7 @@ public final class LyricUiConfigTest {
         assertFalse(config.translationProgressEnabled);
         assertTrue(config.secondaryProgressEnabled);
         assertTrue(config.scrubSyncEnabled);
+        assertTrue(config.lyricEnterSpringEnabled);
         assertTrue(config.wrappedWindowMotionEnabled);
         assertTrue(config.translationMarqueeReturnEnabled);
     }
@@ -259,6 +260,7 @@ public final class LyricUiConfigTest {
                 .screenTimeoutSeconds(30)
                 .defaultTranslationEnabled(false)
                 .scrubSyncEnabled(false)
+                .waitingDotsEnabled(false)
                 .wrappedWindowMotionEnabled(false)
                 .translationMarqueeReturnEnabled(false)
                 .maxRefreshRateHz(90)
@@ -280,6 +282,7 @@ public final class LyricUiConfigTest {
         assertEquals(30, config.screenTimeoutSeconds);
         assertFalse(config.defaultTranslationEnabled);
         assertFalse(config.scrubSyncEnabled);
+        assertFalse(config.waitingDotsEnabled);
         assertFalse(config.wrappedWindowMotionEnabled);
         assertFalse(config.translationMarqueeReturnEnabled);
         assertEquals(90, config.maxRefreshRateHz);
@@ -374,5 +377,18 @@ public final class LyricUiConfigTest {
         assertFalse(LyricUiSettings.isTranslationOverrideKey(
                 "lyric_info_translation_default.com.salt.music"));
         assertFalse(LyricUiSettings.isTranslationOverrideKey(null));
+    }
+
+    @Test
+    public void resetSwitchesRestoresLyricEnterSpringEnabled() {
+        LyricUiConfig disabled = LyricUiConfig.defaults().buildUpon()
+                .lyricEnterSpringEnabled(false)
+                .mainFontTenthsSp(265)
+                .build();
+        assertFalse(disabled.lyricEnterSpringEnabled);
+
+        LyricUiConfig reset = disabled.resetSwitches();
+        assertTrue(reset.lyricEnterSpringEnabled);
+        assertEquals(265, reset.mainFontTenthsSp);
     }
 }

@@ -107,12 +107,14 @@ public final class LyricUiControlsConfigTest {
                 .scaleEnabled(false).inactiveScalePercent(83).glowEnabled(false)
                 .glowIntensityPercent(72).glowRadiusPercent(23)
                 .primaryColor("#123456").glowColor("#ABCDEF")
-                .motionMode(LyricUiConfig.MOTION_REDUCED).wrappedWindowMotionEnabled(false)
+                .motionMode(LyricUiConfig.MOTION_REDUCED).lyricEnterSpringEnabled(false)
+                .wrappedWindowMotionEnabled(false)
                 .translationMarqueeEnabled(false).translationMarqueeReturnEnabled(false)
                 .maxRefreshRateHz(90).defaultTranslationEnabled(true)
                 .translationDisplayMode(LyricUiConfig.TRANSLATION_CURRENT_ONLY)
                 .lineTimedProgressEnabled(true).translationProgressEnabled(true)
                 .secondaryProgressEnabled(false).scrubSyncEnabled(false)
+                .waitingDotsEnabled(false)
                 .charLiftEnabled(false).charLiftStrengthPercent(135)
                 .wordEmphasisEnabled(false).chineseTailEmphasisEnabled(false)
                 .screenTimeoutEnabled(false).screenTimeoutSeconds(29)
@@ -131,7 +133,7 @@ public final class LyricUiControlsConfigTest {
                 assertEquals(entry.getKey(), entry.getValue(), reset.get(entry.getKey()));
             }
         }
-        assertEquals(18, switches);
+        assertEquals(20, switches);
     }
 
     @Test
@@ -342,6 +344,26 @@ public final class LyricUiControlsConfigTest {
         SharedPreferences prefs = preferences(legacy);
         assertTrue(LyricUiConfigRepository.load(prefs).translationMarqueeReturnEnabled);
         assertEquals(Boolean.TRUE, legacy.get(LyricUiConfigCodec.TRANSLATION_MARQUEE_RETURN_ENABLED));
+    }
+
+    @Test
+    public void lyricEnterSpringEnabledDefaultsToTrueAndFollowsSwitchReset() {
+        LyricUiConfig defaults = LyricUiConfig.defaults();
+        assertTrue(defaults.lyricEnterSpringEnabled);
+
+        LyricUiConfig disabled = defaults.buildUpon()
+                .lyricEnterSpringEnabled(false)
+                .build();
+        assertFalse(LyricUiConfigCodec.decode(
+                LyricUiConfigCodec.encode(disabled), null, false).lyricEnterSpringEnabled);
+        assertTrue(disabled.resetSwitches().lyricEnterSpringEnabled);
+        assertFalse(disabled.resetAppearance().lyricEnterSpringEnabled);
+
+        Map<String, Object> legacy = new HashMap<>(LyricUiConfigCodec.encode(defaults));
+        legacy.remove(LyricUiConfigCodec.LYRIC_ENTER_SPRING_ENABLED);
+        SharedPreferences prefs = preferences(legacy);
+        assertTrue(LyricUiConfigRepository.load(prefs).lyricEnterSpringEnabled);
+        assertEquals(Boolean.TRUE, legacy.get(LyricUiConfigCodec.LYRIC_ENTER_SPRING_ENABLED));
     }
 
     private static SharedPreferences preferences(Map<String, Object> values) {

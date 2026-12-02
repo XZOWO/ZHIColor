@@ -31,7 +31,7 @@ public final class PhoneDefaultsTest {
                 LyricUiConfigCodec.encode(LyricUiConfig.defaults()));
         actual.remove(LyricUiConfigCodec.SCHEMA);
 
-        assertEquals(45, expected.size());
+        assertEquals(47, expected.size());
         assertEquals(expected, actual);
     }
 
@@ -68,6 +68,11 @@ public final class PhoneDefaultsTest {
         installed.put(LyricUiConfigCodec.MAIN_FONT_SIZE,190);
         controls.put("provider.com.apple.android.music","custom.provider");
         controls.put(LyricAppearanceSettings.BACKGROUND_ANIMATION,true);
+        controls.put(LyricAppearanceSettings.CARD_GLOW_SYNC,true);
+        controls.put(LyricAppearanceSettings.ADAPTIVE_TEXT_COLOR,true);
+        controls.put(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,true);
+        controls.put(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,true);
+        controls.put(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,true);
         controls.put(LyricAppearanceSettings.ROMANIZATION,true);
         assertEquals(installed, BridgeSettings.values(context));
         assertEquals(controls, context.values(BridgeSettings.CONTROL_PREFS));
@@ -162,9 +167,11 @@ public final class PhoneDefaultsTest {
         expected.put(LyricUiConfigCodec.CHINESE_TAIL_EMPHASIS_ENABLED,true);
         expected.put(LyricUiConfigCodec.MOTION_MODE,LyricUiConfig.MOTION_APPLE);
         expected.put(LyricUiConfigCodec.SECONDARY_MOTION_MODE,LyricUiConfig.SECONDARY_MOTION_APPLE);
+        expected.put(LyricUiConfigCodec.LYRIC_ENTER_SPRING_ENABLED,true);
         expected.put(LyricUiConfigCodec.WRAPPED_WINDOW_MOTION_ENABLED,true);
         expected.put(LyricUiConfigCodec.TRANSLATION_MARQUEE_RETURN_ENABLED,true);
         expected.put(LyricUiConfigCodec.SCRUB_SYNC_ENABLED,true);
+        expected.put(LyricUiConfigCodec.WAITING_DOTS_ENABLED,true);
         return expected;
     }
 

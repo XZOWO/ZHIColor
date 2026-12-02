@@ -32,6 +32,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -74,7 +76,8 @@ fun LiquidBottomTabs(
     content: @Composable RowScope.() -> Unit
 ) {
     require(tabsCount > 0)
-    val isLightTheme = !isSystemInDarkTheme()
+    val indicatorLightWeight = containerColor.luminance().coerceIn(0f, 1f)
+    val indicatorSurfaceColor = lerp(Color.White.copy(0.1f), Color.Black.copy(0.1f), indicatorLightWeight)
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
     val indicatorHeight = (contentHeight - 8.dp).coerceAtLeast(1.dp)
 
@@ -277,8 +280,7 @@ fun LiquidBottomTabs(
                     onDrawSurface = {
                         val progress = dampedDragAnimation.pressProgress
                         drawRect(
-                            if (isLightTheme) Color.Black.copy(0.1f)
-                            else Color.White.copy(0.1f),
+                            indicatorSurfaceColor,
                             alpha = 1f - progress
                         )
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))

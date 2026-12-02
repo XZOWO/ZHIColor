@@ -157,6 +157,55 @@ public final class LockscreenIntegrationPolicy {
         return candidatePosition;
     }
 
+    /**
+     * Extends steady-state playing clock smoothing to Play/Pause transitions and transient
+     * buffering/connecting states so lockscreen lyrics never twitch backward on pause, dip on
+     * AudioTrack resume priming, or flash to 0ms during brief re-buffering.
+     */
+    static long smoothPlaybackTransitionPosition(
+            int previousState,
+            int state,
+            long previousPosition,
+            long candidatePosition,
+            long correctionThresholdMillis) {
+        if (previousPosition < 0L
+                || candidatePosition < 0L
+                || correctionThresholdMillis < 0L) {
+            return candidatePosition;
+        }
+        if (state == 3 && previousState == 3) {
+            return smoothPlayingPosition(
+                    previousState,
+                    state,
+                    previousPosition,
+                    candidatePosition,
+                    correctionThresholdMillis);
+        }
+        if (LyricScrubSyncPolicy.isBufferingState(state)) {
+            if (previousPosition > 0L
+                    && (candidatePosition == 0L
+                    || candidatePosition <= previousPosition
+                    || (candidatePosition - previousPosition) < correctionThresholdMillis)) {
+                return previousPosition;
+            }
+            return candidatePosition;
+        }
+        long delta = candidatePosition - previousPosition;
+        if (state == 2 && previousState == 3) {
+            if (delta < 0L && -delta < correctionThresholdMillis) {
+                return previousPosition;
+            }
+            return candidatePosition;
+        }
+        if (state == 3 && (previousState == 2 || LyricScrubSyncPolicy.isBufferingState(previousState))) {
+            if (delta < 0L && -delta < correctionThresholdMillis) {
+                return previousPosition;
+            }
+            return candidatePosition;
+        }
+        return candidatePosition;
+    }
+
     static boolean isLikelyPlaybackTrackRestart(long previousPosition, long nextPosition) {
         return previousPosition >= 8_000L
                 && nextPosition >= 0L

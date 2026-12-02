@@ -1,8 +1,13 @@
 package com.naivety.zhicolor.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActive
@@ -43,3 +48,18 @@ fun Modifier.headerBlur(state: HazeState, style: HazeStyle): Modifier {
 
 @OptIn(ExperimentalHazeApi::class)
 fun Modifier.headerBlurSource(state: HazeState): Modifier = hazeSource(state = state)
+
+@Composable
+internal fun rememberHeaderForegroundColor(): Color {
+    val target = if (LocalArtworkBackgroundActive.current) {
+        if (LocalHeaderContentDark.current) Color(0xFFF5F7FA) else Color(0xFF14161A)
+    } else {
+        MiuixTheme.colorScheme.onSurface
+    }
+    val animated by animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = ADAPTIVE_THEME_TRANSITION_MS, easing = FastOutSlowInEasing),
+        label = "headerForegroundColor",
+    )
+    return animated
+}

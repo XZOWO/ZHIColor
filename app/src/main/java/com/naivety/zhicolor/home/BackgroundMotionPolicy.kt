@@ -5,8 +5,10 @@ import kotlin.math.log10
 internal data class BackgroundAudioPower(val low: Float, val mid: Float, val high: Float)
 
 /** Original analyzer-report mapping and callback/render clocks, separate from display AGC. */
-internal class BackgroundMotionPolicy {
-    private val envelope = AmBackgroundEnvelope()
+internal class BackgroundMotionPolicy(
+    ticksPerSecond: Double = AmBackgroundEnvelope.PROMOTION_TICKS_PER_SECOND,
+) {
+    private val envelope = AmBackgroundEnvelope(ticksPerSecond)
     private var lastReportNanos = 0L
 
     fun update(frame: BackgroundAudioFrame, elapsedSeconds: Float, nowNanos: Long): BackgroundAudioPower {
@@ -16,7 +18,8 @@ internal class BackgroundMotionPolicy {
             return ZERO
         }
         // StateFlow/Compose/Binder may coalesce publications. A bounded callback-history
-        // snapshot preserves the original four audio reports even when the UI skips one.
+        // snapshot preserves each ~20-23.4 Hz audio report (1 FIFO slot each, matching iOS 27
+        // MPCProcessAudioTap's 2048-sample / 42.67 ms callback cadence into the 4-slot FIFO).
         for (report in frame.history.takeLast(4) + frame) {
             if (report.timestampNanos > lastReportNanos && report.timestampNanos <= frame.timestampNanos &&
                 nowNanos - report.timestampNanos <= MAX_AGE_NANOS) {

@@ -1,0 +1,128 @@
+package com.naivety.zhicolor.artwork;
+
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import com.naivety.zhicolor.artwork.contract.ArtworkQuery;
+
+/**
+ * Album choices the user made in the plugin for local files whose tags differ from the catalog.
+ * The player's metadata stays as it is: a local album name, optionally narrowed to one artist,
+ * names an Apple Music or NetEase album, or a video the user imported, and that cover is used without
+ * a track check.
+ */
+final class AmBindings {
+    static final int MAX = 200;
+    private static final String PREFERENCES = "am_bindings";
+    private static final String KEY = "bindings";
+
+    record Binding(String localAlbum, String localArtist, String country, String albumId, String title, String artist,
+            String source, String songId) {
+        Binding(String localAlbum, String localArtist, String country, String albumId, String title, String artist) {
+            this(localAlbum, localArtist, country, albumId, title, artist, "am", "");
+        }
+        /** The user's own imported video: no catalog or market, the album ID is the file's content hash. */
+        static Binding local(String localAlbum, String localArtist, String videoId, String name) {
+            return new Binding(localAlbum, localArtist, "", videoId, name, "", "local", "");
+        }
+        boolean apple() { return "am".equals(source); }
+        boolean netease() { return "netease".equals(source); }
+        boolean local() { return "local".equals(source); }
+        String thumbnailScope() { return netease() ? "netease" : local() ? "local" : country; }
+        boolean sameLocal(Binding other) {
+            return AmIdentity.normalize(localAlbum).equals(AmIdentity.normalize(other.localAlbum))
+                    && AmIdentity.normalizeArtist(localArtist).equals(AmIdentity.normalizeArtist(other.localArtist));
+        }
+    }
+
+    private AmBindings() {}
+
+    /** The narrowest binding for this local album: one limited to the playing artist wins over one for any artist. */
+    static Binding find(List<Binding> bindings, ArtworkQuery query) {
+        String album = AmIdentity.normalize(query.album);
+        if (album.isEmpty()) return null;
+        Binding anyArtist = null;
+        for (Binding binding : bindings) {
+            if (!album.equals(AmIdentity.normalize(binding.localAlbum()))) continue;
+            String artist = AmIdentity.normalizeArtist(binding.localArtist());
+            if (artist.isEmpty()) { if (anyArtist == null) anyArtist = binding; continue; }
+            if (artist.equals(AmIdentity.normalizeArtist(query.artist))
+                    || AmIdentity.credits(query.artist, query.title).contains(artist)) return binding;
+        }
+        return anyArtist;
+    }
+
+    /** Reason code only, never album or artist text: why {@link #find} returned no binding. */
+    static String missReason(List<Binding> bindings, ArtworkQuery query) {
+        String album = AmIdentity.normalize(query.album);
+        if (album.isEmpty()) return "query_album_missing count=" + bindings.size();
+        for (Binding binding : bindings) {
+            if (album.equals(AmIdentity.normalize(binding.localAlbum()))) return "artist_not_bound count=" + bindings.size();
+        }
+        return "album_not_bound count=" + bindings.size();
+    }
+
+    /** Newest first; a binding for the same local album and artist is replaced. */
+    static List<Binding> put(List<Binding> bindings, Binding binding) {
+        List<Binding> next = new ArrayList<>();
+        next.add(binding);
+        for (Binding old : bindings) if (!old.sameLocal(binding) && next.size() < MAX) next.add(old);
+        return next;
+    }
+
+    static List<Binding> remove(List<Binding> bindings, Binding binding) {
+        List<Binding> next = new ArrayList<>(bindings);
+        next.removeIf(old -> old.sameLocal(binding));
+        return next;
+    }
+
+    static String encode(List<Binding> bindings) {
+        try {
+            JSONArray items = new JSONArray();
+            for (Binding binding : bindings) items.put(new JSONObject().put("localAlbum", binding.localAlbum())
+                    .put("localArtist", binding.localArtist()).put("country", binding.country()).put("albumId", binding.albumId())
+                    .put("title", binding.title()).put("artist", binding.artist()).put("source", binding.source()).put("songId", binding.songId()));
+            return items.toString();
+        } catch (Exception impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** Entries that fail validation are dropped one by one; a damaged entry never disables the others. */
+    static List<Binding> decode(String value) {
+        List<Binding> bindings = new ArrayList<>();
+        try {
+            JSONArray items = new JSONArray(value);
+            for (int i = 0; i < items.length() && bindings.size() < MAX; i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                Binding binding = new Binding(item.optString("localAlbum"), item.optString("localArtist"),
+                        item.optString("country"), item.optString("albumId"), item.optString("title"), item.optString("artist"),
+                        item.optString("source", "am"), item.optString("songId"));
+                if (valid(binding)) bindings.add(binding);
+            }
+        } catch (Exception ignored) { /* unreadable store: no bindings */ }
+        return bindings;
+    }
+
+    static boolean valid(Binding binding) {
+        boolean target = switch (binding.source() == null ? "" : binding.source()) {
+            case "am" -> binding.country().matches("[a-z]{2}") && binding.albumId().matches("[0-9]{1,20}") && binding.songId().isEmpty();
+            case "netease" -> binding.country().matches("[a-z]{2}") && binding.albumId().matches("[0-9]{1,20}")
+                    && binding.songId().matches("[0-9]{1,20}");
+            // The ID names a private file, so only a content hash may reach the file system.
+            case "local" -> binding.country().isEmpty() && AmLocalPolicy.videoId(binding.albumId()) && binding.songId().isEmpty();
+            default -> false;
+        };
+        return target && AmIdentity.present(binding.localAlbum()) && binding.localAlbum().length() <= 512
+                && binding.localArtist().length() <= 512 && binding.title().length() <= 512 && binding.artist().length() <= 512;
+    }
+
+    static List<Binding> load(Context context) {
+        return decode(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(KEY, "[]"));
+    }
+
+    static void save(Context context, List<Binding> bindings) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(KEY, encode(bindings)).apply();
+    }
+}

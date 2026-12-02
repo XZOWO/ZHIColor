@@ -2,6 +2,7 @@ package com.naivety.zhicolor.access
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,7 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
     private var rootJob: Job? = null
     private var frameworkJob: Job? = null
     private var foreground = false
+    private var seenFrameworkConnected = FrameworkBridge.active.value
 
     var state by mutableStateOf(AccessState())
         private set
@@ -38,12 +40,17 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
     init {
         scope.launch {
             FrameworkBridge.active.collect { connected ->
-                if (!connected) {
-                    // A completed result from an older connection must not undo disconnection.
-                    frameworkJob?.cancel()
-                    state = state.copy(framework = AccessStatus.REQUIRED)
+                if (connected) {
+                    seenFrameworkConnected = true
+                    if (foreground) checkFramework()
+                } else {
+                    val next = AccessPolicy.frameworkStatusOnDisconnect(state.framework, seenFrameworkConnected)
+                    if (next == AccessStatus.REQUIRED) {
+                        // A completed result from an older connection must not undo a real disconnection.
+                        frameworkJob?.cancel()
+                        state = state.updated(framework = AccessStatus.REQUIRED)
+                    }
                 }
-                else if (foreground) checkFramework()
             }
         }
     }
@@ -59,7 +66,7 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
             RootCheck.INITIAL_REQUEST -> checkRoot(initialRequest = true)
             RootCheck.RECHECK -> checkRoot(initialRequest = false)
             RootCheck.NONE -> if (state.root == AccessStatus.UNKNOWN) {
-                state = state.copy(root = AccessStatus.REQUIRED)
+                state = state.updated(root = AccessStatus.REQUIRED)
             }
         }
     }
@@ -68,19 +75,30 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
 
     private fun checkFramework() {
         frameworkJob?.cancel()
-        state = state.copy(framework = AccessPolicy.statusDuringCheck(state.framework))
+        state = state.updated(framework = AccessPolicy.statusDuringCheck(state.framework))
         frameworkJob = scope.launch {
             val granted = withContext(Dispatchers.IO) {
                 AccessPolicy.frameworkGranted(FrameworkBridge.active.value, FrameworkBridge.selectedScope())
             }
-            state = state.copy(framework = if (granted) AccessStatus.GRANTED else AccessStatus.REQUIRED)
-            // A delayed binder delivery after first launch must not leave a stale status card.
-            if (!granted && foreground) {
-                delay(1000)
+            if (granted) {
+                state = state.updated(framework = AccessStatus.GRANTED)
+                return@launch
+            }
+            // Allow a brief grace window for delayed LSPosed binder delivery on cold start
+            // before concluding framework access is missing and showing the gate.
+            val deadline = SystemClock.elapsedRealtime() + FRAMEWORK_BIND_GRACE_MS
+            while (foreground && SystemClock.elapsedRealtime() < deadline) {
+                delay(FRAMEWORK_POLL_INTERVAL_MS)
                 val refreshed = withContext(Dispatchers.IO) {
                     AccessPolicy.frameworkGranted(FrameworkBridge.active.value, FrameworkBridge.selectedScope())
                 }
-                state = state.copy(framework = if (refreshed) AccessStatus.GRANTED else AccessStatus.REQUIRED)
+                if (refreshed) {
+                    state = state.updated(framework = AccessStatus.GRANTED)
+                    return@launch
+                }
+            }
+            if (foreground) {
+                state = state.updated(framework = AccessStatus.REQUIRED)
             }
         }
     }
@@ -90,7 +108,7 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
         // Keep the first attempt process-wide across Activity recreation and permission UI lifecycles.
         if (initialRequest && !rootCheckAttempted.compareAndSet(false, true)) return
         rootCheckAttempted.set(true)
-        state = state.copy(root = AccessPolicy.statusDuringCheck(state.root))
+        state = state.updated(root = AccessPolicy.statusDuringCheck(state.root))
         rootJob = scope.launch {
             val session = AtomicReference<RootSession?>()
             val timeout = if (initialRequest) 45_000L else 6_000L
@@ -112,7 +130,7 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
                 withContext(Dispatchers.IO) { session.getAndSet(null)?.close() }
             }
             preferences.edit().putBoolean(ROOT_GRANTED, granted).apply()
-            state = state.copy(root = if (granted) AccessStatus.GRANTED else AccessStatus.REQUIRED)
+            state = state.updated(root = if (granted) AccessStatus.GRANTED else AccessStatus.REQUIRED)
             if (initialRequest && !granted) {
                 Toast.makeText(getApplication(), R.string.access_root_denied, Toast.LENGTH_LONG).show()
             }
@@ -123,6 +141,8 @@ internal class AccessViewModel(application: Application) : AndroidViewModel(appl
 
     private companion object {
         const val ROOT_GRANTED = "root_previously_granted"
+        const val FRAMEWORK_BIND_GRACE_MS = 1_000L
+        const val FRAMEWORK_POLL_INTERVAL_MS = 100L
         val rootCheckAttempted = AtomicBoolean(false)
     }
 }

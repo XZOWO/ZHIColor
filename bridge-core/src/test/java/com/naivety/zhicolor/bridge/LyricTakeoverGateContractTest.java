@@ -41,9 +41,10 @@ public final class LyricTakeoverGateContractTest {
                 "lyricRecyclerForceAlignGeneration++",
                 "cancelActiveLyricRefreshCallbacks(true)", "NativeLyricsAnchorPolicy.restoreAll()",
                 "OfficialLyricMotionController.restoreAll()", "restoreNativeLyricContentDefaults()",
-                "restoreNativeTranslationActionDefaults()", "translationToggleActionBinder.restoreAll()",
-                "releaseScreenTimeoutWakeLock", "rebindNativeLyricRows()")) assertTrue(expected, body.contains(expected));
-        assertTrue(source.contains("return ZhiBridgeRuntime.enabled()\n                                ? backgroundHost.nativeBackgroundModelBuilt"));
+                "restoreNativeTranslationActionDefaults()", "headerTranslationButtonController.removeAll()",
+                "translationToggleActionBinder.restoreAll()", "releaseScreenTimeoutWakeLock",
+                "rebindNativeLyricRows()")) assertTrue(expected, body.contains(expected));
+        assertTrue(source.contains("return runtimeAppearanceSettings.anyBackgroundEnabled()\n                                ? backgroundHost.nativeBackgroundModelBuilt"));
         for (String method : List.of("private void redrawLyricRenderTargets(",
                 "private void refreshLyricViewsAfterTranslationToggle(int generation, boolean preserveAnchor)",
                 "private void configureOfficialLyricLineSpacing(", "private void configureOfficialLyricScaleOwnership(",

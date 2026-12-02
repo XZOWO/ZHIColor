@@ -47,6 +47,7 @@ final class LyricUiConfig {
     final String glowColor;
     final int motionMode;
     final int secondaryMotionMode;
+    final boolean lyricEnterSpringEnabled;
     final boolean wrappedWindowMotionEnabled;
     final boolean translationMarqueeEnabled;
     final boolean translationMarqueeReturnEnabled;
@@ -61,6 +62,7 @@ final class LyricUiConfig {
     final int charLiftStrengthPercent;
     final boolean wordEmphasisEnabled;
     final boolean chineseTailEmphasisEnabled;
+    final boolean waitingDotsEnabled;
     final boolean screenTimeoutEnabled;
     final int screenTimeoutSeconds;
     final int mainFontTenthsSp;
@@ -105,6 +107,7 @@ final class LyricUiConfig {
         glowColor = sanitizeColor(builder.glowColor, "#FFD68A");
         motionMode = clamp(builder.motionMode, MOTION_STANDARD, MOTION_APPLE);
         secondaryMotionMode = clamp(builder.secondaryMotionMode, SECONDARY_MOTION_STANDARD, SECONDARY_MOTION_APPLE);
+        lyricEnterSpringEnabled = builder.lyricEnterSpringEnabled;
         wrappedWindowMotionEnabled = builder.wrappedWindowMotionEnabled;
         translationMarqueeEnabled = builder.translationMarqueeEnabled;
         translationMarqueeReturnEnabled = builder.translationMarqueeReturnEnabled;
@@ -120,6 +123,7 @@ final class LyricUiConfig {
         charLiftStrengthPercent = clamp(builder.charLiftStrengthPercent, 0, 200);
         wordEmphasisEnabled = builder.wordEmphasisEnabled;
         chineseTailEmphasisEnabled = builder.chineseTailEmphasisEnabled;
+        waitingDotsEnabled = builder.waitingDotsEnabled;
         screenTimeoutEnabled = builder.screenTimeoutEnabled;
         screenTimeoutSeconds = LyricUiSettings.sanitizeScreenTimeoutSeconds(
                 builder.screenTimeoutSeconds);
@@ -153,6 +157,7 @@ final class LyricUiConfig {
                 .blurEnabled(defaults.blurEnabled)
                 .scaleEnabled(defaults.scaleEnabled)
                 .glowEnabled(defaults.glowEnabled)
+                .lyricEnterSpringEnabled(defaults.lyricEnterSpringEnabled)
                 .wrappedWindowMotionEnabled(defaults.wrappedWindowMotionEnabled)
                 .translationMarqueeEnabled(defaults.translationMarqueeEnabled)
                 .translationMarqueeReturnEnabled(defaults.translationMarqueeReturnEnabled)
@@ -164,6 +169,7 @@ final class LyricUiConfig {
                 .charLiftEnabled(defaults.charLiftEnabled)
                 .wordEmphasisEnabled(defaults.wordEmphasisEnabled)
                 .chineseTailEmphasisEnabled(defaults.chineseTailEmphasisEnabled)
+                .waitingDotsEnabled(defaults.waitingDotsEnabled)
                 .screenTimeoutEnabled(defaults.screenTimeoutEnabled)
                 .build();
     }
@@ -247,6 +253,7 @@ final class LyricUiConfig {
                 && glowRadiusPercent == other.glowRadiusPercent
                 && motionMode == other.motionMode
                 && secondaryMotionMode == other.secondaryMotionMode
+                && lyricEnterSpringEnabled == other.lyricEnterSpringEnabled
                 && wrappedWindowMotionEnabled == other.wrappedWindowMotionEnabled
                 && translationMarqueeEnabled == other.translationMarqueeEnabled
                 && translationMarqueeReturnEnabled == other.translationMarqueeReturnEnabled
@@ -261,6 +268,7 @@ final class LyricUiConfig {
                 && charLiftStrengthPercent == other.charLiftStrengthPercent
                 && wordEmphasisEnabled == other.wordEmphasisEnabled
                 && chineseTailEmphasisEnabled == other.chineseTailEmphasisEnabled
+                && waitingDotsEnabled == other.waitingDotsEnabled
                 && screenTimeoutEnabled == other.screenTimeoutEnabled
                 && screenTimeoutSeconds == other.screenTimeoutSeconds
                 && mainFontTenthsSp == other.mainFontTenthsSp
@@ -285,12 +293,12 @@ final class LyricUiConfig {
                 blurEnabled, blurRadiusTenthsPx,
                 scaleEnabled, inactiveScalePercent, glowEnabled, glowIntensityPercent,
                 glowRadiusPercent, primaryColor, glowColor, motionMode, secondaryMotionMode,
-                wrappedWindowMotionEnabled, translationMarqueeEnabled,
+                lyricEnterSpringEnabled, wrappedWindowMotionEnabled, translationMarqueeEnabled,
                 translationMarqueeReturnEnabled, maxRefreshRateHz,
                 defaultTranslationEnabled, translationDisplayMode, lineTimedProgressEnabled,
                 translationProgressEnabled, secondaryProgressEnabled, scrubSyncEnabled,
                 charLiftEnabled, charLiftStrengthPercent,
-                wordEmphasisEnabled, chineseTailEmphasisEnabled,
+                wordEmphasisEnabled, chineseTailEmphasisEnabled, waitingDotsEnabled,
                 screenTimeoutEnabled, screenTimeoutSeconds,
                 mainFontTenthsSp, translationFontRatioPercent, secondaryFontRatioPercent, fontWeight, alignment,
                 lineSpacingTenthsDp, wrappedLineSpacingTenthsDp);
@@ -319,6 +327,7 @@ final class LyricUiConfig {
         private String glowColor = "#FFD68A";
         private int motionMode = MOTION_APPLE;
         private int secondaryMotionMode = SECONDARY_MOTION_APPLE;
+        private boolean lyricEnterSpringEnabled = true;
         private boolean wrappedWindowMotionEnabled = true;
         private boolean translationMarqueeEnabled = true;
         private boolean translationMarqueeReturnEnabled = true;
@@ -333,6 +342,7 @@ final class LyricUiConfig {
         private int charLiftStrengthPercent = LyricUiSettings.DEFAULT_CHAR_LIFT_STRENGTH_PERCENT;
         private boolean wordEmphasisEnabled = true;
         private boolean chineseTailEmphasisEnabled = true;
+        private boolean waitingDotsEnabled = true;
         private boolean screenTimeoutEnabled = true;
         private int screenTimeoutSeconds;
         private int mainFontTenthsSp = 240;
@@ -370,6 +380,7 @@ final class LyricUiConfig {
             glowColor = source.glowColor;
             motionMode = source.motionMode;
             secondaryMotionMode = source.secondaryMotionMode;
+            lyricEnterSpringEnabled = source.lyricEnterSpringEnabled;
             wrappedWindowMotionEnabled = source.wrappedWindowMotionEnabled;
             translationMarqueeEnabled = source.translationMarqueeEnabled;
             translationMarqueeReturnEnabled = source.translationMarqueeReturnEnabled;
@@ -384,6 +395,7 @@ final class LyricUiConfig {
             charLiftStrengthPercent = source.charLiftStrengthPercent;
             wordEmphasisEnabled = source.wordEmphasisEnabled;
             chineseTailEmphasisEnabled = source.chineseTailEmphasisEnabled;
+            waitingDotsEnabled = source.waitingDotsEnabled;
             screenTimeoutEnabled = source.screenTimeoutEnabled;
             screenTimeoutSeconds = source.screenTimeoutSeconds;
             mainFontTenthsSp = source.mainFontTenthsSp;
@@ -438,6 +450,7 @@ final class LyricUiConfig {
         Builder glowColor(String v) { glowColor = v; return this; }
         Builder motionMode(int v) { motionMode = v; return this; }
         Builder secondaryMotionMode(int v) { secondaryMotionMode = v; return this; }
+        Builder lyricEnterSpringEnabled(boolean v) { lyricEnterSpringEnabled = v; return this; }
         Builder wrappedWindowMotionEnabled(boolean v) { wrappedWindowMotionEnabled = v; return this; }
         Builder translationMarqueeEnabled(boolean v) { translationMarqueeEnabled = v; return this; }
         Builder translationMarqueeReturnEnabled(boolean v) { translationMarqueeReturnEnabled = v; return this; }
@@ -452,6 +465,7 @@ final class LyricUiConfig {
         Builder charLiftStrengthPercent(int v) { charLiftStrengthPercent = v; return this; }
         Builder wordEmphasisEnabled(boolean v) { wordEmphasisEnabled = v; return this; }
         Builder chineseTailEmphasisEnabled(boolean v) { chineseTailEmphasisEnabled = v; return this; }
+        Builder waitingDotsEnabled(boolean v) { waitingDotsEnabled = v; return this; }
         Builder screenTimeoutEnabled(boolean v) { screenTimeoutEnabled = v; return this; }
         Builder screenTimeoutSeconds(int v) { screenTimeoutSeconds = v; return this; }
         Builder mainFontTenthsSp(int v) { mainFontTenthsSp = v; return this; }

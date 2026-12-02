@@ -13,3 +13,5 @@ rootProject.name = "ZHIColor"
 include(":app")
 include(":bridge-core", ":libxposed-api-stubs")
 include(":lyricon-central")
+include(":artwork-contract")
+include(":artwork-engine")

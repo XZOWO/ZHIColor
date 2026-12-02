@@ -505,4 +505,31 @@ public class LyricScrubSyncPolicyTest {
         assertFalse(exit.isExiting());
         assertEquals(0f, exit.highlightAmount(), 0.0001f);
     }
+
+    @Test
+    public void postConvergeGuardBlocksMidWindowFreshlyStampedPreSeekAndSmallDragResidual() {
+        // 1. Freshly-stamped pre-seek residual on a small 1.6s drag must be rejected while closer to preSeek.
+        LyricScrubSyncPolicy smallDrag = new LyricScrubSyncPolicy();
+        smallDrag.beginScrub(30_000L, 30_000L, true, 1f, 10_000L);
+        smallDrag.updateScrub(31_600L, 10_150L);
+        smallDrag.commitScrub(31_600L, true, 10_200L);
+        assertEquals(
+                LyricScrubSyncPolicy.PlaybackArbitration.IGNORE_STALE_POSITION,
+                smallDrag.observePlaybackState(
+                        LyricScrubSyncPolicy.STATE_PLAYING, 30_350L, 10_450L, true, 1f, 10_450L));
+        assertEquals(LyricScrubSyncPolicy.Phase.COMMITTING, smallDrag.phase(10_450L));
+
+        // 2. Lagging pre-seek bundle arriving 1000ms after convergence with a fresh timestamp stays blocked.
+        LyricScrubSyncPolicy policy = new LyricScrubSyncPolicy();
+        policy.beginScrub(30_000L, 30_000L, true, 1f, 20_000L);
+        policy.commitScrub(140_000L, true, 20_100L);
+        assertEquals(
+                LyricScrubSyncPolicy.PlaybackArbitration.ACCEPT_COMMITTED_SEEK,
+                policy.observePlaybackState(
+                        LyricScrubSyncPolicy.STATE_PLAYING, 140_000L, 20_250L, true, 1f, 20_250L));
+        assertEquals(
+                LyricScrubSyncPolicy.PlaybackArbitration.IGNORE_STALE_POSITION,
+                policy.observePlaybackState(
+                        LyricScrubSyncPolicy.STATE_PLAYING, 31_300L, 21_250L, true, 1f, 21_250L));
+    }
 }

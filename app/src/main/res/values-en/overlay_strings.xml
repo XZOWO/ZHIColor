@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ov_cancel">Cancel</string>
     <string name="ov_confirm">OK</string>
     <string name="ov_invalid_input">Invalid value</string>
     <string name="ov_invalid_color">Enter a six-digit color value</string>
@@ -44,6 +43,7 @@
     <string name="ov_group_motion">Motion</string>
     <string name="ov_motion">Motion style</string>
     <string name="ov_secondary_animation">Secondary line animation</string>
+    <string name="ov_lyric_enter_spring">Lyric entrance spring</string>
     <string name="ov_normal_style">Normal style</string>
     <string name="ov_standard">Standard</string>
     <string name="ov_gentle">Gentle</string>
@@ -60,6 +60,7 @@
     <string name="ov_translation_marquee">Scroll long translations</string>
     <string name="ov_translation_marquee_return">Smooth translation scroll</string>
     <string name="ov_group_playback">Display and playback</string>
+    <string name="ov_waiting_dots">Lyric waiting dots</string>
     <string name="ov_default_translation">Show translation by default</string>
     <string name="ov_translation_display">Translation visibility</string>
     <string name="ov_current_line">Current line</string>

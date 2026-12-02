@@ -101,6 +101,15 @@ class LockscreenMusicAppPolicyTest {
         assertTrue(LockscreenMusicAppPolicy.acceptRevision(20, 21))
     }
 
+    @Test fun liveSnapshotSupersedesCachedZeroRevisionWithoutOverwritingNewerState() {
+        assertTrue(LockscreenMusicAppPolicy.acceptRevision(-1, 0, true, true))
+        assertTrue(LockscreenMusicAppPolicy.acceptRevision(0, 0, true, false))
+        assertFalse(LockscreenMusicAppPolicy.acceptRevision(0, 0, false, false))
+        assertFalse(LockscreenMusicAppPolicy.acceptRevision(0, 0, false, true))
+        assertFalse(LockscreenMusicAppPolicy.acceptRevision(0, 20, false, true))
+        assertFalse(LockscreenMusicAppPolicy.acceptRevision(20, 19, false, false))
+    }
+
     private class FakeIndicator
     private class FakeUiConfig(
         @JvmField val v: Boolean,
@@ -188,5 +197,38 @@ class LockscreenMusicAppPolicyTest {
             notification = true
         )
         assertFalse(LockscreenMusicAppHook.StateAccess.create(unlockedSection2, binding2).isLockscreenCard())
+    }
+
+    @Test fun cardIconModeAndVisibilityFollowHideBeforeAudioReplacement() {
+        assertEquals(
+            LockscreenMusicAppPolicy.CardIconMode.NATIVE,
+            LockscreenMusicAppPolicy.iconMode(hide = false, replaceWithAudio = false),
+        )
+        assertEquals(
+            LockscreenMusicAppPolicy.CardIconMode.NATIVE,
+            LockscreenMusicAppPolicy.iconMode(hide = false, replaceWithAudio = true),
+        )
+        assertEquals(
+            LockscreenMusicAppPolicy.CardIconMode.HIDDEN,
+            LockscreenMusicAppPolicy.iconMode(hide = true, replaceWithAudio = false),
+        )
+        assertEquals(
+            LockscreenMusicAppPolicy.CardIconMode.AUDIO_ANIMATION,
+            LockscreenMusicAppPolicy.iconMode(hide = true, replaceWithAudio = true),
+        )
+
+        // Replaced audio mode keeps View.VISIBLE (0) while hidden mode uses View.INVISIBLE (4); GONE (8) is preserved.
+        assertEquals(0, LockscreenMusicAppPolicy.visibility(0, LockscreenMusicAppPolicy.CardIconMode.AUDIO_ANIMATION))
+        assertEquals(4, LockscreenMusicAppPolicy.visibility(4, LockscreenMusicAppPolicy.CardIconMode.AUDIO_ANIMATION))
+        assertEquals(8, LockscreenMusicAppPolicy.visibility(8, LockscreenMusicAppPolicy.CardIconMode.AUDIO_ANIMATION))
+        assertEquals(4, LockscreenMusicAppPolicy.visibility(0, LockscreenMusicAppPolicy.CardIconMode.HIDDEN))
+        assertEquals(0, LockscreenMusicAppPolicy.visibility(0, LockscreenMusicAppPolicy.CardIconMode.NATIVE))
+    }
+
+    @Test fun resolvesBarColorAgainstLightAndDarkCardTextLuminance() {
+        assertEquals(0xFFFFFFFF.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFFFFFFFF.toInt()))
+        assertEquals(0xFFFFFFFF.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFFE0E0E0.toInt()))
+        assertEquals(0xE61C1C1E.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFF181818.toInt()))
+        assertEquals(0xE61C1C1E.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFF202020.toInt()))
     }
 }

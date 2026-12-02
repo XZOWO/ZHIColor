@@ -21,7 +21,7 @@ jobs:
           packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
-      - run: ./gradlew :bridge-core:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
+      - run: ./gradlew :artwork-contract:testDebugUnitTest :artwork-engine:testDebugUnitTest :bridge-core:testDebugUnitTest :app:testDebugUnitTest :artwork-contract:lintDebug :artwork-engine:lintDebug :app:lintDebug :app:assembleDebug --console=plain
       - run: python -m unittest discover -s scripts -p 'test_*.py' -v
       - uses: actions/upload-artifact@v4
         with:

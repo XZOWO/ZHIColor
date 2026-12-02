@@ -15,32 +15,56 @@ public final class MusicAppCatalog {
         public final boolean providerInstalled;
         public Entry(String pkg, String label, boolean provider) { packageName=pkg; name=label; providerInstalled=provider; }
     }
-    private static final Map<String,String> KNOWN=new LinkedHashMap<>();
+    private static final String PREFIX_PRIMARY="com.naivety.lyricon.";
+    private static final String PREFIX_LEGACY="io.github.proify.lyricon.";
+    private static final Map<String,List<String>> KNOWN_PROVIDERS=new LinkedHashMap<>();
+    private static final Set<String> ALL_KNOWN_PROVIDERS=new LinkedHashSet<>();
     private static List<Entry> cached=Collections.emptyList();
     private static long cachedAt=-1;
-    static { Map<String,String> known=KNOWN;
-        known.put("com.netease.cloudmusic", "io.github.proify.lyricon.cmprovider");
-        known.put("com.hihonor.cloudmusic", "io.github.proify.lyricon.cmprovider");
-        known.put("com.apple.android.music", "io.github.proify.lyricon.amprovider");
-        known.put("org.akanework.gramophone", "io.github.proify.lyricon.gramophoneprovider");
-        known.put("com.kugou.android", "io.github.proify.lyricon.kgprovider");
-        known.put("com.kugou.android.lite", "io.github.proify.lyricon.kgprovider");
-        known.put("cn.kuwo.player", "io.github.proify.lyricon.kwprovider");
-        known.put("cn.toside.music.mobile", "io.github.proify.lyricon.lxprovider");
-        known.put("com.ikunshare.music.mobile", "io.github.proify.lyricon.lxprovider");
-        known.put("com.lxnetease.music.mobile", "io.github.proify.lyricon.lxprovider");
-        known.put("fun.upup.musicfree", "io.github.proify.lyricon.musicfreeprovider");
-        known.put("com.maxmpz.audioplayer", "io.github.proify.lyricon.paprovider");
-        known.put("com.maxmpz.audioplayer.unlock", "io.github.proify.lyricon.paprovider");
-        known.put("com.luna.music", "io.github.proify.lyricon.qishuiprovider");
-        known.put("com.tencent.qqmusic", "io.github.proify.lyricon.qmprovider");
-        known.put("com.tencent.qqmusicpad", "io.github.proify.lyricon.qmhdprovider");
-        known.put("com.salt.music", "io.github.proify.lyricon.saltprovider");
-        known.put("com.spotify.music", "io.github.proify.lyricon.spotifyprovider");
-        known.put("app.symfonik.music.player", "io.github.proify.lyricon.symfoniumprovider");
+    static {
+        register("com.netease.cloudmusic", "cmprovider");
+        register("com.hihonor.cloudmusic", "cmprovider");
+        register("com.apple.android.music", "amprovider");
+        register("com.tencent.qqmusic", "qmprovider");
+        register("com.tencent.qqmusicpad", "qmhdprovider");
+        register("com.kugou.android", "kgprovider");
+        register("com.kugou.android.lite", "kgprovider");
+        register("cn.kuwo.player", "kwprovider");
+        register("com.luna.music", "qishuiprovider");
+        register("cn.wenyu.bodian", "bodianprovider");
+        register("com.spotify.music", "spotifyprovider");
+        register("cn.toside.music.mobile", "lxprovider");
+        register("com.ikunshare.music.mobile", "lxprovider");
+        register("com.lxnetease.music.mobile", "lxprovider");
+        register("com.maxmpz.audioplayer", "paprovider");
+        register("com.maxmpz.audioplayer.unlock", "paprovider");
+        register("fun.upup.musicfree", "musicfreeprovider");
+        register("top.imsyy.splayer.android", "splayerprovider");
+        register("org.akanework.gramophone", "gramophoneprovider");
+        register("code.name.monkey.retromusic", "retromusicprovider");
+        register("app.symfonik.music.player", "symfoniumprovider");
+        register("com.trim.music", "feiniuprovider");
+        register("com.salt.music", "saltprovider");
+        registerUniversal("cloudprovider");
+        registerUniversal("meizuprovider");
+        registerUniversal("carprovider");
+    }
+    private static void register(String playerPkg, String suffix) {
+        String primary=PREFIX_PRIMARY+suffix;
+        String legacy=PREFIX_LEGACY+suffix;
+        KNOWN_PROVIDERS.put(playerPkg, Arrays.asList(primary, legacy));
+        ALL_KNOWN_PROVIDERS.add(primary);
+        ALL_KNOWN_PROVIDERS.add(legacy);
+    }
+    private static void registerUniversal(String suffix) {
+        ALL_KNOWN_PROVIDERS.add(PREFIX_PRIMARY+suffix);
+        ALL_KNOWN_PROVIDERS.add(PREFIX_LEGACY+suffix);
+    }
+    public static Set<String> knownProviderPackages() {
+        return Collections.unmodifiableSet(ALL_KNOWN_PROVIDERS);
     }
     public static boolean isLyriconProvider(Context c,String pkg) {
-        try {ApplicationInfo info=c.getPackageManager().getApplicationInfo(pkg,PackageManager.GET_META_DATA);return KNOWN.containsValue(pkg)||(info.metaData!=null&&info.metaData.getBoolean("lyricon_module",false));}catch(Exception e){return false;}
+        try {ApplicationInfo info=c.getPackageManager().getApplicationInfo(pkg,PackageManager.GET_META_DATA);return ALL_KNOWN_PROVIDERS.contains(pkg)||(info.metaData!=null&&info.metaData.getBoolean("lyricon_module",false));}catch(Exception e){return false;}
     }
     public static synchronized void invalidate() { cachedAt=-1; }
     public static synchronized List<Entry> installed(Context context) {
@@ -56,9 +80,11 @@ public final class MusicAppCatalog {
             for(ResolveInfo result:pm.queryIntentServices(new Intent(action),0))if(result.serviceInfo!=null)mediaServices.add(result.serviceInfo.packageName);
         Set<String> audioHandlers=new LinkedHashSet<>();
         for(ResolveInfo result:pm.queryIntentActivities(new Intent(Intent.ACTION_VIEW).setType("audio/*"),0))if(result.activityInfo!=null)audioHandlers.add(result.activityInfo.packageName);
-        for(Map.Entry<String,String> e:KNOWN.entrySet()) {
+        for(Map.Entry<String,List<String>> e:KNOWN_PROVIDERS.entrySet()) {
             if(apps.containsKey(e.getKey())) music.add(e.getKey());
-            if(apps.containsKey(e.getValue())) providers.add(e.getKey());
+            for(String providerPkg:e.getValue()) {
+                if(apps.containsKey(providerPkg)) { providers.add(e.getKey()); break; }
+            }
         }
         for(ApplicationInfo info:apps.values()) {
             Bundle meta=info.metaData;
@@ -78,7 +104,7 @@ public final class MusicAppCatalog {
         for(Map.Entry<String,?> e:BridgeSettings.controls(context).getAll().entrySet()) {
             if(!e.getKey().startsWith("provider.") || !(e.getValue() instanceof String))continue;
             String player=e.getKey().substring("provider.".length());String provider=(String)e.getValue();
-            if(apps.containsKey(player)){music.add(player);if(isLyriconProvider(context,provider))providers.add(player);}
+            if(apps.containsKey(player)){music.add(player);if(apps.containsKey(provider)&&(provider.equals(player)||isLyriconProvider(context,provider)))providers.add(player);}
         }
         List<Entry> result=new ArrayList<>();
         for(String pkg:music) {

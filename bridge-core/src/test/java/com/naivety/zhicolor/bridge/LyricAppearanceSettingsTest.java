@@ -87,13 +87,27 @@ public class LyricAppearanceSettingsTest {
         assertEquals(0,next.font);
     }
 
-    @Test public void disabledModuleKeepsSelectionsButStopsBackground() {
+    @Test public void disabledModuleKeepsIndependentBackgroundSelectionUntilSetToSystem() {
         PreferenceTestContext context=new PreferenceTestContext();
+        SharedPreferences controls=BridgeSettings.controls(context);
         BridgeSettings.controls(context).edit().putBoolean(BridgeSettings.MASTER,false).apply();
         LyricAppearanceSettings settings=LyricAppearanceSettings.load(context);
         assertFalse(settings.appleBackground);
+        assertTrue(settings.systemShapedArtwork);
         assertEquals(LyricAppearanceSettings.SYSTEM_SHAPED,settings.background);
         assertEquals(1,settings.font);
+
+        LyricAppearanceSettings.saveChoice(controls,LyricAppearanceSettings.BACKGROUND,LyricAppearanceSettings.APPLE);
+        LyricAppearanceSettings appleWhileTakeoverOff=LyricAppearanceSettings.load(context);
+        assertTrue(appleWhileTakeoverOff.appleBackground);
+        assertFalse(appleWhileTakeoverOff.applePosition);
+        assertTrue(appleWhileTakeoverOff.anyBackgroundEnabled());
+
+        LyricAppearanceSettings.saveChoice(controls,LyricAppearanceSettings.BACKGROUND,LyricAppearanceSettings.SYSTEM);
+        LyricAppearanceSettings systemBg=LyricAppearanceSettings.load(context);
+        assertFalse(systemBg.appleBackground);
+        assertFalse(systemBg.systemShapedArtwork);
+        assertFalse(systemBg.anyBackgroundEnabled());
     }
 
     @Test public void appearanceSnapshotDoesNotClearCardTranslationChoice() {
@@ -145,17 +159,17 @@ public class LyricAppearanceSettingsTest {
         assertFalse(settings.appleBackground);
     }
 
-    @Test public void disabledModuleKeepsSystemShapedChoiceWithoutForcingArtwork() {
+    @Test public void disabledModulePreservesIndependentSystemShapedSelection() {
         PreferenceTestContext context = new PreferenceTestContext();
         SharedPreferences controls = BridgeSettings.controls(context);
         LyricAppearanceSettings.saveChoice(controls,LyricAppearanceSettings.BACKGROUND,LyricAppearanceSettings.SYSTEM_SHAPED);
         controls.edit().putBoolean(BridgeSettings.MASTER,false).apply();
         LyricAppearanceSettings settings = LyricAppearanceSettings.load(context);
         assertEquals(LyricAppearanceSettings.SYSTEM_SHAPED,settings.background);
-        assertFalse(settings.systemShapedArtwork);
+        assertTrue(settings.systemShapedArtwork);
         assertFalse(settings.appleBackground);
-        controls.edit().putBoolean(BridgeSettings.MASTER,true).apply();
-        assertTrue(LyricAppearanceSettings.load(context).systemShapedArtwork);
+        LyricAppearanceSettings.saveChoice(controls,LyricAppearanceSettings.BACKGROUND,LyricAppearanceSettings.SYSTEM);
+        assertFalse(LyricAppearanceSettings.load(context).systemShapedArtwork);
     }
 
     @Test(expected = IllegalArgumentException.class) public void fontCannotSelectSystemShapedArtwork() {

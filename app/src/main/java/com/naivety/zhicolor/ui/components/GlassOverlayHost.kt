@@ -154,6 +154,7 @@ fun GlassOverlay(
         if (!back.gestureInProgress) {
             if (show) {
                 retained = true
+                back.commitGate.reset()
                 back.animateOpenTo(1f)
             } else if (retained) {
                 keyboard?.hide()

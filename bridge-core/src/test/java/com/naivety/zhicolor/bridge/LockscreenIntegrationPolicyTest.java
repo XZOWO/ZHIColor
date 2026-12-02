@@ -751,4 +751,25 @@ public class LockscreenIntegrationPolicyTest {
         assertFalse(LockscreenIntegrationPolicy.isProductionDetailLine("   ", 0L));
     }
 
+    @Test
+    public void smoothPlaybackTransitionPositionPreventsPauseResumeAndBufferingJumps() {
+        // Playing -> Paused small backward lag (< 600ms) holds exact displayed lyric position.
+        assertEquals(120_000L, LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
+                3, 2, 120_000L, 119_650L, 600L));
+        // Genuine backward seek while pausing (>= 600ms) is accepted.
+        assertEquals(110_000L, LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
+                3, 2, 120_000L, 110_000L, 600L));
+        // Paused -> Playing AudioTrack priming dip holds paused position instead of snapping back.
+        assertEquals(120_000L, LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
+                2, 3, 120_000L, 119_700L, 600L));
+        // Transient STATE_BUFFERING carrying 0ms or lagging position holds current position.
+        assertEquals(120_000L, LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
+                3, 6, 120_000L, 0L, 600L));
+        assertEquals(120_000L, LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
+                2, 8, 120_000L, 119_500L, 600L));
+        // Genuine forward jump on resume passes through cleanly.
+        assertEquals(150_000L, LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
+                2, 3, 120_000L, 150_000L, 600L));
+    }
+
 }

@@ -23,4 +23,38 @@ class ArtworkTransitionPolicyTest {
     @Test fun callersWithoutTrackIdentityRetainExistingBehavior() {
         assertTrue(ArtworkTransitionPolicy.restart(true, true, false, false, false))
     }
+    @Test fun waveStartsWhenDecodedCoverArrivesAfterTrackChange() {
+        val atTrackChange = ArtworkTransitionPolicy.resolveWaveUpload(
+            hasPresentedArtwork = true,
+            running = true,
+            artworkChanged = false,
+            restartTransition = true,
+            awaitingDistinctArtwork = false,
+            currentTransition = 1f,
+        )
+        assertEquals(0f, atTrackChange.transition, 1e-4f)
+        assertTrue(atTrackChange.awaitingDistinctArtwork)
+
+        val onLateCoverArrival = ArtworkTransitionPolicy.resolveWaveUpload(
+            hasPresentedArtwork = true,
+            running = true,
+            artworkChanged = true,
+            restartTransition = false,
+            awaitingDistinctArtwork = atTrackChange.awaitingDistinctArtwork,
+            currentTransition = 0.25f,
+        )
+        assertEquals(0f, onLateCoverArrival.transition, 1e-4f)
+        assertFalse(onLateCoverArrival.awaitingDistinctArtwork)
+
+        val placeholderToHdUpgrade = ArtworkTransitionPolicy.resolveWaveUpload(
+            hasPresentedArtwork = true,
+            running = true,
+            artworkChanged = true,
+            restartTransition = false,
+            awaitingDistinctArtwork = false,
+            currentTransition = 0.40f,
+        )
+        assertEquals(0.40f, placeholderToHdUpgrade.transition, 1e-4f)
+        assertFalse(placeholderToHdUpgrade.awaitingDistinctArtwork)
+    }
 }

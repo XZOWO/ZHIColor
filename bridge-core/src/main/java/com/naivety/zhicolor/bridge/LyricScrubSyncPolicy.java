@@ -68,10 +68,10 @@ public final class LyricScrubSyncPolicy {
     private static final long TIMESTAMP_FRESHNESS_SLACK_MS = 50L;
     private static final long SMALL_DRAG_PRE_SEEK_MAX_AGE_MS = 600L;
     private static final long SMALL_DRAG_MIN_MOVE_MS = 600L;
-    private static final long SMALL_DRAG_PRE_SEEK_MATCH_MS = 280L;
+    private static final long SMALL_DRAG_PRE_SEEK_MATCH_MS = 450L;
     private static final long PRE_SEEK_STALE_MATCH_TOLERANCE_MS = 1_500L;
     private static final long PRE_SEEK_STALE_MIN_SEPARATION_MS = 2_500L;
-    private static final long POST_CONVERGE_STALE_TIMESTAMP_WINDOW_MS = 400L;
+    private static final long POST_CONVERGE_STALE_TIMESTAMP_WINDOW_MS = 1_500L;
     private static final long CONVERGENCE_FORWARD_AGE_CAP_MS = 3_000L;
 
     public enum Phase {
@@ -645,8 +645,13 @@ public final class LyricScrubSyncPolicy {
         if (Math.abs(committedPositionMs - preSeekNow) <= SMALL_DRAG_MIN_MOVE_MS) {
             return false;
         }
-        if (Math.abs(computedPositionMs - preSeekNow) > SMALL_DRAG_PRE_SEEK_MATCH_MS) {
+        long distToPreSeek = Math.abs(computedPositionMs - preSeekNow);
+        if (distToPreSeek > SMALL_DRAG_PRE_SEEK_MATCH_MS) {
             return false;
+        }
+        long distToCommitted = Math.abs(computedPositionMs - committedPositionMs);
+        if (distToPreSeek < distToCommitted) {
+            return true;
         }
         return lastPositionUpdateTimeMs <= 0L
                 || lastPositionUpdateTimeMs < committedAtElapsedMs + 40L

@@ -28,8 +28,10 @@ internal class RootPlaybackCapture(
                 process = child
                 if (closed) { close(); return@Thread }
                 Thread({
-                    child.errorStream.bufferedReader().use { lines ->
-                        lines.lineSequence().forEach { Log.d(TAG, it.take(512)) }
+                    runCatching {
+                        child.errorStream.bufferedReader().use { lines ->
+                            lines.lineSequence().forEach { Log.d(TAG, it.take(512)) }
+                        }
                     }
                 }, "ZHIColor-loopback-error").apply { isDaemon = true; start() }
                 DataInputStream(child.inputStream.buffered()).use { input ->
@@ -60,7 +62,9 @@ internal class RootPlaybackCapture(
         // EOF wakes the helper's owner monitor and unregisters its temporary AudioPolicy.
         runCatching { child.outputStream.close() }
         Thread({
-            if (!child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) child.destroy()
+            runCatching {
+                if (!child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) child.destroy()
+            }
         }, "ZHIColor-loopback-close").apply { isDaemon = true; start() }
     }
     private companion object { const val TAG = "ZHIColorSpectrum" }

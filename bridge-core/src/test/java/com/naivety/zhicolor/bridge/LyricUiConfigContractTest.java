@@ -38,6 +38,7 @@ public final class LyricUiConfigContractTest {
             "glowColor",
             "motionMode",
             "secondaryMotionMode",
+            "lyricEnterSpringEnabled",
             "wrappedWindowMotionEnabled",
             "translationMarqueeEnabled",
             "translationMarqueeReturnEnabled",
@@ -48,6 +49,7 @@ public final class LyricUiConfigContractTest {
             "translationProgressEnabled",
             "secondaryProgressEnabled",
             "scrubSyncEnabled",
+            "waitingDotsEnabled",
             "charLiftEnabled",
             "charLiftStrengthPercent",
             "wordEmphasisEnabled",
@@ -86,6 +88,7 @@ public final class LyricUiConfigContractTest {
                 .glowColor("#654321")
                 .motionMode(LyricUiConfig.MOTION_REDUCED)
                 .secondaryMotionMode(LyricUiConfig.SECONDARY_MOTION_STANDARD)
+                .lyricEnterSpringEnabled(false)
                 .wrappedWindowMotionEnabled(false)
                 .translationMarqueeEnabled(false)
                 .translationMarqueeReturnEnabled(false)
@@ -96,6 +99,7 @@ public final class LyricUiConfigContractTest {
                 .translationProgressEnabled(true)
                 .secondaryProgressEnabled(false)
                 .scrubSyncEnabled(false)
+                .waitingDotsEnabled(false)
                 .charLiftEnabled(true)
                 .charLiftStrengthPercent(140)
                 .wordEmphasisEnabled(false)
@@ -128,6 +132,8 @@ public final class LyricUiConfigContractTest {
         String sources = readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LockscreenLyricsModule.java")
                 + readProjectFile(
+                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/OfficialLyricTextRenderer.java")
+                + readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/BridgeSettings.java")
                 + readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LyricUiColors.java")
@@ -144,7 +150,9 @@ public final class LyricUiConfigContractTest {
     @Test
     public void rendererConsumesVisualSchemaWithoutLegacyFadeCoupling() throws Exception {
         String module = readProjectFile(
-                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LockscreenLyricsModule.java");
+                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LockscreenLyricsModule.java")
+                + readProjectFile(
+                "bridge-core/src/main/java/com/naivety/zhicolor/bridge/OfficialLyricTextRenderer.java");
         String colors = readProjectFile(
                 "bridge-core/src/main/java/com/naivety/zhicolor/bridge/LyricUiColors.java");
         String renderConstants = readProjectFile(

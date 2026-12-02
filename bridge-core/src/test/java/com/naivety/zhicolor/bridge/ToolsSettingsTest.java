@@ -18,16 +18,6 @@ public final class ToolsSettingsTest {
     public void defaultsAndIndependentStoredFlagsKeepTheTwoCardsSeparate() {
         PreferenceTestContext context = new PreferenceTestContext();
 
-        assertFalse(ToolsSettings.hideLockscreenMusicApp(context));
-        assertFalse(ToolsSettings.hideControlCenterMusicApp(context));
-
-        context.values(ToolsSettings.PREFERENCES)
-                .put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP, true);
-        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
-        assertFalse(ToolsSettings.hideControlCenterMusicApp(context));
-
-        context.values(ToolsSettings.PREFERENCES)
-                .put(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP, true);
         assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
         assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
 
@@ -35,17 +25,77 @@ public final class ToolsSettingsTest {
                 .put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP, false);
         assertFalse(ToolsSettings.hideLockscreenMusicApp(context));
         assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP, false);
+        assertFalse(ToolsSettings.hideLockscreenMusicApp(context));
+        assertFalse(ToolsSettings.hideControlCenterMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP, true);
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+        assertFalse(ToolsSettings.hideControlCenterMusicApp(context));
     }
 
     @Test
     public void fluidCloudFlagIsIndependentAndIncludedInSnapshot() {
         PreferenceTestContext context = new PreferenceTestContext();
-        assertFalse(ToolsSettings.hideFluidCloudMusicApp(context));
-
-        context.values(ToolsSettings.PREFERENCES).put(ToolsSettings.HIDE_FLUID_CLOUD_MUSIC_APP, true);
         assertTrue(ToolsSettings.hideFluidCloudMusicApp(context));
-        assertFalse(ToolsSettings.hideLockscreenMusicApp(context));
-        assertFalse(ToolsSettings.hideControlCenterMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES).put(ToolsSettings.HIDE_FLUID_CLOUD_MUSIC_APP, false);
+        assertFalse(ToolsSettings.hideFluidCloudMusicApp(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+        assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
+        assertTrue(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+    }
+
+    @Test
+    public void fluidCloudAudioEnhancementDefaultsOnAndRemainsIndependent() {
+        PreferenceTestContext context = new PreferenceTestContext();
+        assertTrue(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.ENHANCE_FLUID_CLOUD_AUDIO_ANIMATION, false);
+        assertFalse(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+        assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
+        assertTrue(ToolsSettings.hideFluidCloudMusicApp(context));
+    }
+
+    @Test
+    public void cardAudioReplacementFlagsDefaultOnAndRemainIndependent() {
+        PreferenceTestContext context = new PreferenceTestContext();
+        assertTrue(ToolsSettings.replaceLockscreenMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceControlCenterMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceFluidCloudMusicAppAudio(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO, false);
+        assertFalse(ToolsSettings.replaceLockscreenMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceControlCenterMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceFluidCloudMusicAppAudio(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO, false);
+        assertFalse(ToolsSettings.replaceControlCenterMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceFluidCloudMusicAppAudio(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO, false);
+        assertFalse(ToolsSettings.replaceFluidCloudMusicAppAudio(context));
+        assertTrue(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+    }
+
+    @Test
+    public void cachedSnapshotRequiresCachedMarkerFlag() {
+        PreferenceTestContext context = new PreferenceTestContext();
+        org.junit.Assert.assertNull(ToolsSettings.cachedSnapshot(context));
+        ToolsSettings.applySnapshot(context, null);
+        org.junit.Assert.assertNull(ToolsSettings.cachedSnapshot(context));
+
+        context.values(ToolsSettings.PREFERENCES).put(ToolsSettings.CACHED, true);
+        org.junit.Assert.assertNotNull(ToolsSettings.cachedSnapshot(context));
     }
 
     @Test

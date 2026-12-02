@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import com.naivety.zhicolor.R
 import com.naivety.zhicolor.ui.components.ActionPreference
+import com.naivety.zhicolor.ui.components.AppSlider
 import com.naivety.zhicolor.ui.components.DialogBody
 import com.naivety.zhicolor.ui.components.DialogAction
 import com.naivety.zhicolor.ui.components.DialogActions
@@ -27,8 +28,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.naivety.zhicolor.artwork.DynamicArtworkFacade
 import com.naivety.zhicolor.bridge.BridgeSettings
 import com.naivety.zhicolor.bridge.MusicAppCatalog
+import com.naivety.zhicolor.bridge.systemui.artwork.ArtworkDisplaySettings
+import com.naivety.zhicolor.provider.ProviderManagerController
 import com.naivety.zhicolor.ui.components.AppDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,7 +45,13 @@ internal fun rememberSettingsRevision(): Int {
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
         val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_->revision++ }
-        val prefs=listOf("zhicolor_lyric_ui","zhicolor_lyrics_debug",BridgeSettings.CONTROL_PREFS).map { context.getSharedPreferences(it,0) }
+        val prefs=listOf(
+            "zhicolor_lyric_ui",
+            "zhicolor_lyrics_debug",
+            BridgeSettings.CONTROL_PREFS,
+            ArtworkDisplaySettings.PREFERENCES,
+            DynamicArtworkFacade.PREFERENCES
+        ).map { context.getSharedPreferences(it,0) }
         prefs.forEach {it.registerOnSharedPreferenceChangeListener(listener)}
         onDispose {prefs.forEach {it.unregisterOnSharedPreferenceChangeListener(listener)}}
     }
@@ -53,10 +63,10 @@ internal fun rememberMusicApps(refreshKey:Int=0): List<MusicAppCatalog.Entry> {
     val context=LocalContext.current;val owner=LocalLifecycleOwner.current
     var tick by remember {mutableIntStateOf(0)}
     DisposableEffect(context,owner) {
-        val receiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){MusicAppCatalog.invalidate();tick++}}
-        val filter=IntentFilter().apply {addAction(Intent.ACTION_PACKAGE_ADDED);addAction(Intent.ACTION_PACKAGE_REMOVED);addAction(Intent.ACTION_PACKAGE_CHANGED);addDataScheme("package")}
+        val receiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){MusicAppCatalog.invalidate();ProviderManagerController.recomputeUpdatesInBackground(c);tick++}}
+        val filter=IntentFilter().apply {addAction(Intent.ACTION_PACKAGE_ADDED);addAction(Intent.ACTION_PACKAGE_REMOVED);addAction(Intent.ACTION_PACKAGE_CHANGED);addAction(Intent.ACTION_PACKAGE_REPLACED);addDataScheme("package")}
         ContextCompat.registerReceiver(context,receiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED)
-        val observer=LifecycleEventObserver { _,event->if(event==Lifecycle.Event.ON_RESUME){MusicAppCatalog.invalidate();tick++} }
+        val observer=LifecycleEventObserver { _,event->if(event==Lifecycle.Event.ON_RESUME){MusicAppCatalog.invalidate();ProviderManagerController.recomputeUpdatesInBackground(context);tick++} }
         owner.lifecycle.addObserver(observer)
         onDispose {context.unregisterReceiver(receiver);owner.lifecycle.removeObserver(observer)}
     }
@@ -112,7 +122,7 @@ internal fun ColorRow(title:String,value:String,palette:List<String>,onSave:(Str
         TextField(value=draft,onValueChange={draft=it;if(Regex("#[0-9a-fA-F]{6}").matches(it))hsv=hsvFor(it)},modifier=Modifier.fillMaxWidth(),label="#RRGGBB")
         listOf(stringResource(R.string.ov_hue),stringResource(R.string.ov_saturation),stringResource(R.string.ov_brightness)).forEachIndexed {index,label->
             Text(label,fontSize=14.sp,modifier=Modifier.padding(top=10.dp))
-            Slider(value=hsv[index],onValueChange={v->val next=hsv.copyOf();next[index]=v;hsv=next;draft=String.format("#%06X",android.graphics.Color.HSVToColor(next) and 0xFFFFFF)},valueRange=if(index==0)0f..360f else 0f..1f,modifier=Modifier.fillMaxWidth())
+            AppSlider(value=hsv[index],onValueChange={v->val next=hsv.copyOf();next[index]=v;hsv=next;draft=String.format("#%06X",android.graphics.Color.HSVToColor(next) and 0xFFFFFF)},valueRange=if(index==0)0f..360f else 0f..1f,modifier=Modifier.fillMaxWidth())
         }
         }
         DialogActions {
@@ -149,6 +159,7 @@ internal fun lyricGroups(): List<LyricGroup> = listOf(
     LyricGroup(stringResource(R.string.ov_group_motion),listOf(
         LyricField("motion_mode",stringResource(R.string.ov_motion),"choice",options=listOf(stringResource(R.string.ov_standard),stringResource(R.string.ov_gentle),stringResource(R.string.ov_off),stringResource(R.string.scr_apple_style))),
         LyricField("secondary_motion_mode",stringResource(R.string.ov_secondary_animation),"choice",options=listOf(stringResource(R.string.scr_apple_style),stringResource(R.string.ov_normal_style)),optionValues=listOf(1,0)),
+        LyricField("lyric_enter_spring_enabled",stringResource(R.string.ov_lyric_enter_spring),"switch"),
         LyricField("lyric_ui_inactive_blur_enabled",stringResource(R.string.ov_inactive_blur),"switch"),
         LyricField("blur_radius_tenths_px",stringResource(R.string.ov_blur_radius),min=0,max=80,step=5,factor=10f,unit="px",dependsOn="lyric_ui_inactive_blur_enabled"),
         LyricField("lyric_ui_scroll_scale_enabled",stringResource(R.string.ov_inactive_scale),"switch"),
@@ -159,6 +170,7 @@ internal fun lyricGroups(): List<LyricGroup> = listOf(
         LyricField("chinese_tail_emphasis_enabled",stringResource(R.string.ov_chinese_tail_emphasis),"switch",dependsOn="word_emphasis_enabled"),
         LyricField("wrapped_window_motion_enabled",stringResource(R.string.ov_wrapped_window_motion),"switch"))),
     LyricGroup(stringResource(R.string.ov_group_playback),listOf(
+        LyricField("waiting_dots_enabled",stringResource(R.string.ov_waiting_dots),"switch"),
         LyricField("lyric_ui_line_timed_progress_enabled",stringResource(R.string.ov_line_progress),"switch"),
         LyricField("secondary_progress_enabled",stringResource(R.string.ov_secondary_progress),"switch"),
         LyricField("scrub_sync_enabled",stringResource(R.string.ov_scrub_sync),"switch"),

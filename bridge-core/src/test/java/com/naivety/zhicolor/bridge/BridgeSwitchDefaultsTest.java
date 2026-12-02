@@ -36,14 +36,24 @@ public final class BridgeSwitchDefaultsTest {
         controls.put(LyricAppearanceSettings.BACKGROUND,LyricAppearanceSettings.APPLE);
         controls.put(LyricAppearanceSettings.FONT,LyricAppearanceSettings.SYSTEM);
         controls.put(LyricAppearanceSettings.BACKGROUND_ANIMATION,false);
+        controls.put(LyricAppearanceSettings.CARD_GLOW_SYNC,false);
+        controls.put(LyricAppearanceSettings.ADAPTIVE_TEXT_COLOR,false);
+        controls.put(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,false);
+        controls.put(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,false);
+        controls.put(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,false);
         controls.put(LyricAppearanceSettings.ROMANIZATION,false);
         controls.put("provider.com.apple.android.music","custom.provider");
         controls.put("future_control_value",73);
         context.values(BridgeDebugConfig.PREFS_NAME).put(BridgeDebugConfig.KEY_MASTER,true);
         context.values(BridgeDebugConfig.PREFS_NAME).put("debug_revision",42L);
         Map<String,Object> tools=context.values(ToolsSettings.PREFERENCES);
-        tools.put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP,true);
-        tools.put(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP,true);
+        tools.put(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP,false);
+        tools.put(ToolsSettings.HIDE_CONTROL_CENTER_MUSIC_APP,false);
+        tools.put(ToolsSettings.HIDE_FLUID_CLOUD_MUSIC_APP,false);
+        tools.put(ToolsSettings.ENHANCE_FLUID_CLOUD_AUDIO_ANIMATION,false);
+        tools.put(ToolsSettings.REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO,false);
+        tools.put(ToolsSettings.REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO,false);
+        tools.put(ToolsSettings.REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO,false);
         tools.put(ToolsSettings.REVISION,123L);
         tools.put("future_tool_value","retain");
 
@@ -63,6 +73,11 @@ public final class BridgeSwitchDefaultsTest {
         assertEquals("custom.provider",controls.get("provider.com.apple.android.music"));
         assertEquals(73,controls.get("future_control_value"));
         assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.BACKGROUND_ANIMATION));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.CARD_GLOW_SYNC));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.ADAPTIVE_TEXT_COLOR));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.AOD_MEDIA_SUPPORT));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK));
         assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.ROMANIZATION));
         assertEquals("retain",main.get("future_saved_text"));
         // Player translation modes are three-way choices, not switches owned by this reset.
@@ -79,8 +94,13 @@ public final class BridgeSwitchDefaultsTest {
         assertEquals("retain",resetCleanup.getString("future"));
         assertFalse(BridgeSettings.debug(context).get(BridgeDebugConfig.KEY_MASTER));
         assertEquals(42L,context.values(BridgeDebugConfig.PREFS_NAME).get("debug_revision"));
-        assertFalse(ToolsSettings.hideLockscreenMusicApp(context));
-        assertFalse(ToolsSettings.hideControlCenterMusicApp(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+        assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
+        assertTrue(ToolsSettings.hideFluidCloudMusicApp(context));
+        assertTrue(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+        assertTrue(ToolsSettings.replaceLockscreenMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceControlCenterMusicAppAudio(context));
+        assertTrue(ToolsSettings.replaceFluidCloudMusicAppAudio(context));
         assertEquals(123L,tools.get(ToolsSettings.REVISION));
         assertEquals("retain",tools.get("future_tool_value"));
     }
