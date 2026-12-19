@@ -1,5 +1,7 @@
 package com.naivety.zhicolor.bridge.render;
 
+import com.naivety.zhicolor.bridge.LyricAuxiliaryTextPolicy;
+
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -515,8 +517,20 @@ public final class WordLyricModel {
     public int translationCount() {
         int count = 0;
         for (WordLine line : lines) {
-            if (!isEmpty(line.translation)
-                    || (line.secondaryLine != null && !isEmpty(line.secondaryLine.translation))) {
+            if (!LyricAuxiliaryTextPolicy.translation(line).isEmpty()
+                    || !LyricAuxiliaryTextPolicy.translation(line.secondaryLine).isEmpty()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** A main line and its backing vocal share a single visible row. */
+    public int romanizationCount() {
+        int count = 0;
+        for (WordLine line : lines) {
+            if (!isEmpty(line.romanization)
+                    || (line.secondaryLine != null && !isEmpty(line.secondaryLine.romanization))) {
                 count++;
             }
         }

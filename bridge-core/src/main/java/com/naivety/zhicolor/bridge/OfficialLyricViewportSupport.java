@@ -27,10 +27,14 @@ import com.naivety.zhicolor.bridge.render.WordLyricModel;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 
 /**
  * Shared Xposed-free view lookup, scale pivot, blur effect, cascade physics,
@@ -42,8 +46,6 @@ final class OfficialLyricViewportSupport {
     static final String LYRICS_RECYCLER_VIEW_CLASS =
             "com.oplus.systemui.plugins.shared.template.component.media.view.LyricsRecyclerView";
     private static final String LOG_TAG = "LockscreenLyrics";
-    private static final float OFFICIAL_LYRIC_BLUR_ZERO_THRESHOLD_PX =
-            LyricTimingTuningConstants.OfficialLyric.BLUR_ZERO_THRESHOLD_PX;
 
     private static final Object VIEW_VISUAL_EFFECT_CACHE_LOCK = new Object();
     private static final RenderEffect[] LYRIC_BLUR_EFFECT_CACHE =
@@ -53,6 +55,18 @@ final class OfficialLyricViewportSupport {
     private static final WeakHashMap<View, Boolean> VIEW_BLUR_DISABLED = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer> VIEW_LYRIC_RENDER_EFFECT_MODE =
             new WeakHashMap<>();
+    private static final WeakHashMap<View, Integer> VIEW_LYRIC_EFFECT_ADAPTER_POS =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View, WeakReference<Object>> VIEW_LYRIC_EFFECT_LINE =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View, Float> ACTIVE_VIEW_GROUP_RENDER_EFFECTS =
+            new WeakHashMap<>();
+    private static final WeakHashMap<ClassLoader, Integer> PLUGIN_VIEW_STATE_TAG_IDS =
+            new WeakHashMap<>();
+    private static final Object VIEW_STATE_BLUR_FIELD_MISSING = new Object();
+    private static final WeakHashMap<Class<?>, Object> VIEW_STATE_BLUR_FIELDS =
+            new WeakHashMap<>();
+    private static volatile int activeViewGroupRenderEffectCount;
 
     private static final Object REFLECTION_MEMBER_CACHE_LOCK = new Object();
     private static final Object REFLECTION_MEMBER_MISSING = new Object();
@@ -81,6 +95,8 @@ final class OfficialLyricViewportSupport {
 
     private static final Map<View, AppleLyricCascadeState> APPLE_CASCADE_STATES =
             new WeakHashMap<>();
+    private static final CascadeDirtyPropertyTracker<View> CASCADE_DIRTY_TRACKER =
+            new CascadeDirtyPropertyTracker<>();
 
     interface CascadePreDrawCallback {
         boolean onCascadePreDraw(View recycler);
@@ -423,13 +439,24 @@ final class OfficialLyricViewportSupport {
             float inactiveBlurRadius,
             boolean keepZeroBlurEffect,
             boolean effectAllowed) {
+        applyFocusedOfficialLyricViewEffects(
+                textView, inactiveBlurRadius, keepZeroBlurEffect, effectAllowed, false);
+    }
+
+    static void applyFocusedOfficialLyricViewEffects(
+            TextView textView,
+            float inactiveBlurRadius,
+            boolean keepZeroBlurEffect,
+            boolean effectAllowed,
+            boolean animating) {
         if (textView == null) {
             return;
         }
-        applyViewVisualEffects(textView, inactiveBlurRadius, keepZeroBlurEffect, effectAllowed);
+        applyViewVisualEffects(
+                textView, inactiveBlurRadius, keepZeroBlurEffect, effectAllowed, animating);
         View itemView = findLyricsRecyclerItemView(textView);
         if (itemView != null && itemView != textView) {
-            applyViewVisualEffects(itemView, 0f, false, effectAllowed);
+            applyViewVisualEffects(itemView, 0f, false, effectAllowed, animating);
         }
     }
 
@@ -454,6 +481,63 @@ final class OfficialLyricViewportSupport {
         synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
             VIEW_LYRIC_RENDER_EFFECT_MODE.remove(view);
             VIEW_BLUR_DISABLED.remove(view);
+            VIEW_LYRIC_EFFECT_ADAPTER_POS.remove(view);
+            VIEW_LYRIC_EFFECT_LINE.remove(view);
+        }
+    }
+
+    static void bindViewVisualEffectIdentity(View view, int adapterPosition, Object line) {
+        if (view == null) {
+            return;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            if (adapterPosition >= 0) {
+                VIEW_LYRIC_EFFECT_ADAPTER_POS.put(view, adapterPosition);
+            } else {
+                VIEW_LYRIC_EFFECT_ADAPTER_POS.remove(view);
+            }
+            if (line != null) {
+                VIEW_LYRIC_EFFECT_LINE.put(view, new WeakReference<>(line));
+            } else {
+                VIEW_LYRIC_EFFECT_LINE.remove(view);
+            }
+        }
+    }
+
+    static boolean isViewVisualEffectBoundTo(View view, int adapterPosition, Object line) {
+        if (view == null) {
+            return false;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            Integer prevPos = VIEW_LYRIC_EFFECT_ADAPTER_POS.get(view);
+            WeakReference<Object> prevLineRef = VIEW_LYRIC_EFFECT_LINE.get(view);
+            Object prevLine = prevLineRef == null ? null : prevLineRef.get();
+            if (line != null && prevLine != null) {
+                return prevLine == line && (prevPos == null || prevPos == adapterPosition);
+            }
+            if (prevPos != null && adapterPosition >= 0) {
+                return prevPos == adapterPosition && (line == null || prevLine == null);
+            }
+            return false;
+        }
+    }
+
+    static boolean isViewVisualEffectBoundToCurrentPosition(TextView view) {
+        if (view == null) {
+            return false;
+        }
+        View recycler = findContainingLyricsRecyclerView(view);
+        if (recycler == null) {
+            return true;
+        }
+        View itemView = findLyricsRecyclerItemView(view);
+        int pos = readRecyclerChildPosition(recycler, itemView != null ? itemView : view);
+        if (pos < 0) {
+            return true;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            Integer prevPos = VIEW_LYRIC_EFFECT_ADAPTER_POS.get(view);
+            return prevPos != null && prevPos == pos;
         }
     }
 
@@ -462,24 +546,38 @@ final class OfficialLyricViewportSupport {
             float inactiveBlurRadius,
             boolean keepZeroBlurEffect,
             boolean effectAllowed) {
+        applyViewVisualEffects(
+                view, inactiveBlurRadius, keepZeroBlurEffect, effectAllowed, false);
+    }
+
+    static void applyViewVisualEffects(
+            View view,
+            float inactiveBlurRadius,
+            boolean keepZeroBlurEffect,
+            boolean effectAllowed,
+            boolean animating) {
         boolean inAppViewport = view instanceof TextView
                 && findContainingLyricsRecyclerView((TextView) view) instanceof LyricsViewportContainer;
         if ((!effectAllowed && !inAppViewport) || view == null) {
             return;
         }
-        float blurRadius = Math.max(0f, inactiveBlurRadius);
-        if (blurRadius < OFFICIAL_LYRIC_BLUR_ZERO_THRESHOLD_PX) {
-            blurRadius = 0f;
-        }
+        int effectMode = OfficialLyricBlurPolicy.quantizeBlurEffectMode(
+                inactiveBlurRadius, keepZeroBlurEffect, animating);
+        float parentBlurRadius = !inAppViewport
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && view instanceof TextView
+                ? parentRecyclerBlurRadius((TextView) view)
+                : 0f;
         // Do not reset alpha/scale/layer type from onDraw. Those physical View properties belong
         // to SystemUI's RecyclerView/page transaction; overwriting them each frame caused the
         // official row animator and the custom renderer to pull the same item in opposite ways.
         boolean updateBlur;
-        int effectMode = blurRadius > 0f
-                ? 1000 + Math.max(1, Math.round(blurRadius * 10f))
-                : keepZeroBlurEffect ? 1 : 0;
         synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
             Integer previousEffectMode = VIEW_LYRIC_RENDER_EFFECT_MODE.get(view);
+            if (OfficialLyricBlurPolicy.shouldDeferChildBlurDuringParentBlur(
+                    parentBlurRadius, previousEffectMode, effectMode)) {
+                return;
+            }
             updateBlur = previousEffectMode == null
                     || previousEffectMode != effectMode
                     || !VIEW_BLUR_DISABLED.containsKey(view);
@@ -495,19 +593,7 @@ final class OfficialLyricViewportSupport {
         if (!updateBlur) {
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            RenderEffect effect = null;
-            if (effectMode == 1) {
-                effect = cachedBlurRenderEffect(0, 0f);
-            } else if (effectMode > 1) {
-                int cacheIndex = effectMode - 1000;
-                float radius = cacheIndex / 10f;
-                effect = (cacheIndex >= 1 && cacheIndex <= 250)
-                        ? cachedBlurRenderEffect(cacheIndex, radius)
-                        : RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
-            }
-            view.setRenderEffect(effect);
-        }
+        applyBlurRenderEffectForMode(view, effectMode);
         if (effectMode == 0) {
             for (Method method : resolveViewBlurMethods(view.getClass())) {
                 try {
@@ -518,6 +604,229 @@ final class OfficialLyricViewportSupport {
                 }
             }
         }
+    }
+
+    /**
+     * Re-applies ZHIColor's cached blur {@code RenderEffect} after ColorOS's {@code h()} /
+     * {@code applyHolderState} overwrites the child's {@code RenderEffect}, avoiding a frame with
+     * stock blur on inactive rows.
+     */
+    static boolean reapplyCachedViewVisualEffect(View view, boolean effectAllowed) {
+        if (view == null || !effectAllowed) {
+            return false;
+        }
+        Integer effectModeObj;
+        boolean blurDisabled;
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            effectModeObj = VIEW_LYRIC_RENDER_EFFECT_MODE.get(view);
+            blurDisabled = VIEW_BLUR_DISABLED.containsKey(view);
+        }
+        if (effectModeObj == null && !blurDisabled) {
+            return false;
+        }
+        applyBlurRenderEffectForMode(view, effectModeObj == null ? 0 : effectModeObj);
+        return true;
+    }
+
+    static Field resolveViewStateBlurField(
+            Class<?> tagClass, Object sampleTag, ClassLoader expectedLoader) {
+        if (tagClass == null) {
+            return null;
+        }
+        if (expectedLoader != null && tagClass.getClassLoader() != expectedLoader) {
+            return null;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            Object cached = VIEW_STATE_BLUR_FIELDS.get(tagClass);
+            if (cached == VIEW_STATE_BLUR_FIELD_MISSING) {
+                return null;
+            }
+            if (cached instanceof WeakReference<?>) {
+                Field field = (Field) ((WeakReference<?>) cached).get();
+                if (field != null) {
+                    return field;
+                }
+            }
+        }
+        Field resolved = null;
+        try {
+            if (sampleTag != null && sampleTag.toString().startsWith("ViewState(")) {
+                Field fieldA = findNonStaticTypedField(tagClass, "a", float.class);
+                Field fieldB = findNonStaticTypedField(tagClass, "b", float.class);
+                Field fieldC = findNonStaticTypedField(tagClass, "c", float.class);
+                Field fieldD = findNonStaticTypedField(tagClass, "d", float.class);
+                Field fieldE = findNonStaticTypedField(tagClass, "e", float.class);
+                Field fieldF = findNonStaticTypedField(tagClass, "f", int.class);
+                if (fieldA != null
+                        && fieldB != null
+                        && fieldC != null
+                        && fieldD != null
+                        && fieldE != null
+                        && fieldF != null) {
+                    resolved = fieldC;
+                } else {
+                    resolved = findNonStaticTypedField(tagClass, "currentBlurRadius", float.class);
+                }
+                if (resolved != null) {
+                    resolved.setAccessible(true);
+                }
+            }
+        } catch (Throwable ignored) {
+            resolved = null;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            VIEW_STATE_BLUR_FIELDS.put(
+                    tagClass,
+                    resolved != null ? new WeakReference<>(resolved) : VIEW_STATE_BLUR_FIELD_MISSING);
+        }
+        return resolved;
+    }
+
+    private static Field findNonStaticTypedField(
+            Class<?> targetClass, String name, Class<?> expectedType) {
+        try {
+            Field field = targetClass.getDeclaredField(name);
+            if (!Modifier.isStatic(field.getModifiers()) && field.getType() == expectedType) {
+                return field;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static float readParentRecyclerBlurRadius(ViewGroup group) {
+        if (group == null) {
+            return 0f;
+        }
+        ClassLoader loader = group.getClass().getClassLoader();
+        int tagId = resolvePluginViewStateTagId(loader);
+        if (tagId <= 0) {
+            return 0f;
+        }
+        try {
+            Object tag = group.getTag(tagId);
+            if (tag == null) {
+                return 0f;
+            }
+            Field blurField = resolveViewStateBlurField(tag.getClass(), tag, loader);
+            if (blurField == null) {
+                return 0f;
+            }
+            float value = blurField.getFloat(tag);
+            return Float.isFinite(value) && value > 0f ? value : 0f;
+        } catch (Throwable ignored) {
+            return 0f;
+        }
+    }
+
+    private static int resolvePluginViewStateTagId(ClassLoader loader) {
+        if (loader == null) {
+            return -1;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            Integer cached = PLUGIN_VIEW_STATE_TAG_IDS.get(loader);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        int resolved = -1;
+        try {
+            Class<?> rIdClass = Class.forName("com.oplus.systemui.plugins.R$id", false, loader);
+            Field tagField = rIdClass.getDeclaredField("tag_view_state");
+            tagField.setAccessible(true);
+            resolved = tagField.getInt(null);
+        } catch (Throwable ignored) {
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            PLUGIN_VIEW_STATE_TAG_IDS.put(loader, resolved);
+        }
+        return resolved;
+    }
+
+    static boolean recordViewGroupRenderEffect(ViewGroup view, boolean active) {
+        return recordViewGroupRenderEffect(view, active, active ? OfficialLyricBlurPolicy.PARENT_BLUR_DEFER_MIN_RADIUS_PX : 0f);
+    }
+
+    static boolean recordViewGroupRenderEffect(
+            ViewGroup view, boolean active, float blurRadiusPx) {
+        if (view == null) {
+            return false;
+        }
+        if (!active && activeViewGroupRenderEffectCount <= 0) {
+            return false;
+        }
+        float sanitizedRadius = active && Float.isFinite(blurRadiusPx) && blurRadiusPx > 0f
+                ? blurRadiusPx
+                : 0f;
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            Float prev = ACTIVE_VIEW_GROUP_RENDER_EFFECTS.get(view);
+            boolean wasDeferring = prev != null
+                    && OfficialLyricBlurPolicy.isParentBlurRadiusDeferring(prev);
+            if (sanitizedRadius > 0f) {
+                ACTIVE_VIEW_GROUP_RENDER_EFFECTS.put(view, sanitizedRadius);
+                activeViewGroupRenderEffectCount = ACTIVE_VIEW_GROUP_RENDER_EFFECTS.size();
+            } else if (prev != null) {
+                ACTIVE_VIEW_GROUP_RENDER_EFFECTS.remove(view);
+                activeViewGroupRenderEffectCount = ACTIVE_VIEW_GROUP_RENDER_EFFECTS.size();
+            }
+            return wasDeferring;
+        }
+    }
+
+    static boolean hasTrackedViewGroupRenderEffect(View view) {
+        return trackedViewGroupBlurRadius(view) > 0f;
+    }
+
+    static float trackedViewGroupBlurRadius(View view) {
+        if (activeViewGroupRenderEffectCount <= 0 || !(view instanceof ViewGroup)) {
+            return 0f;
+        }
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            Float radius = ACTIVE_VIEW_GROUP_RENDER_EFFECTS.get(view);
+            return radius != null && Float.isFinite(radius) && radius > 0f ? radius : 0f;
+        }
+    }
+
+    static boolean isParentRecyclerBlurDeferring(View recycler) {
+        return recycler != null
+                && !(recycler instanceof LyricsViewportContainer)
+                && OfficialLyricBlurPolicy.isParentBlurRadiusDeferring(
+                        trackedViewGroupBlurRadius(recycler));
+    }
+
+    static void clearTrackedViewGroupRenderEffects() {
+        synchronized (VIEW_VISUAL_EFFECT_CACHE_LOCK) {
+            ACTIVE_VIEW_GROUP_RENDER_EFFECTS.clear();
+            activeViewGroupRenderEffectCount = 0;
+        }
+    }
+
+    private static float parentRecyclerBlurRadius(TextView textView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || textView == null) {
+            return 0f;
+        }
+        View recycler = findContainingLyricsRecyclerView(textView);
+        if (recycler == null || recycler instanceof LyricsViewportContainer) {
+            return 0f;
+        }
+        return trackedViewGroupBlurRadius(recycler);
+    }
+
+    private static void applyBlurRenderEffectForMode(View view, int effectMode) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || view == null) {
+            return;
+        }
+        RenderEffect effect = null;
+        if (effectMode == 1) {
+            effect = cachedBlurRenderEffect(0, 0f);
+        } else if (effectMode > 1) {
+            int cacheIndex = effectMode - 1000;
+            float radius = cacheIndex / 10f;
+            effect = (cacheIndex >= 1 && cacheIndex <= 250)
+                    ? cachedBlurRenderEffect(cacheIndex, radius)
+                    : RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
+        }
+        view.setRenderEffect(effect);
     }
 
     private static RenderEffect cachedBlurRenderEffect(int cacheIndex, float radius) {
@@ -741,17 +1050,7 @@ final class OfficialLyricViewportSupport {
                 APPLE_CASCADE_STATES.put(recycler, state);
             }
         }
-        if (state.entryActive || state.entryApplyRowAlpha) {
-            resetLyricsRecyclerChildAlphas(recycler);
-        }
-        state.clearEntryState();
-        state.ensureScratchCapacity(childCount);
-        for (int i = 0; i < childCount; i++) {
-            View child = group.getChildAt(i);
-            state.scratchPositions[i] = readRecyclerChildPosition(recycler, child);
-            state.scratchTops[i] = child == null ? 0f : child.getTop();
-            state.scratchCarry[i] = child == null ? 0f : child.getTranslationY();
-        }
+        prepareCascadeStartCarry(recycler, group, state, false);
         boolean started = state.tracker.start(
                 targetPos,
                 directionDeltaPx,
@@ -795,6 +1094,17 @@ final class OfficialLyricViewportSupport {
         return state != null && (state.entryArmed || state.entryActive);
     }
 
+    static boolean isSystemUiEntrySpringActive(View recycler) {
+        if (!(recycler instanceof ViewGroup)) {
+            return false;
+        }
+        AppleLyricCascadeState state;
+        synchronized (APPLE_CASCADE_STATES) {
+            state = APPLE_CASCADE_STATES.get(recycler);
+        }
+        return state != null && state.entryActive && !state.entryInAppMode;
+    }
+
     static void resetAppleLyricCascadePreserveEntry(View recycler) {
         if (hasActiveOrArmedEntrySpring(recycler)) {
             return;
@@ -805,6 +1115,26 @@ final class OfficialLyricViewportSupport {
     static boolean armSystemUiEntrySpring(
             View recycler,
             long nowMillis,
+            CascadePreDrawCallback preDrawCallback) {
+        return armSystemUiEntrySpring(
+                recycler,
+                nowMillis,
+                -1,
+                false,
+                900L,
+                null,
+                null,
+                preDrawCallback);
+    }
+
+    static boolean armSystemUiEntrySpring(
+            View recycler,
+            long nowMillis,
+            int stationaryPos,
+            boolean trackSwitchMode,
+            long maxWaitMs,
+            IntSupplier stationaryPosSupplier,
+            Predicate<View> readyPredicate,
             CascadePreDrawCallback preDrawCallback) {
         if (!(recycler instanceof ViewGroup) || !ValueAnimator.areAnimatorsEnabled()) {
             resetAppleLyricCascade(recycler);
@@ -819,18 +1149,55 @@ final class OfficialLyricViewportSupport {
             }
         }
         state.tracker.reset();
-        if (state.entryApplyRowAlpha) {
+        resetLyricsRecyclerChildTranslations(recycler);
+        if (state.entryApplyRowAlpha || state.entryInAppMode) {
             resetLyricsRecyclerChildAlphas(recycler);
         }
-        resetLyricsRecyclerChildTranslations(recycler);
+        resetStateTouchedChildren(state, state.entryApplyRowAlpha || state.entryInAppMode);
+        invalidatePendingEntryDrawAlphaChildren(state);
         state.clearEntryState();
         state.entryArmed = true;
         state.entryArmedAtMs = nowMillis;
+        state.entryStationaryPos = stationaryPos;
+        state.entryTrackSwitchMode = trackSwitchMode;
+        state.entryMaxWaitMs = Math.max(200L, maxWaitMs);
+        state.entryStationaryPosSupplier = stationaryPosSupplier;
+        state.entryReadyPredicate = readyPredicate;
         state.lastAppliedFrameMs = Long.MIN_VALUE;
         state.lastAppliedChildCount = -1;
         state.attachPreDrawListener(recycler, preDrawCallback);
         recycler.invalidate();
         return true;
+    }
+
+    static float sampleEntryDrawAlpha(TextView textView, long nowMillis) {
+        if (textView == null) {
+            return 1f;
+        }
+        View recycler = findContainingLyricsRecyclerView(textView);
+        if (recycler == null || recycler instanceof LyricsViewportContainer) {
+            return 1f;
+        }
+        AppleLyricCascadeState state;
+        synchronized (APPLE_CASCADE_STATES) {
+            state = APPLE_CASCADE_STATES.get(recycler);
+        }
+        if (state == null || !state.entryActive || !state.entryApplyDrawAlpha) {
+            return 1f;
+        }
+        View itemView = findLyricsRecyclerItemView(textView);
+        if (itemView == null) {
+            return 1f;
+        }
+        int pos = readRecyclerChildPosition(recycler, itemView);
+        if (state.entryStationaryPos >= 0 && pos >= 0 && pos <= state.entryStationaryPos) {
+            return 1f;
+        }
+        int rawStep = pos < 0 ? 0 : Math.max(0, pos - state.entryLeadPos);
+        int step = Math.min(AppleLyricMotionPolicy.MAX_CASCADE_STEPS, rawStep);
+        long delayMs = step * LyricTrackEntryTransition.LOCKSCREEN_STEP_DELAY_MS;
+        long elapsed = Math.max(0L, nowMillis - state.entryStartMs);
+        return LyricTrackEntryTransition.sampleEntryAlpha(elapsed, delayMs);
     }
 
     static void startInAppEntryRise(
@@ -857,6 +1224,11 @@ final class OfficialLyricViewportSupport {
         }
         state.detachPreDrawListener(viewport);
         state.tracker.reset();
+        resetLyricsRecyclerChildTranslations(viewport);
+        if (state.entryApplyRowAlpha || state.entryInAppMode) {
+            resetLyricsRecyclerChildAlphas(viewport);
+        }
+        resetStateTouchedChildren(state, state.entryApplyRowAlpha || state.entryInAppMode);
         state.clearEntryState();
         state.entryActive = true;
         state.entryStartMs = nowMillis;
@@ -904,19 +1276,7 @@ final class OfficialLyricViewportSupport {
                 APPLE_CASCADE_STATES.put(viewport, state);
             }
         }
-        if (state.entryActive || state.entryApplyRowAlpha) {
-            resetLyricsRecyclerChildAlphas(viewport);
-        }
-        state.clearEntryState();
-        state.ensureScratchCapacity(childCount);
-        for (int i = 0; i < childCount; i++) {
-            View child = viewport.getChildAt(i);
-            state.scratchPositions[i] = (viewport instanceof LyricsViewportContainer)
-                    ? ((LyricsViewportContainer) viewport).getCascadeSeedChildPosition(child)
-                    : readRecyclerChildPosition(viewport, child);
-            state.scratchTops[i] = child == null ? 0f : child.getTop();
-            state.scratchCarry[i] = child == null ? 0f : child.getTranslationY();
-        }
+        prepareCascadeStartCarry(viewport, viewport, state, true);
         boolean started = state.tracker.start(
                 targetPos,
                 directionDeltaPx,
@@ -955,6 +1315,197 @@ final class OfficialLyricViewportSupport {
         resetAppleLyricCascade(viewport);
     }
 
+    static boolean hasDirtyCascadeViews() {
+        return CASCADE_DIRTY_TRACKER.hasAnyDirty();
+    }
+
+    /**
+     * Immediately resets ZHIColor-applied cascade properties on a detached ViewHolder itemView so
+     * it never enters RecyclerView mCachedViews or RecycledViewPool with stale offsets/alphas.
+     * Untouched OEM views are ignored.
+     */
+    static void sanitizeDetachedCascadeChild(View itemView) {
+        if (itemView == null || !CASCADE_DIRTY_TRACKER.hasAnyDirty()) {
+            return;
+        }
+        CASCADE_DIRTY_TRACKER.clearIfDirty(
+                itemView,
+                OfficialLyricViewportSupport::resetChildTranslationIfNonZero,
+                OfficialLyricViewportSupport::resetChildAlphaIfNonOne);
+    }
+
+    /**
+     * Sanitizes a recycled/rebound itemView unless the recycler has an active transition
+     * that owns this child right now (entry spring or an actively tracked cascade position).
+     */
+    static void sanitizeDirtyCascadeChild(View itemView, View recycler) {
+        if (itemView == null || !CASCADE_DIRTY_TRACKER.hasAnyDirty()) {
+            return;
+        }
+        AppleLyricCascadeState state = null;
+        if (recycler != null) {
+            synchronized (APPLE_CASCADE_STATES) {
+                state = APPLE_CASCADE_STATES.get(recycler);
+            }
+        }
+        if (state != null) {
+            if (state.entryArmed || state.entryActive) {
+                return;
+            }
+            if (state.tracker.isActive()) {
+                int pos = readRecyclerChildPosition(recycler, itemView);
+                if (state.tracker.isTrackingPosition(pos)) {
+                    return;
+                }
+            }
+        }
+        CASCADE_DIRTY_TRACKER.clearIfDirty(
+                itemView,
+                OfficialLyricViewportSupport::resetChildTranslationIfNonZero,
+                OfficialLyricViewportSupport::resetChildAlphaIfNonOne);
+    }
+
+    /**
+     * Cleans any attached child views still holding dirty ZHIColor cascade offsets/alphas when
+     * no cascade or entry transition is active on the recycler.
+     */
+    static void sanitizeDirtyAttachedChildren(View recycler) {
+        if (!(recycler instanceof ViewGroup)
+                || !CASCADE_DIRTY_TRACKER.hasAnyDirty()
+                || hasActiveAppleCascade(recycler)) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) recycler;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            sanitizeDetachedCascadeChild(group.getChildAt(i));
+        }
+    }
+
+    private static void prepareCascadeStartCarry(
+            View recycler,
+            ViewGroup group,
+            AppleLyricCascadeState state,
+            boolean inAppViewport) {
+        boolean continuingTracker = state.tracker.isActive();
+        boolean continuingEntry = state.entryActive;
+        boolean restoreAlpha = state.entryActive || state.entryApplyRowAlpha || state.entryInAppMode;
+        if (restoreAlpha) {
+            resetLyricsRecyclerChildAlphas(group);
+            resetStateTouchedAlphas(state);
+        }
+        if (!continuingTracker && !continuingEntry) {
+            resetStateTouchedTranslations(state);
+        }
+        state.clearEntryState();
+        int childCount = group.getChildCount();
+        state.ensureScratchCapacity(childCount);
+        for (int i = 0; i < childCount; i++) {
+            View child = group.getChildAt(i);
+            int pos = (inAppViewport && recycler instanceof LyricsViewportContainer)
+                    ? ((LyricsViewportContainer) recycler).getCascadeSeedChildPosition(child)
+                    : readRecyclerChildPosition(recycler, child);
+            state.scratchPositions[i] = pos;
+            state.scratchTops[i] = child == null ? 0f : child.getTop();
+            boolean allowCarry = child != null
+                    && ((continuingTracker && state.tracker.isTrackingPosition(pos))
+                            || (continuingEntry && state.isTouchedTranslation(child)));
+            if (allowCarry) {
+                state.scratchCarry[i] = child.getTranslationY();
+            } else {
+                state.scratchCarry[i] = 0f;
+                if (child != null && CASCADE_DIRTY_TRACKER.isDirtyTranslation(child)) {
+                    setCascadeChildTranslationY(child, 0f, state);
+                }
+            }
+        }
+    }
+
+    private static void setCascadeChildTranslationY(
+            View child, float ty, AppleLyricCascadeState state) {
+        if (child == null) {
+            return;
+        }
+        if (child.getTranslationY() != ty) {
+            child.setTranslationY(ty);
+        }
+        CASCADE_DIRTY_TRACKER.recordTranslation(child, ty);
+        if (state != null) {
+            state.markTouchedTranslation(child, ty != 0f);
+        }
+    }
+
+    private static void setCascadeChildAlpha(
+            View child, float alpha, AppleLyricCascadeState state) {
+        if (child == null) {
+            return;
+        }
+        if (child.getAlpha() != alpha) {
+            child.setAlpha(alpha);
+        }
+        CASCADE_DIRTY_TRACKER.recordAlpha(child, alpha);
+        if (state != null) {
+            state.markTouchedAlpha(child, alpha != 1f);
+        }
+    }
+
+    private static void resetChildTranslationIfNonZero(View child) {
+        if (child != null && child.getTranslationY() != 0f) {
+            child.setTranslationY(0f);
+        }
+    }
+
+    private static void resetChildAlphaIfNonOne(View child) {
+        if (child != null && child.getAlpha() != 1f) {
+            child.setAlpha(1f);
+        }
+    }
+
+    private static void resetStateTouchedTranslations(AppleLyricCascadeState state) {
+        if (state == null) {
+            return;
+        }
+        for (View child : state.drainTouchedTranslations()) {
+            CASCADE_DIRTY_TRACKER.unmarkTranslation(child);
+            resetChildTranslationIfNonZero(child);
+        }
+    }
+
+    private static void resetStateTouchedAlphas(AppleLyricCascadeState state) {
+        if (state == null) {
+            return;
+        }
+        for (View child : state.drainTouchedAlphas()) {
+            CASCADE_DIRTY_TRACKER.unmarkAlpha(child);
+            resetChildAlphaIfNonOne(child);
+        }
+    }
+
+    private static void resetStateTouchedChildren(
+            AppleLyricCascadeState state, boolean restoreAlpha) {
+        if (state == null) {
+            return;
+        }
+        resetStateTouchedTranslations(state);
+        if (restoreAlpha) {
+            resetStateTouchedAlphas(state);
+        }
+    }
+
+    private static void invalidatePendingEntryDrawAlphaChildren(AppleLyricCascadeState state) {
+        if (state == null) {
+            return;
+        }
+        for (View child : state.drainPendingEntryDrawAlphaChildren()) {
+            if (child != null && child.isAttachedToWindow()) {
+                child.invalidate();
+                TextView tv = findFirstTextView(child);
+                if (tv != null && tv != child) {
+                    tv.invalidate();
+                }
+            }
+        }
+    }
+
     static void clearAppleLyricCascadeStates() {
         ArrayList<Map.Entry<View, AppleLyricCascadeState>> entries;
         synchronized (APPLE_CASCADE_STATES) {
@@ -968,7 +1519,9 @@ final class OfficialLyricViewportSupport {
                 boolean restoreAlpha = state.entryApplyRowAlpha || state.entryInAppMode;
                 state.detachPreDrawListener(recycler);
                 state.tracker.reset();
+                invalidatePendingEntryDrawAlphaChildren(state);
                 state.clearEntryState();
+                resetStateTouchedChildren(state, restoreAlpha);
                 if (recycler != null) {
                     resetLyricsRecyclerChildTranslations(recycler);
                     if (restoreAlpha) {
@@ -988,8 +1541,11 @@ final class OfficialLyricViewportSupport {
         ViewGroup group = (ViewGroup) recycler;
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
-            if (child != null && child.getTranslationY() != 0f) {
-                child.setTranslationY(0f);
+            if (child != null) {
+                CASCADE_DIRTY_TRACKER.unmarkTranslation(child);
+                if (child.getTranslationY() != 0f) {
+                    child.setTranslationY(0f);
+                }
             }
         }
     }
@@ -1001,8 +1557,11 @@ final class OfficialLyricViewportSupport {
         ViewGroup group = (ViewGroup) recycler;
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
-            if (child != null && child.getAlpha() != 1f) {
-                child.setAlpha(1f);
+            if (child != null) {
+                CASCADE_DIRTY_TRACKER.unmarkAlpha(child);
+                if (child.getAlpha() != 1f) {
+                    child.setAlpha(1f);
+                }
             }
         }
     }
@@ -1019,7 +1578,9 @@ final class OfficialLyricViewportSupport {
         if (removed != null) {
             removed.detachPreDrawListener(recycler);
             removed.tracker.reset();
+            invalidatePendingEntryDrawAlphaChildren(removed);
             removed.clearEntryState();
+            resetStateTouchedChildren(removed, restoreAlpha);
         }
         resetLyricsRecyclerChildTranslations(recycler);
         if (restoreAlpha) {
@@ -1039,6 +1600,7 @@ final class OfficialLyricViewportSupport {
             state = APPLE_CASCADE_STATES.get(recycler);
         }
         if (state == null) {
+            sanitizeDirtyAttachedChildren(recycler);
             return false;
         }
         if (state.entryArmed || state.entryActive) {
@@ -1053,6 +1615,7 @@ final class OfficialLyricViewportSupport {
             return updateEntryCascade(recycler, group, state, motionMode, nowMillis);
         }
         if (!state.tracker.isActive()) {
+            sanitizeDirtyAttachedChildren(recycler);
             return false;
         }
         if (lowFrameRate
@@ -1095,10 +1658,7 @@ final class OfficialLyricViewportSupport {
             if (child == null) {
                 continue;
             }
-            float ty = state.scratchOut[i];
-            if (child.getTranslationY() != ty) {
-                child.setTranslationY(ty);
-            }
+            setCascadeChildTranslationY(child, state.scratchOut[i], state);
         }
         state.lastAppliedFrameMs = nowMillis;
         state.lastAppliedChildCount = childCount;
@@ -1121,16 +1681,24 @@ final class OfficialLyricViewportSupport {
             return false;
         }
         if (state.entryArmed && !state.entryActive) {
-            if (nowMillis - state.entryArmedAtMs > 900L) {
+            if (nowMillis - state.entryArmedAtMs > state.entryMaxWaitMs) {
                 resetAppleLyricCascade(recycler);
                 return false;
+            }
+            if (state.entryReadyPredicate != null && !state.entryReadyPredicate.test(recycler)) {
+                return true;
             }
             int childCount = group.getChildCount();
             if (group.getWidth() <= 0 || group.getHeight() <= 0 || childCount <= 0) {
                 return true;
             }
+            int stationaryPos = state.entryStationaryPosSupplier != null
+                    ? state.entryStationaryPosSupplier.getAsInt()
+                    : state.entryStationaryPos;
             int smallestVisiblePos = Integer.MAX_VALUE;
             int smallestBoundPos = Integer.MAX_VALUE;
+            int smallestVisibleAfterStationary = Integer.MAX_VALUE;
+            int smallestBoundAfterStationary = Integer.MAX_VALUE;
             for (int i = 0; i < childCount; i++) {
                 View child = group.getChildAt(i);
                 int pos = (recycler instanceof LyricsViewportContainer)
@@ -1139,27 +1707,49 @@ final class OfficialLyricViewportSupport {
                 if (pos < 0) {
                     continue;
                 }
+                boolean visibleRow = child != null && child.getBottom() > 0;
                 if (pos < smallestBoundPos) {
                     smallestBoundPos = pos;
                 }
-                if (child != null && child.getBottom() > 0 && pos < smallestVisiblePos) {
+                if (visibleRow && pos < smallestVisiblePos) {
                     smallestVisiblePos = pos;
+                }
+                if (stationaryPos >= 0 && pos > stationaryPos) {
+                    if (pos < smallestBoundAfterStationary) {
+                        smallestBoundAfterStationary = pos;
+                    }
+                    if (visibleRow && pos < smallestVisibleAfterStationary) {
+                        smallestVisibleAfterStationary = pos;
+                    }
                 }
             }
             if (smallestBoundPos == Integer.MAX_VALUE) {
                 return true;
             }
-            int leadPos = smallestVisiblePos != Integer.MAX_VALUE ? smallestVisiblePos : smallestBoundPos;
-            boolean oemRising = recycler.getTranslationY() > dp(recycler.getContext(), 24f);
-            boolean applyAlpha = !oemRising && recycler.getAlpha() >= 0.98f;
+            int leadPos = stationaryPos >= 0
+                    ? OfficialImmersiveLyricEntryPolicy.resolveEntryLeadPosition(
+                            smallestVisibleAfterStationary,
+                            smallestBoundAfterStationary,
+                            stationaryPos)
+                    : OfficialImmersiveLyricEntryPolicy.resolveEntryLeadPosition(
+                            smallestVisiblePos,
+                            smallestBoundPos,
+                            -1);
+            boolean oemRising = !state.entryTrackSwitchMode
+                    && recycler.getTranslationY() > dp(recycler.getContext(), 24f);
+            boolean applyDrawAlpha = state.entryTrackSwitchMode;
+            boolean applyAlpha = !applyDrawAlpha && !oemRising && recycler.getAlpha() >= 0.98f;
             state.entryArmed = false;
             state.entryActive = true;
             state.entryStartMs = nowMillis;
             state.entryLeadPos = leadPos;
-            state.entryStationaryPos = -1;
+            state.entryStationaryPos = stationaryPos;
             state.entryOemContainerRising = oemRising;
             state.entryApplyRowAlpha = applyAlpha;
+            state.entryApplyDrawAlpha = applyDrawAlpha;
             state.entryInAppMode = false;
+            state.entryReadyPredicate = null;
+            state.entryStationaryPosSupplier = null;
         }
 
         if (!state.entryActive) {
@@ -1195,11 +1785,19 @@ final class OfficialLyricViewportSupport {
                     ? ((LyricsViewportContainer) recycler).getCascadeSeedChildPosition(child)
                     : readRecyclerChildPosition(recycler, child);
             if (state.entryStationaryPos >= 0 && pos >= 0 && pos <= state.entryStationaryPos) {
-                if (child.getTranslationY() != 0f) {
-                    child.setTranslationY(0f);
-                }
-                if (state.entryApplyRowAlpha && child.getAlpha() != 1f) {
-                    child.setAlpha(1f);
+                setCascadeChildTranslationY(child, 0f, state);
+                if (state.entryApplyRowAlpha) {
+                    setCascadeChildAlpha(child, 1f, state);
+                } else if (state.entryApplyDrawAlpha) {
+                    Float prevAlpha = state.lastEntryDrawAlphas.get(child);
+                    if (prevAlpha != null && prevAlpha < 0.999f) {
+                        state.lastEntryDrawAlphas.put(child, 1f);
+                        child.invalidate();
+                        TextView tv = findFirstTextView(child);
+                        if (tv != null && tv != child) {
+                            tv.invalidate();
+                        }
+                    }
                 }
                 continue;
             }
@@ -1221,13 +1819,26 @@ final class OfficialLyricViewportSupport {
             if (elapsed >= durationMs && Math.abs(ty) < 0.05f) {
                 ty = 0f;
             }
-            if (child.getTranslationY() != ty) {
-                child.setTranslationY(ty);
-            }
+            setCascadeChildTranslationY(child, ty, state);
             if (state.entryApplyRowAlpha) {
                 float alpha = LyricTrackEntryTransition.sampleEntryAlpha(elapsed, delayMs);
-                if (child.getAlpha() != alpha) {
-                    child.setAlpha(alpha);
+                setCascadeChildAlpha(child, alpha, state);
+            } else if (state.entryApplyDrawAlpha) {
+                float alpha = LyricTrackEntryTransition.sampleEntryAlpha(elapsed, delayMs);
+                float normalizedAlpha = alpha >= 0.999f ? 1f : alpha;
+                Float prevAlpha = state.lastEntryDrawAlphas.get(child);
+                if (prevAlpha == null
+                        || Math.abs(prevAlpha - normalizedAlpha) > 0.005f
+                        || (normalizedAlpha >= 1f && prevAlpha < 1f)) {
+                    state.lastEntryDrawAlphas.put(child, normalizedAlpha);
+                    child.invalidate();
+                    TextView tv = findFirstTextView(child);
+                    if (tv != null && tv != child) {
+                        tv.invalidate();
+                    }
+                }
+                if (normalizedAlpha < 1f) {
+                    anyMoved = true;
                 }
             }
             if (ty != 0f) {
@@ -1811,8 +2422,105 @@ final class OfficialLyricViewportSupport {
         }
     }
 
+    static final class CascadeDirtyPropertyTracker<T> {
+        private final Object lock = new Object();
+        private final WeakHashMap<T, Boolean> dirtyTranslations = new WeakHashMap<>();
+        private final WeakHashMap<T, Boolean> dirtyAlphas = new WeakHashMap<>();
+        private volatile boolean anyDirty;
+
+        boolean hasAnyDirty() {
+            return anyDirty;
+        }
+
+        void recordTranslation(T target, float translationY) {
+            if (target == null) {
+                return;
+            }
+            synchronized (lock) {
+                if (translationY != 0f) {
+                    dirtyTranslations.put(target, Boolean.TRUE);
+                } else {
+                    dirtyTranslations.remove(target);
+                }
+                updateAnyDirtyLocked();
+            }
+        }
+
+        void recordAlpha(T target, float alpha) {
+            if (target == null) {
+                return;
+            }
+            synchronized (lock) {
+                if (alpha != 1f) {
+                    dirtyAlphas.put(target, Boolean.TRUE);
+                } else {
+                    dirtyAlphas.remove(target);
+                }
+                updateAnyDirtyLocked();
+            }
+        }
+
+        boolean isDirtyTranslation(T target) {
+            if (target == null || !anyDirty) {
+                return false;
+            }
+            synchronized (lock) {
+                return dirtyTranslations.containsKey(target);
+            }
+        }
+
+        void unmarkTranslation(T target) {
+            if (target == null || !anyDirty) {
+                return;
+            }
+            synchronized (lock) {
+                dirtyTranslations.remove(target);
+                updateAnyDirtyLocked();
+            }
+        }
+
+        void unmarkAlpha(T target) {
+            if (target == null || !anyDirty) {
+                return;
+            }
+            synchronized (lock) {
+                dirtyAlphas.remove(target);
+                updateAnyDirtyLocked();
+            }
+        }
+
+        boolean clearIfDirty(
+                T target,
+                Consumer<T> resetTranslation,
+                Consumer<T> resetAlpha) {
+            if (target == null || !anyDirty) {
+                return false;
+            }
+            boolean wasDirtyTranslation;
+            boolean wasDirtyAlpha;
+            synchronized (lock) {
+                wasDirtyTranslation = dirtyTranslations.remove(target) != null;
+                wasDirtyAlpha = dirtyAlphas.remove(target) != null;
+                updateAnyDirtyLocked();
+            }
+            if (wasDirtyTranslation && resetTranslation != null) {
+                resetTranslation.accept(target);
+            }
+            if (wasDirtyAlpha && resetAlpha != null) {
+                resetAlpha.accept(target);
+            }
+            return wasDirtyTranslation || wasDirtyAlpha;
+        }
+
+        private void updateAnyDirtyLocked() {
+            anyDirty = !dirtyTranslations.isEmpty() || !dirtyAlphas.isEmpty();
+        }
+    }
+
     private static final class AppleLyricCascadeState {
         final AppleLyricCascadeTracker tracker = new AppleLyricCascadeTracker();
+        final WeakHashMap<View, Boolean> touchedTranslationChildren = new WeakHashMap<>();
+        final WeakHashMap<View, Boolean> touchedAlphaChildren = new WeakHashMap<>();
         ViewTreeObserver.OnPreDrawListener preDrawListener;
         WeakReference<ViewTreeObserver> preDrawObserver;
         int[] scratchPositions = new int[16];
@@ -1824,24 +2532,95 @@ final class OfficialLyricViewportSupport {
         int lastTopsChecksum;
         boolean entryArmed;
         long entryArmedAtMs;
+        long entryMaxWaitMs = 900L;
         boolean entryActive;
         long entryStartMs;
         int entryLeadPos = -1;
         int entryStationaryPos = -1;
         boolean entryOemContainerRising;
         boolean entryApplyRowAlpha;
+        boolean entryApplyDrawAlpha;
+        boolean entryTrackSwitchMode;
         boolean entryInAppMode;
+        IntSupplier entryStationaryPosSupplier;
+        Predicate<View> entryReadyPredicate;
+        final WeakHashMap<View, Float> lastEntryDrawAlphas = new WeakHashMap<>();
+
+        synchronized void markTouchedTranslation(View child, boolean dirty) {
+            if (child == null) {
+                return;
+            }
+            if (dirty) {
+                touchedTranslationChildren.put(child, Boolean.TRUE);
+            } else {
+                touchedTranslationChildren.remove(child);
+            }
+        }
+
+        synchronized boolean isTouchedTranslation(View child) {
+            return child != null && touchedTranslationChildren.containsKey(child);
+        }
+
+        synchronized void markTouchedAlpha(View child, boolean dirty) {
+            if (child == null) {
+                return;
+            }
+            if (dirty) {
+                touchedAlphaChildren.put(child, Boolean.TRUE);
+            } else {
+                touchedAlphaChildren.remove(child);
+            }
+        }
+
+        synchronized ArrayList<View> drainTouchedTranslations() {
+            if (touchedTranslationChildren.isEmpty()) {
+                return new ArrayList<>(0);
+            }
+            ArrayList<View> snapshot = new ArrayList<>(touchedTranslationChildren.keySet());
+            touchedTranslationChildren.clear();
+            return snapshot;
+        }
+
+        synchronized ArrayList<View> drainTouchedAlphas() {
+            if (touchedAlphaChildren.isEmpty()) {
+                return new ArrayList<>(0);
+            }
+            ArrayList<View> snapshot = new ArrayList<>(touchedAlphaChildren.keySet());
+            touchedAlphaChildren.clear();
+            return snapshot;
+        }
+
+        synchronized ArrayList<View> drainPendingEntryDrawAlphaChildren() {
+            if (lastEntryDrawAlphas.isEmpty()) {
+                return new ArrayList<>(0);
+            }
+            ArrayList<View> pending = new ArrayList<>(lastEntryDrawAlphas.size());
+            for (Map.Entry<View, Float> entry : lastEntryDrawAlphas.entrySet()) {
+                Float alpha = entry.getValue();
+                if (entry.getKey() != null && alpha != null && alpha < 0.999f) {
+                    pending.add(entry.getKey());
+                }
+            }
+            lastEntryDrawAlphas.clear();
+            return pending;
+        }
 
         void clearEntryState() {
             entryArmed = false;
             entryArmedAtMs = 0L;
+            entryMaxWaitMs = 900L;
             entryActive = false;
             entryStartMs = 0L;
             entryLeadPos = -1;
             entryStationaryPos = -1;
             entryOemContainerRising = false;
             entryApplyRowAlpha = false;
+            entryApplyDrawAlpha = false;
+            entryTrackSwitchMode = false;
             entryInAppMode = false;
+            entryStationaryPosSupplier = null;
+            entryReadyPredicate = null;
+            lastEntryDrawAlphas.clear();
         }
 
         void ensureScratchCapacity(int count) {

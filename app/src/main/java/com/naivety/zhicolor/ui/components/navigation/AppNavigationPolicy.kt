@@ -21,6 +21,25 @@ object AppNavigationPolicy {
 
     fun selectedIndex(route: String): Int = routes.indexOf(route).coerceAtLeast(0)
 
+    internal fun computeLiquidTabDragScale(
+        baseScaleX: Float,
+        baseScaleY: Float,
+        velocity: Float,
+    ): Pair<Float, Float> {
+        val speed = abs(velocity) / 10f
+        val sx = baseScaleX / (1f - (speed * 0.75f).coerceIn(0f, 0.2f))
+        val sy = baseScaleY * (1f - (speed * 0.25f).coerceIn(0f, 0.2f))
+        return sx to sy
+    }
+
+    internal fun computeLiquidTabContourAlpha(
+        pressProgress: Float,
+        active: Boolean,
+    ): Float {
+        if (!active || !pressProgress.isFinite() || pressProgress <= 0.01f) return 0f
+        return pressProgress.coerceIn(0f, 1f)
+    }
+
     fun isMainPagerUserScrollEnabled(
         modalActive: Boolean = false,
         childPageActive: Boolean = false,

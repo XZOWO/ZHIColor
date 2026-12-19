@@ -176,11 +176,19 @@ public final class BackgroundLifecycleInstrumentation extends Instrumentation {
             check("same_album_real_track_still_animates",!direction.equals(get(get(content,"renderer"),"directionIndex")),get(get(content,"renderer"),"transition"));
             Thread.sleep(1700);
             ui(()->{BridgeSettings.controls(activity).edit().putBoolean(LyricAppearanceSettings.BACKGROUND_ANIMATION,false).apply();host.settings(activity);});
-            Thread.sleep(600);long static0=capture("static_0");long sf=frame();Thread.sleep(1100);long static1=capture("static_1");
-            check("toggle_off_retains_static_apple",sf==frame()&&static0==static1,sf+" -> "+frame());
+            Thread.sleep(600);long ambient0=capture("ambient_0");long af=frame();Thread.sleep(1100);long ambient1=capture("ambient_1");
+            check("toggle_off_keeps_ambient_flow_without_audio",
+                    Boolean.TRUE.equals(get(content,"dynamicBackground"))
+                            && Boolean.FALSE.equals(get(content,"audioReactive"))
+                            && frame()>af && ambient0!=ambient1,
+                    af+" -> "+frame());
             ui(()->{BridgeSettings.controls(activity).edit().putBoolean(LyricAppearanceSettings.BACKGROUND_ANIMATION,true).apply();host.settings(activity);});
             Thread.sleep(700);long resume=frame();Thread.sleep(700);
-            check("toggle_on_resumes",frame()>resume,resume+" -> "+frame());
+            check("toggle_on_resumes_audio_reactivity",
+                    Boolean.TRUE.equals(get(content,"dynamicBackground"))
+                            && Boolean.TRUE.equals(get(content,"audioReactive"))
+                            && frame()>resume,
+                    resume+" -> "+frame());
             shell("input keyevent 223");Thread.sleep(900);long sleep=frame();Thread.sleep(1100);
             check("screen_off_stops_renderer",Boolean.FALSE.equals(get(content,"active"))&&frame()==sleep,sleep+" -> "+frame());
             check("screen_off_cancels_host_polling",Boolean.FALSE.equals(get(host,"scheduled")),get(host,"scheduled"));

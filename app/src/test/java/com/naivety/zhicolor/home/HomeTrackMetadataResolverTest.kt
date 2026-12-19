@@ -267,4 +267,98 @@ class HomeTrackMetadataResolverTest {
         assertEquals("七里香", realSkipWithDifferentDuration.title)
         assertFalse(realSkipWithDifferentDuration.isLyricTitleMutation)
     }
+
+    @Test
+    fun nextArtistNamedLikePreviousTitleWithChangedCoverAndSubstringTitleNextTrackAreRealChanges() {
+        val queenPrev = HomePlayback(
+            title = "Queen",
+            artist = "Perfume Genius",
+            playerPackage = "com.netease.cloudmusic",
+            playing = true,
+            mediaAvailable = true,
+            durationMs = 200_000L,
+        )
+        val queenNextTrack = HomeTrackMetadataResolver.resolve(
+            playerPackage = "com.netease.cloudmusic",
+            rawTitle = "Bohemian Rhapsody",
+            rawArtist = "Queen",
+            sessionDurationMs = 201_500L,
+            coverUnchanged = false,
+            candidateSong = null,
+            previousPlayback = queenPrev,
+        )
+        assertEquals("Bohemian Rhapsody", queenNextTrack.title)
+        assertEquals("Queen", queenNextTrack.artist)
+        assertFalse(queenNextTrack.isLyricTitleMutation)
+
+        val substringSong = Song(
+            id = "song-a",
+            name = "Song A",
+            artist = "Artist",
+            duration = 200_000L,
+            lyrics = listOf(RichLyricLine(begin = 10_000L, end = 14_000L, text = "I will always love you")),
+        )
+        val substringNextTrack = HomeTrackMetadataResolver.resolve(
+            playerPackage = "com.netease.cloudmusic",
+            rawTitle = "Love",
+            rawArtist = "Artist",
+            sessionDurationMs = 200_000L,
+            coverUnchanged = false,
+            candidateSong = substringSong,
+            previousPlayback = queenPrev.copy(title = "Song A", artist = "Artist"),
+        )
+        assertNull(substringNextTrack.matchedSong)
+        assertEquals("Love", substringNextTrack.title)
+        assertFalse(substringNextTrack.isLyricTitleMutation)
+    }
+
+    @Test
+    fun truncatedAndBilingualLiveLyricsMatchCurrentSongWhileShortWordsDoNot() {
+        val bilingualSong = Song(
+            id = "song-bilingual",
+            name = "悬崖",
+            artist = "歌手甲",
+            duration = 230_000L,
+            lyrics = listOf(
+                RichLyricLine(
+                    begin = 10_000L,
+                    end = 15_000L,
+                    text = "就算生活把我推向孤单的悬崖",
+                    translation = "Even if life pushes me off the cliff",
+                ),
+            ),
+        )
+        val previous = HomePlayback(
+            mediaAvailable = true,
+            playerPackage = "com.netease.cloudmusic",
+            title = "悬崖",
+            artist = "歌手甲",
+            durationMs = 230_000L,
+        )
+
+        val truncated = HomeTrackMetadataResolver.resolve(
+            playerPackage = "com.netease.cloudmusic",
+            rawTitle = "就算生活把我推向孤",
+            rawArtist = "悬崖",
+            sessionDurationMs = 230_000L,
+            coverUnchanged = false,
+            candidateSong = bilingualSong,
+            previousPlayback = previous,
+        )
+        assertSame(bilingualSong, truncated.matchedSong)
+        assertEquals("悬崖", truncated.title)
+        assertTrue(truncated.isLyricTitleMutation)
+
+        val concatenated = HomeTrackMetadataResolver.resolve(
+            playerPackage = "com.netease.cloudmusic",
+            rawTitle = "就算生活把我推向孤单的悬崖 Even if life pushes me",
+            rawArtist = "悬崖",
+            sessionDurationMs = 230_000L,
+            coverUnchanged = false,
+            candidateSong = bilingualSong,
+            previousPlayback = previous,
+        )
+        assertSame(bilingualSong, concatenated.matchedSong)
+        assertTrue(concatenated.isLyricTitleMutation)
+    }
 }

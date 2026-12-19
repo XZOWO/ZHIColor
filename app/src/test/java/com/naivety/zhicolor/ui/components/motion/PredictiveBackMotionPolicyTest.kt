@@ -164,4 +164,33 @@ class PredictiveBackMotionPolicyTest {
         assertTrue(sessions.finish(current))
         assertFalse(sessions.finish(current))
     }
+
+    @Test fun dropdownMenuOpeningAboveAnchorSlidesUpwardInsteadOfDownward() {
+        val below = PredictiveBackMotionPolicy.dropdownFrame(0.25f, 3f, opensAbove = false)
+        val above = PredictiveBackMotionPolicy.dropdownFrame(0.25f, 3f, opensAbove = true)
+        assertTrue(below.translationY < 0f)
+        assertTrue(above.translationY > 0f)
+        assertEquals(0f, PredictiveBackMotionPolicy.dropdownFrame(1f, 3f, opensAbove = true).translationY, 0f)
+    }
+
+    @Test fun overlayPredictiveBackCurvesStayBoundedAcrossSheetDialogAndMenu() {
+        val restSheet = OverlayPredictiveBackPolicy.sheetFrame(0f, 900f, 3f)
+        val fullSheet = OverlayPredictiveBackPolicy.sheetFrame(1f, 900f, 3f)
+        assertEquals(1f, restSheet.scale, 0f)
+        assertEquals(0f, restSheet.translationY, 0f)
+        assertTrue(fullSheet.scale in 0.90f..0.98f)
+        assertTrue(fullSheet.translationY > 0f)
+
+        val dlgLeft = OverlayPredictiveBackPolicy.dialogFrame(0.6f, edgeLeft = true, density = 3f)
+        val dlgRight = OverlayPredictiveBackPolicy.dialogFrame(0.6f, edgeLeft = false, density = 3f)
+        assertTrue(dlgLeft.translationX > 0f)
+        assertTrue(dlgRight.translationX < 0f)
+        assertEquals(dlgLeft.translationX, -dlgRight.translationX, 1e-5f)
+        assertTrue(dlgLeft.alpha in 0.65f..1f && dlgLeft.scale in 0.88f..1f)
+
+        val menuLeft = OverlayPredictiveBackPolicy.menuFrame(1f, edgeLeft = true, density = 3f)
+        val menuRight = OverlayPredictiveBackPolicy.menuFrame(1f, edgeLeft = false, density = 3f)
+        assertTrue(menuLeft.translationX > 0f && menuRight.translationX < 0f)
+        assertTrue(menuLeft.translationY < 0f && menuLeft.alpha in 0.6f..1f)
+    }
 }

@@ -69,7 +69,8 @@ class FluidCloudAudioPolicyTest {
         val animator = FluidCloudAudioPolicy.FluidCloudBarAnimator()
         val activeBands = List(48) { 0.8f }
         animator.setTarget(activeBands, 0.8f)
-        repeat(6) { assertTrue(animator.step(1f / 60f)) }
+        repeat(3) { assertTrue(animator.step(1f / 60f)) }
+        repeat(3) { animator.step(1f / 60f) }
         assertTrue(animator.levels.all { it > 0.4f })
 
         animator.clearTarget()
@@ -154,5 +155,67 @@ class FluidCloudAudioPolicyTest {
         }
         assertFalse(animator.step(1f / 60f))
         assertTrue(animator.levels.all { it == 0f })
+    }
+
+    @Test
+    fun graceConstantsAndStopResetPolicyFollowVisibilityAndInteractivity() {
+        assertEquals(280L, FluidCloudAudioPolicy.TRANSIENT_STOP_GRACE_MS)
+        assertEquals(280L, FluidCloudAudioPolicy.PLAYBACK_LOSS_GRACE_MS)
+        assertFalse(
+            FluidCloudAudioPolicy.shouldResetImmediatelyOnStop(
+                interactive = true,
+                hasVisibleTargets = true,
+            ),
+        )
+        assertTrue(
+            FluidCloudAudioPolicy.shouldResetImmediatelyOnStop(
+                interactive = false,
+                hasVisibleTargets = true,
+            ),
+        )
+        assertTrue(
+            FluidCloudAudioPolicy.shouldResetImmediatelyOnStop(
+                interactive = true,
+                hasVisibleTargets = false,
+            ),
+        )
+    }
+
+    @Test
+    fun animatorConvergesOnConstantInputAndUsesMonotonicElapsedTimeAcrossPausedGaps() {
+        val animator = FluidCloudAudioPolicy.FluidCloudBarAnimator()
+        val steadyBands = List(48) { idx -> if (idx % 2 == 0) 0.65f else 0.35f }
+        animator.setTarget(steadyBands, 0.6f, nowMs = 1_000L)
+        assertTrue(animator.needsAnimation())
+
+        var steps = 0
+        while (animator.step(1f / 60f) && steps < 60) {
+            steps++
+        }
+        assertTrue("Expected convergence within 1s, steps=$steps", steps in 1 until 60)
+        assertFalse(animator.step(1f / 60f))
+        assertFalse(animator.lastStepChanged)
+        assertFalse(animator.needsAnimation())
+
+        // Comparing continuous 16ms stepping vs paused-gap target updates using nowMs.
+        val continuous = FluidCloudAudioPolicy.FluidCloudBarAnimator()
+        val gapped = FluidCloudAudioPolicy.FluidCloudBarAnimator()
+        var clockMs = 10_000L
+        val loud = List(48) { 0.9f }
+        continuous.setTarget(loud, 0.8f, nowMs = clockMs)
+        gapped.setTarget(loud, 0.8f, nowMs = clockMs)
+        repeat(5) {
+            clockMs += 100L
+            continuous.setTarget(loud, 0.8f, nowMs = clockMs)
+            repeat(6) { continuous.step(1f / 60f) }
+            gapped.setTarget(loud, 0.8f, nowMs = clockMs)
+        }
+        repeat(30) {
+            continuous.step(1f / 60f)
+            gapped.step(1f / 60f)
+        }
+        for (i in 0 until FluidCloudAudioPolicy.BAR_COUNT) {
+            assertEquals(continuous.levels[i], gapped.levels[i], 0.005f)
+        }
     }
 }

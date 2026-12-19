@@ -7,6 +7,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.LinearGradient
 import android.graphics.Shader
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,9 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -54,14 +59,16 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.naivety.zhicolor.home.HomeCardPolicy
+import com.naivety.zhicolor.ui.components.contour.AppContourOverlayRenderer
+import com.naivety.zhicolor.ui.components.contour.LocalAppContourHighlight
 import com.naivety.zhicolor.ui.components.navigation.blockHorizontalPagerSwipe
 import com.naivety.zhicolor.ui.theme.LocalAdaptivePalette
 import com.naivety.zhicolor.ui.theme.LocalDarkFraction
 import com.naivety.zhicolor.ui.theme.LocalEffectiveDark
+import com.naivety.zhicolor.xposed.ContourHighlightMath
+import com.itos.coui.theme.CouiTheme
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -75,22 +82,39 @@ import kotlin.math.sqrt
 /** Records only the page background, so cards never recursively sample themselves. */
 val LocalCardBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
+/** Tracks active child controls inside [Interactive3DGlassCard] so button presses don't tilt the card. */
+@Stable
+internal class CardTiltSuppression {
+    var activeChildren = 0
+}
+
+internal val LocalCardTiltSuppression = staticCompositionLocalOf<CardTiltSuppression?> { null }
+
+/**
+ * Applies ordinary Gaussian backdrop blur and translucent surface tinting without liquid-glass refraction,
+ * keeping inline playback and seek controls calm and legible.
+ */
 @Composable
-fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val darkFraction = LocalDarkFraction.current
-    val shape = RoundedCornerShape(20.dp)
+internal fun Modifier.controlFrostBackdrop(
+    shape: Shape = CircleShape,
+    blurRadius: Dp = 16.dp,
+    surfaceTint: Color,
+    highlightAlpha: Float = 0.18f,
+): Modifier {
     val backdrop = LocalCardBackdrop.current
-    val tintAlpha = 0.48f + (0.34f - 0.48f) * darkFraction
-    val highlightAlpha = 0.28f + (0.16f - 0.28f) * darkFraction
-    val tint = MiuixTheme.colorScheme.surface.copy(alpha = tintAlpha)
-    val surface = if (backdrop != null) Modifier.drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = { blur(26.dp.toPx()) },
-        highlight = { Highlight.Default.copy(alpha = highlightAlpha) },
-        onDrawSurface = { drawRect(tint) },
-    ) else Modifier.background(tint)
-    Column(modifier.fillMaxWidth().clip(shape).then(surface), content = content)
+    return if (backdrop != null) {
+        this
+            .clip(shape)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = { blur(blurRadius.toPx()) },
+                highlight = { Highlight.Default.copy(alpha = highlightAlpha) },
+                onDrawSurface = { drawRect(surfaceTint) },
+            )
+    } else {
+        this.clip(shape).background(surfaceTint, shape)
+    }
 }
 
 private class SpringChannel(initialValue: Float) {
@@ -204,13 +228,14 @@ private class CardTiltMotionState {
         if (pressed) {
             moving = pressGlow.stepUnderdamped(560f, 0.62f, dtSec) || moving
         } else {
-            val nextGlow = (pressGlow.value - dtSec / 0.260f).coerceAtLeast(0f)
-            pressGlow.value = nextGlow
-            pressGlow.velocity = 0f
-            if (nextGlow > 0.001f) {
+            val nextGlow = pressGlow.value * exp(-dtSec / 0.11f)
+            if (nextGlow > 0.002f) {
+                pressGlow.value = nextGlow
+                pressGlow.velocity = 0f
                 moving = true
             } else {
                 pressGlow.value = 0f
+                pressGlow.velocity = 0f
             }
         }
         return moving
@@ -346,6 +371,7 @@ internal fun Interactive3DGlassCard(
     val density = LocalDensity.current
     val shape = RoundedCornerShape(cornerRadius)
     val motionState = remember { CardTiltMotionState() }
+    val childSuppression = remember { CardTiltSuppression() }
     val glowCache = remember { PressGlowPaintCache() }
     val latestMaxTiltDeg by rememberUpdatedState(maxTiltDeg)
 
@@ -362,8 +388,8 @@ internal fun Interactive3DGlassCard(
                     lastNanos = frameNanos
                     motionState.step(dtSec)
                 }
-                if (!keepGoing && !motionState.pressed) {
-                    motionState.snapIdle()
+                if (!keepGoing) {
+                    if (!motionState.pressed) motionState.snapIdle()
                     break
                 }
             }
@@ -375,7 +401,16 @@ internal fun Interactive3DGlassCard(
     val shadowAlpha = 0.16f + (0.34f - 0.16f) * darkFraction
     val innerShadowAlpha = 0.12f + (0.16f - 0.12f) * darkFraction
     val sheenAlpha = 0.06f + (0.025f - 0.06f) * darkFraction
-    val tint = MiuixTheme.colorScheme.surface.copy(alpha = tintAlpha)
+    val tint = CouiTheme.colorScheme.surface.copy(alpha = tintAlpha)
+    val contourState = LocalAppContourHighlight.current
+    val contourRenderer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember { AppContourOverlayRenderer() }
+    } else {
+        null
+    }
+    val contourActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        contourState?.active == true &&
+        contourRenderer != null
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -398,7 +433,9 @@ internal fun Interactive3DGlassCard(
                             blur(24.dp.toPx())
                             lens(26.dp.toPx(), 28.dp.toPx())
                         },
-                        highlight = { Highlight.Default.copy(alpha = highlightAlpha) },
+                        highlight = {
+                            Highlight.Default.copy(alpha = if (contourActive) 0f else highlightAlpha)
+                        },
                         shadow = {
                             Shadow.Default.copy(
                                 color = Color.Black.copy(alpha = shadowAlpha),
@@ -434,14 +471,14 @@ internal fun Interactive3DGlassCard(
                     Modifier
                 },
             )
-            // Non-consuming pointer observer preserves child transport gestures, pager swipes, and card 3D press tilt.
+            // Observe Main pass AFTER .clickable and .blockHorizontalPagerSwipe so child seekbars/buttons suppress tilt.
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     var active = false
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val event = awaitPointerEvent(PointerEventPass.Main)
                         val downChange = event.changes.firstOrNull { it.pressed }
-                        if (downChange != null) {
+                        if (downChange != null && !downChange.isConsumed && childSuppression.activeChildren == 0) {
                             active = true
                             motionState.updatePress(
                                 localOffset = downChange.position,
@@ -458,7 +495,31 @@ internal fun Interactive3DGlassCard(
                 }
             },
     ) {
-        content()
+        CompositionLocalProvider(LocalCardTiltSuppression provides childSuppression) {
+            content()
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            contourState?.active == true &&
+            contourRenderer != null
+        ) {
+            Canvas(Modifier.matchParentSize()) {
+                val coupled = ContourHighlightMath.applyCardTiltToLight(
+                    base = contourState.params,
+                    rotationXDeg = motionState.tiltX.value,
+                    rotationYDeg = motionState.tiltY.value,
+                )
+                contourRenderer.drawRoundedRectGlow(
+                    scope = this,
+                    cornerRadiusPx = cornerRadius.toPx(),
+                    params = coupled,
+                    style = contourState.style,
+                    lineAlpha = if (dark) 0.58f else 0.88f,
+                    innerGlowAlpha = if (dark) 0.28f else 0.42f,
+                    lineWidthDp = if (dark) 1.35f else 1.55f,
+                )
+            }
+        }
 
         val glowArgb = palette.glowColor.toArgb()
         Canvas(Modifier.matchParentSize()) {
@@ -478,23 +539,18 @@ internal fun Interactive3DGlassCard(
                     r,
                     glowCache.prepareRadial(origin.x, origin.y, r, alphaByte),
                 )
-                glowCache.prepareEdge(
-                    sx = size.width * (0.5f + nx * 0.5f),
-                    sy = size.height * (0.5f + ny * 0.5f),
-                    ex = size.width * (0.5f - nx * 0.4f),
-                    ey = size.height * (0.5f - ny * 0.4f),
-                    alphaByte = alphaByte,
-                )?.let { edgePaint ->
-                    native.drawRect(0f, 0f, size.width, size.height, edgePaint)
+                if (!contourActive) {
+                    glowCache.prepareEdge(
+                        sx = size.width * (0.5f + nx * 0.5f),
+                        sy = size.height * (0.5f + ny * 0.5f),
+                        ex = size.width * (0.5f - nx * 0.4f),
+                        ey = size.height * (0.5f - ny * 0.4f),
+                        alphaByte = alphaByte,
+                    )?.let { edgePaint ->
+                        native.drawRect(0f, 0f, size.width, size.height, edgePaint)
+                    }
                 }
             }
         }
     }
-}
-
-@Composable
-fun GlassSectionTitle(text: String) {
-    Text(text, modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 16.dp, bottom = 8.dp),
-        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.76f),
-        fontSize = 14.sp, fontWeight = FontWeight.Medium)
 }

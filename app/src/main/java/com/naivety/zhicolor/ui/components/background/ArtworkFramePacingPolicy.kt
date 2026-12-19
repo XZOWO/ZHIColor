@@ -19,6 +19,10 @@ internal object ArtworkFramePacingPolicy {
             if (frameIndex % 3L == 0L) 34L else 33L
         }
 
-    fun shouldContinue(playing: Boolean, reducedMotion: Boolean, transition: Float): Boolean =
-        (playing && !reducedMotion) || transition < 1f
+    fun shouldContinue(
+        playing: Boolean,
+        reducedMotion: Boolean,
+        transition: Float,
+        audioEnergyActive: Boolean = false,
+    ): Boolean = (playing && !reducedMotion) || transition < 1f || (!reducedMotion && audioEnergyActive)
 }

@@ -246,15 +246,19 @@ public final class ZhiToolLyricMotion {
             if (duration <= 0L || elapsedMs >= duration) {
                 return 0d;
             }
-            if (useAppleSpring) {
+            if (useAppleSpring || useAppleFocus) {
                 float p0 = (float) elapsedMs / duration;
                 float p1 = Math.min(1f, (elapsedMs + 1L) / (float) duration);
                 float dtSec = Math.max(1L, Math.round((p1 - p0) * duration)) / 1000f;
                 if (dtSec <= 0f) {
                     return 0d;
                 }
-                float v0 = AppleLyricMotionPolicy.springValue(p0);
-                float v1 = AppleLyricMotionPolicy.springValue(p1);
+                float v0 = useAppleSpring
+                        ? AppleLyricMotionPolicy.springValue(p0)
+                        : AppleLyricMotionPolicy.focusInterpolation(p0);
+                float v1 = useAppleSpring
+                        ? AppleLyricMotionPolicy.springValue(p1)
+                        : AppleLyricMotionPolicy.focusInterpolation(p1);
                 return (target - from) * (v1 - v0) / dtSec;
             }
             double remaining = 1.0 - (double) elapsedMs / duration;

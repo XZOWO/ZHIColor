@@ -15,29 +15,26 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,12 +52,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -71,6 +68,16 @@ import androidx.core.graphics.createBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.itos.coui.button.Button
+import com.itos.coui.button.CouiButtonDefaults
+import com.itos.coui.button.CouiButtonStyle
+import com.itos.coui.dialog.CouiDialogDefaults
+import com.itos.coui.effect.couiButtonFeedback
+import com.itos.coui.icons.CouiIcons
+import com.itos.coui.layout.CouiPageDefaults
+import com.itos.coui.shape.CouiCapsuleShape
+import com.itos.coui.switch.Switch
+import com.itos.coui.theme.CouiTheme
 import com.naivety.zhicolor.R
 import com.naivety.zhicolor.bridge.BridgeSettings
 import com.naivety.zhicolor.bridge.MusicAppCatalog
@@ -82,35 +89,26 @@ import com.naivety.zhicolor.provider.ProviderManagerController
 import com.naivety.zhicolor.provider.ProviderTaskProgress
 import com.naivety.zhicolor.provider.ProviderTaskStage
 import com.naivety.zhicolor.provider.ProviderVersionPolicy
-import com.naivety.zhicolor.ui.components.AppDialog
 import com.naivety.zhicolor.ui.components.AppLinearProgressBar
-import com.naivety.zhicolor.ui.components.AppSwitch
-import com.naivety.zhicolor.ui.components.AppVerticalScrollbar
-import com.naivety.zhicolor.ui.components.DialogAction
-import com.naivety.zhicolor.ui.components.DialogActions
-import com.naivety.zhicolor.ui.components.DialogBody
-import com.naivety.zhicolor.ui.components.GlassCard
-import com.naivety.zhicolor.ui.components.GlassSectionTitle
 import com.naivety.zhicolor.ui.components.ScopeRestartActionButton
-import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActive
+import com.naivety.zhicolor.ui.components.coui.GlassGroup
+import com.naivety.zhicolor.ui.components.coui.GroupItemPosition
+import com.naivety.zhicolor.ui.components.coui.ZhiBottomSheet
+import com.naivety.zhicolor.ui.components.coui.ZhiCouiPage
+import com.naivety.zhicolor.ui.components.coui.ZhiDialog
+import com.naivety.zhicolor.ui.components.coui.ZhiDivider
+import com.naivety.zhicolor.ui.components.coui.ZhiIcon
+import com.naivety.zhicolor.ui.components.coui.ZhiInfoItem
+import com.naivety.zhicolor.ui.components.coui.ZhiLoadingSpinner
+import com.naivety.zhicolor.ui.components.coui.ZhiTopBarIconButton
+import com.naivety.zhicolor.ui.components.coui.zhiSwitchColors
+import com.naivety.zhicolor.ui.components.coui.groupItemMinHeight
+import com.naivety.zhicolor.ui.components.coui.groupItemVerticalPadding
+import com.naivety.zhicolor.ui.components.coui.resolveGroupPosition
 import com.naivety.zhicolor.ui.theme.LocalEffectiveDark
-import com.naivety.zhicolor.ui.theme.headerBlur
-import com.naivety.zhicolor.ui.theme.headerBlurSource
-import com.naivety.zhicolor.ui.theme.rememberHeaderBlurState
-import com.naivety.zhicolor.ui.theme.rememberHeaderBlurStyle
 import com.naivety.zhicolor.ui.theme.rememberHeaderForegroundColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.Switch
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 /** Standalone Music Plugins page hosted directly by PredictiveBackPage for seamless edge-back motion. */
 @Composable
@@ -218,220 +216,167 @@ internal fun MusicPluginsScreen(
         ProviderManagerController.cancel(plugin.pluginKey)
     }
 
-    val scroll = MiuixScrollBehavior()
-    val haze = rememberHeaderBlurState()
-    val hazeStyle = rememberHeaderBlurStyle()
+    val listState = rememberLazyListState()
+    val headerFg = rememberHeaderForegroundColor()
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
 
-    Scaffold(
-        containerColor = if (LocalArtworkBackgroundActive.current) Color.Transparent else MiuixTheme.colorScheme.background,
-        topBar = {
-            val headerFg = rememberHeaderForegroundColor()
-            TopAppBar(
-                title = stringResource(R.string.scr_music_apps),
-                scrollBehavior = scroll,
-                color = Color.Transparent,
-                titleColor = headerFg,
-                largeTitleColor = headerFg,
-                subtitleColor = headerFg.copy(alpha = 0.72f),
-                modifier = Modifier.headerBlur(haze, hazeStyle),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        minHeight = 48.dp,
-                        minWidth = 48.dp,
-                    ) {
-                        Icon(
-                            Icons.Rounded.ChevronLeft,
-                            contentDescription = stringResource(R.string.scr_back),
-                            tint = headerFg,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                },
-                actions = {
-                    val refreshing = ProviderManagerController.refreshing
-                    IconButton(
-                        onClick = { ProviderManagerController.refreshManually(context) },
-                        enabled = !refreshing,
-                        minHeight = 48.dp,
-                        minWidth = 48.dp,
-                    ) {
-                        if (refreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = headerFg,
-                            )
-                        } else {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = stringResource(R.string.update_check),
-                                tint = headerFg,
-                            )
-                        }
-                    }
-                    ScopeRestartActionButton(iconTint = headerFg)
-                },
-            )
-        },
-    ) { padding ->
-        val listState = rememberLazyListState()
-        Box(Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .overScrollVertical()
-                    .nestedScroll(scroll.nestedScrollConnection)
-                    .headerBlurSource(haze),
-                contentPadding = PaddingValues(
-                    top = padding.calculateTopPadding() + 12.dp,
-                    bottom = padding.calculateBottomPadding() + bottomInnerPadding + 12.dp,
-                ),
-                overscrollEffect = null,
+    ZhiCouiPage(
+        title = stringResource(R.string.scr_music_apps),
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = {
+            val refreshing = ProviderManagerController.refreshing
+            ZhiTopBarIconButton(
+                onClick = { ProviderManagerController.refreshManually(context) },
+                enabled = !refreshing,
+                contentDescription = stringResource(R.string.update_check),
             ) {
-            if (assembled.updatablePlugins.isNotEmpty()) {
-                item(key = "updates_header") {
-                    GlassSectionTitle(stringResource(R.string.plg_section_updates))
+                if (refreshing) {
+                    ZhiLoadingSpinner(
+                        modifier = Modifier.size(18.dp),
+                        color = headerFg,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    ZhiIcon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.update_check),
+                        tint = headerFg,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                item(key = "updates_card") {
-                    GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                        if (assembled.updatablePlugins.size >= 2) {
-                            val allBusy = assembled.updatablePlugins.all {
-                                ProviderManagerController.tasks.containsKey(it.pluginKey)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.plg_updates_summary, assembled.updatablePlugins.size),
+            }
+            Spacer(Modifier.width(6.dp))
+            ScopeRestartActionButton(iconTint = headerFg)
+        },
+        listState = listState,
+        bottomInnerPadding = bottomInnerPadding,
+    ) {
+        if (assembled.updatablePlugins.isNotEmpty()) {
+            item(key = "updates_card") {
+                GlassGroup(title = stringResource(R.string.plg_section_updates)) {
+                    val hasUpdateAll = assembled.updatablePlugins.size >= 2
+                    if (hasUpdateAll) {
+                        val allBusy = assembled.updatablePlugins.all {
+                            ProviderManagerController.tasks.containsKey(it.pluginKey)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = groupItemMinHeight(GroupItemPosition.First))
+                                .padding(groupItemVerticalPadding(GroupItemPosition.First)),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicText(
+                                text = stringResource(R.string.plg_updates_summary, assembled.updatablePlugins.size),
+                                style = TextStyle(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                PluginActionPill(
-                                    text = stringResource(R.string.plg_update_all),
-                                    emphasized = true,
-                                    enabled = !allBusy,
-                                    onClick = {
-                                        ProviderManagerController.updateAll(context, assembled.updatablePlugins)
-                                    },
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .height(0.5.dp)
-                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                                    color = scheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            PluginActionPill(
+                                text = stringResource(R.string.plg_update_all),
+                                emphasized = true,
+                                enabled = !allBusy,
+                                onClick = {
+                                    ProviderManagerController.updateAll(context, assembled.updatablePlugins)
+                                },
                             )
                         }
-                        PluginCatalogItems(
-                            plugins = assembled.updatablePlugins,
-                            keyPrefix = "upd",
-                            onRowClick = openDetail,
-                            onActionClick = startAction,
-                            onCancelClick = cancelAction,
-                        )
+                        ZhiDivider()
                     }
+                    PluginCatalogItems(
+                        plugins = assembled.updatablePlugins,
+                        keyPrefix = "upd",
+                        hasPrecedingRow = hasUpdateAll,
+                        onRowClick = openDetail,
+                        onActionClick = startAction,
+                        onCancelClick = cancelAction,
+                    )
                 }
             }
+        }
 
-            item(key = "device_apps_header") {
-                GlassSectionTitle(stringResource(R.string.plg_section_device_apps))
-            }
-            if (assembled.deviceApps.isEmpty()) {
-                item(key = "device_apps_empty") {
-                    GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                        BasicComponent(title = stringResource(R.string.scr_no_music_apps))
-                    }
+        if (assembled.deviceApps.isEmpty()) {
+            item(key = "device_apps_empty") {
+                GlassGroup(title = stringResource(R.string.plg_section_device_apps)) {
+                    ZhiInfoItem(
+                        title = stringResource(R.string.scr_no_music_apps),
+                        position = GroupItemPosition.Single,
+                    )
                 }
-            } else {
-                item(key = "device_apps_card") {
-                    GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                        assembled.deviceApps.forEach { item ->
-                            androidx.compose.runtime.key("dev:${item.playerPackage}") {
-                                DeviceMusicAppRow(
-                                    item = item,
-                                    task = item.plugin?.let { ProviderManagerController.tasks[it.pluginKey] },
-                                    onToggleEnabled = { enabled ->
-                                        runCatching {
-                                            BridgeSettings.setPlayerEnabled(context, item.playerPackage, enabled)
-                                        }.onFailure {
-                                            Toast.makeText(
-                                                context,
-                                                resources.getString(R.string.scr_save_failed),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    },
-                                    onOpenDetail = {
-                                        item.plugin?.let(openDetail)
-                                    },
-                                    onInstall = {
-                                        item.plugin?.let(startAction)
-                                    },
-                                    onCancel = {
-                                        item.plugin?.let(cancelAction)
-                                    },
-                                )
-                            }
+            }
+        } else {
+            item(key = "device_apps_card") {
+                GlassGroup(title = stringResource(R.string.plg_section_device_apps)) {
+                    assembled.deviceApps.forEachIndexed { idx, item ->
+                        if (idx > 0) ZhiDivider(startIndent = 68.dp)
+                        val pos = resolveGroupPosition(idx, assembled.deviceApps.size)
+                        androidx.compose.runtime.key("dev:${item.playerPackage}") {
+                            DeviceMusicAppRow(
+                                item = item,
+                                task = item.plugin?.let { ProviderManagerController.tasks[it.pluginKey] },
+                                position = pos,
+                                onToggleEnabled = { enabled ->
+                                    runCatching {
+                                        BridgeSettings.setPlayerEnabled(context, item.playerPackage, enabled)
+                                    }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            resources.getString(R.string.scr_save_failed),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                                onOpenDetail = { item.plugin?.let(openDetail) },
+                                onInstall = { item.plugin?.let(startAction) },
+                                onCancel = { item.plugin?.let(cancelAction) },
+                            )
                         }
-                    }
-                }
-            }
-
-            if (assembled.universalPlugins.isNotEmpty()) {
-                item(key = "universal_header") {
-                    GlassSectionTitle(stringResource(R.string.plg_section_universal))
-                }
-                item(key = "universal_card") {
-                    GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                        PluginCatalogItems(
-                            plugins = assembled.universalPlugins,
-                            keyPrefix = "uni",
-                            onRowClick = openDetail,
-                            onActionClick = startAction,
-                            onCancelClick = cancelAction,
-                        )
-                    }
-                }
-            }
-
-            if (assembled.morePlugins.isNotEmpty()) {
-                item(key = "more_header") {
-                    GlassSectionTitle(stringResource(R.string.plg_section_more))
-                }
-                item(key = "more_card") {
-                    GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                        PluginCatalogItems(
-                            plugins = assembled.morePlugins,
-                            keyPrefix = "more",
-                            onRowClick = openDetail,
-                            onActionClick = startAction,
-                            onCancelClick = cancelAction,
-                        )
                     }
                 }
             }
         }
-            AppVerticalScrollbar(
-                state = listState,
-                topPadding = padding.calculateTopPadding() + 8.dp,
-                bottomPadding = padding.calculateBottomPadding() + bottomInnerPadding + 8.dp,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
+
+        if (assembled.universalPlugins.isNotEmpty()) {
+            item(key = "universal_card") {
+                GlassGroup(title = stringResource(R.string.plg_section_universal)) {
+                    PluginCatalogItems(
+                        plugins = assembled.universalPlugins,
+                        keyPrefix = "uni",
+                        hasPrecedingRow = false,
+                        onRowClick = openDetail,
+                        onActionClick = startAction,
+                        onCancelClick = cancelAction,
+                    )
+                }
+            }
+        }
+
+        if (assembled.morePlugins.isNotEmpty()) {
+            item(key = "more_card") {
+                GlassGroup(title = stringResource(R.string.plg_section_more)) {
+                    PluginCatalogItems(
+                        plugins = assembled.morePlugins,
+                        keyPrefix = "more",
+                        hasPrecedingRow = false,
+                        onRowClick = openDetail,
+                        onActionClick = startAction,
+                        onCancelClick = cancelAction,
+                    )
+                }
+            }
         }
     }
 
     val dialogModel = liveSelectedModel ?: retainedModel
     val activeTask = dialogModel?.let { ProviderManagerController.tasks[it.pluginKey] }
-    PluginDetailDialog(
+    PluginDetailSheet(
         show = liveSelectedModel != null,
         model = dialogModel,
         task = activeTask,
@@ -440,29 +385,24 @@ internal fun MusicPluginsScreen(
             confirmUninstallPkg = pkg
         },
         onInstallOrUpdate = startAction,
-        onCancelTask = { key ->
-            ProviderManagerController.cancel(key)
-        },
+        onCancelTask = { key -> ProviderManagerController.cancel(key) },
         onDismiss = {
             confirmUninstallPkg = null
             confirmUninstallTitle = null
             selectedPluginKey = null
         },
-        onDismissFinished = {
-            if (selectedPluginKey == null) {
-                retainedModel = null
-            }
-        },
     )
 
     val uninstallTarget = confirmUninstallPkg
     val uninstallTitle = confirmUninstallTitle ?: retainedConfirmTitle ?: dialogModel?.title.orEmpty()
-    PluginUninstallConfirmDialog(
-        show = uninstallTarget != null,
-        pluginTitle = uninstallTitle,
-        onCancel = {
-            confirmUninstallPkg = null
-        },
+    ZhiDialog(
+        visible = uninstallTarget != null,
+        onDismissRequest = { confirmUninstallPkg = null },
+        title = stringResource(R.string.plg_action_uninstall),
+        message = stringResource(R.string.plg_uninstall_confirm, uninstallTitle),
+        confirmText = stringResource(R.string.plg_action_uninstall),
+        destructiveConfirm = true,
+        dismissText = stringResource(R.string.scr_cancel),
         onConfirm = {
             val pkg = confirmUninstallPkg
             val key = selectedPluginKey ?: dialogModel?.pluginKey
@@ -473,12 +413,6 @@ internal fun MusicPluginsScreen(
                 ProviderManagerController.uninstall(context, key, pkg)
             }
         },
-        onDismissFinished = {
-            if (confirmUninstallPkg == null) {
-                confirmUninstallTitle = null
-                retainedConfirmTitle = null
-            }
-        },
     )
 }
 
@@ -486,16 +420,21 @@ internal fun MusicPluginsScreen(
 private fun PluginCatalogItems(
     plugins: List<PluginUiModel>,
     keyPrefix: String,
+    hasPrecedingRow: Boolean,
     onRowClick: (PluginUiModel) -> Unit,
     onActionClick: (PluginUiModel) -> Unit,
     onCancelClick: (PluginUiModel) -> Unit,
 ) {
-    plugins.forEach { plugin ->
+    val total = plugins.size + if (hasPrecedingRow) 1 else 0
+    plugins.forEachIndexed { idx, plugin ->
+        if (idx > 0) ZhiDivider(startIndent = 68.dp)
+        val pos = resolveGroupPosition(idx + if (hasPrecedingRow) 1 else 0, total)
         androidx.compose.runtime.key("$keyPrefix:${plugin.pluginKey}") {
             PluginCatalogRow(
                 model = plugin,
                 task = ProviderManagerController.tasks[plugin.pluginKey],
                 preferUpdateBadge = true,
+                position = pos,
                 onRowClick = { onRowClick(plugin) },
                 onActionClick = { onActionClick(plugin) },
                 onCancelClick = { onCancelClick(plugin) },
@@ -508,19 +447,34 @@ private fun PluginCatalogItems(
 private fun DeviceMusicAppRow(
     item: DeviceMusicAppItem,
     task: ProviderTaskProgress?,
+    position: GroupItemPosition,
     onToggleEnabled: (Boolean) -> Unit,
     onOpenDetail: () -> Unit,
     onInstall: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
     val plugin = item.plugin
+    val source = remember { MutableInteractionSource() }
     val rowModifier = if (plugin != null) {
-        Modifier.fillMaxWidth().clickable(onClick = onOpenDetail)
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = groupItemMinHeight(position))
+            .couiButtonFeedback(dark = dark, interactionSource = source, list = true)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.Button,
+                onClick = onOpenDetail,
+            )
     } else {
-        Modifier.fillMaxWidth()
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = groupItemMinHeight(position))
     }
     Row(
-        modifier = rowModifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = rowModifier.padding(groupItemVerticalPadding(position)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PluginIcon(
@@ -533,11 +487,13 @@ private fun DeviceMusicAppRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
+            BasicText(
                 text = item.appName,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = MiuixTheme.colorScheme.onSurface,
+                style = TextStyle(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -546,16 +502,20 @@ private fun DeviceMusicAppRow(
             } else if (plugin != null) {
                 PluginStatusSubtitle(model = plugin)
             } else if (item.nativeReady) {
-                Text(
+                BasicText(
                     text = stringResource(R.string.plg_state_ready),
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                    ),
                 )
             } else {
-                Text(
+                BasicText(
                     text = stringResource(R.string.plg_state_unsupported),
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                    ),
                 )
             }
         }
@@ -563,9 +523,11 @@ private fun DeviceMusicAppRow(
         if (task != null) {
             PluginTaskTrailing(task = task, onCancel = onCancel)
         } else if (item.providerInstalled) {
-            AppSwitch(
+            Switch(
                 checked = item.enabled,
                 onCheckedChange = onToggleEnabled,
+                dark = dark,
+                colors = zhiSwitchColors(dark),
             )
         } else if (plugin?.remoteAsset != null) {
             PluginActionPill(
@@ -582,15 +544,26 @@ private fun PluginCatalogRow(
     model: PluginUiModel,
     task: ProviderTaskProgress?,
     preferUpdateBadge: Boolean,
+    position: GroupItemPosition,
     onRowClick: () -> Unit,
     onActionClick: () -> Unit,
     onCancelClick: () -> Unit,
 ) {
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
+    val source = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onRowClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .defaultMinSize(minHeight = groupItemMinHeight(position))
+            .couiButtonFeedback(dark = dark, interactionSource = source, list = true)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.Button,
+                onClick = onRowClick,
+            )
+            .padding(groupItemVerticalPadding(position)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PluginIcon(
@@ -603,11 +576,13 @@ private fun PluginCatalogRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
+            BasicText(
                 text = model.title,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = MiuixTheme.colorScheme.onSurface,
+                style = TextStyle(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -633,11 +608,11 @@ private fun PluginCatalogRow(
                 onClick = onActionClick,
             )
         } else {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+            ZhiIcon(
+                imageVector = CouiIcons.Outlined.Next,
                 contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.size(20.dp),
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -648,6 +623,7 @@ private fun PluginStatusSubtitle(
     model: PluginUiModel,
     preferUpdateBadge: Boolean = true,
 ) {
+    val scheme = CouiTheme.colorScheme
     val installedVer = model.installedVersionName?.let(ProviderVersionPolicy::normalizeVersionName)
     val remoteVer = model.remoteVersionName?.let(ProviderVersionPolicy::normalizeVersionName)
     if (model.hasUpdate && installedVer != null && remoteVer != null && preferUpdateBadge) {
@@ -657,10 +633,12 @@ private fun PluginStatusSubtitle(
     } else if (!model.installed && remoteVer != null) {
         VersionPill(text = remoteVer, highlighted = false)
     } else {
-        Text(
+        BasicText(
             text = stringResource(if (model.installed) R.string.plg_state_installed else R.string.plg_state_not_installed),
-            fontSize = 12.sp,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            style = TextStyle(
+                fontSize = 12.sp,
+                color = scheme.onSurfaceVariant,
+            ),
         )
     }
 }
@@ -671,24 +649,26 @@ private fun VersionPill(
     highlighted: Boolean,
 ) {
     val dark = LocalEffectiveDark.current
-    val primary = MiuixTheme.colorScheme.primary
+    val scheme = CouiTheme.colorSchemeFor(dark)
     val bgColor = if (highlighted) {
-        primary.copy(alpha = if (dark) 0.22f else 0.12f)
+        scheme.controlAccent.copy(alpha = if (dark) 0.22f else 0.12f)
     } else {
-        MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.10f else 0.06f)
+        scheme.onSurface.copy(alpha = if (dark) 0.10f else 0.06f)
     }
-    val textColor = if (highlighted) primary else MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val textColor = if (highlighted) scheme.accentOnSurface else scheme.onSurfaceVariant
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
-        Text(
+        BasicText(
             text = text,
-            fontSize = 11.sp,
-            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-            color = textColor,
+            style = TextStyle(
+                fontSize = 11.sp,
+                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                color = textColor,
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -703,27 +683,37 @@ private fun PluginActionPill(
     onClick: () -> Unit,
 ) {
     val dark = LocalEffectiveDark.current
-    val primary = MiuixTheme.colorScheme.primary
+    val scheme = CouiTheme.colorSchemeFor(dark)
+    val source = remember { MutableInteractionSource() }
     val bgColor = if (emphasized) {
-        primary.copy(alpha = if (dark) 0.22f else 0.13f)
+        scheme.controlAccent.copy(alpha = if (dark) 0.24f else 0.14f)
     } else {
-        MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.12f else 0.07f)
+        scheme.onSurface.copy(alpha = if (dark) 0.12f else 0.07f)
     }.let { if (enabled) it else it.copy(alpha = it.alpha * 0.45f) }
-    val fgColor = (if (emphasized) primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    val fgColor = (if (emphasized) scheme.accentOnSurface else scheme.onSurfaceVariant)
         .let { if (enabled) it else it.copy(alpha = 0.45f) }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(CouiCapsuleShape)
             .background(bgColor)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .couiButtonFeedback(dark = dark, interactionSource = source, enabled = enabled)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 13.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        BasicText(
             text = text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = fgColor,
+            style = TextStyle(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = fgColor,
+            ),
             maxLines = 1,
         )
     }
@@ -748,11 +738,14 @@ private fun PluginTaskTrailing(
 
 @Composable
 private fun PluginInlineProgress(task: ProviderTaskProgress) {
+    val scheme = CouiTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(
+        BasicText(
             text = taskStageLabel(task),
-            fontSize = 12.sp,
-            color = MiuixTheme.colorScheme.primary,
+            style = TextStyle(
+                fontSize = 12.sp,
+                color = scheme.accentOnSurface,
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -788,6 +781,7 @@ private fun PluginIcon(
 ) {
     val context = LocalContext.current
     val dark = LocalEffectiveDark.current
+    val scheme = CouiTheme.colorSchemeFor(dark)
     val iconBitmap by produceState<ImageBitmap?>(null, packageName, fallbackIconRes, dark) {
         value = withContext(Dispatchers.IO) {
             packageName?.let { loadAppIconBitmap(context.packageManager, it, 120) }
@@ -798,7 +792,7 @@ private fun PluginIcon(
         modifier = Modifier
             .size(40.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.08f else 0.05f)),
+            .background(scheme.onSurface.copy(alpha = if (dark) 0.08f else 0.05f)),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = iconBitmap
@@ -810,10 +804,10 @@ private fun PluginIcon(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            Icon(
+            ZhiIcon(
                 imageVector = if (universal) Icons.Rounded.Extension else Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                tint = scheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -821,7 +815,7 @@ private fun PluginIcon(
 }
 
 @Composable
-private fun PluginDetailDialog(
+private fun PluginDetailSheet(
     show: Boolean,
     model: PluginUiModel?,
     task: ProviderTaskProgress?,
@@ -829,169 +823,154 @@ private fun PluginDetailDialog(
     onInstallOrUpdate: (PluginUiModel) -> Unit,
     onCancelTask: (String) -> Unit,
     onDismiss: () -> Unit,
-    onDismissFinished: () -> Unit,
 ) {
-    AppDialog(
-        show = show && model != null,
-        title = model?.title,
-        summary = model?.activeProviderPackage ?: model?.installTargetPackage,
-        onDismissRequest = onDismiss,
-        onDismissFinished = onDismissFinished,
-    ) {
-        if (model == null) return@AppDialog
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
+    val destructive = CouiDialogDefaults.colors(dark).destructive
 
-        DialogBody(verticalSpacing = 10.dp) {
-            val installedVer = model.installedVersionName?.let(ProviderVersionPolicy::normalizeVersionName)
-            val remoteVer = model.remoteVersionName?.let(ProviderVersionPolicy::normalizeVersionName)
-            DetailInfoRow(
-                label = stringResource(R.string.plg_detail_installed_version),
-                value = installedVer ?: stringResource(R.string.plg_state_not_installed),
-            )
-            if (remoteVer != null) {
-                DetailInfoRow(
-                    label = stringResource(R.string.plg_detail_latest_version),
-                    value = remoteVer,
-                    highlighted = model.hasUpdate,
-                )
-            }
-            model.activeProviderPackage?.let { pkg ->
-                DetailInfoRow(
-                    label = stringResource(R.string.plg_detail_package),
-                    value = pkg,
-                )
-            }
-            if (model.hasLegacyDuplicate && model.installedLegacy != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.plg_detail_legacy_notice),
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        Text(
-                            text = model.installedLegacy.packageName,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+    ZhiBottomSheet(
+        visible = show && model != null,
+        onDismissRequest = onDismiss,
+        title = model?.title,
+    ) {
+        if (model != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            ) {
+                val installedVer = model.installedVersionName?.let(ProviderVersionPolicy::normalizeVersionName)
+                val remoteVer = model.remoteVersionName?.let(ProviderVersionPolicy::normalizeVersionName)
+                val detailRows = buildList {
+                    add(
+                        Triple(
+                            stringResource(R.string.plg_detail_installed_version),
+                            installedVer ?: stringResource(R.string.plg_state_not_installed),
+                            false,
+                        ),
+                    )
+                    if (remoteVer != null) {
+                        add(
+                            Triple(
+                                stringResource(R.string.plg_detail_latest_version),
+                                remoteVer,
+                                model.hasUpdate,
+                            ),
                         )
                     }
-                    DialogAction(
-                        text = stringResource(R.string.plg_action_uninstall_legacy),
-                        destructive = true,
-                        enabled = task == null,
-                        onClick = { onRequestUninstall(model.installedLegacy.packageName) },
-                    )
+                    model.activeProviderPackage?.let { pkg ->
+                        add(Triple(stringResource(R.string.plg_detail_package), pkg, false))
+                    }
+                }
+                GlassGroup(insideSheet = true) {
+                    detailRows.forEachIndexed { idx, (label, value, highlighted) ->
+                        if (idx > 0) ZhiDivider()
+                        ZhiInfoItem(
+                            title = label,
+                            value = value,
+                            valueColor = if (highlighted) scheme.accentOnSurface else scheme.onSurfaceVariant,
+                            position = resolveGroupPosition(idx, detailRows.size),
+                        )
+                    }
+                }
+                if (model.hasLegacyDuplicate && model.installedLegacy != null) {
+                    GlassGroup(insideSheet = true) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                BasicText(
+                                    text = stringResource(R.string.plg_detail_legacy_notice),
+                                    style = TextStyle(fontSize = 14.sp, color = scheme.onSurface),
+                                )
+                                BasicText(
+                                    text = model.installedLegacy.packageName,
+                                    style = TextStyle(fontSize = 12.sp, color = scheme.onSurfaceVariant),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            PluginActionPill(
+                                text = stringResource(R.string.plg_action_uninstall_legacy),
+                                emphasized = true,
+                                enabled = task == null,
+                                onClick = { onRequestUninstall(model.installedLegacy.packageName) },
+                            )
+                        }
+                    }
+                }
+                if (task != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = CouiPageDefaults.horizontalMargin, vertical = 12.dp),
+                    ) {
+                        PluginInlineProgress(task)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CouiPageDefaults.horizontalMargin, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    when {
+                        task != null && (task.stage == ProviderTaskStage.QUEUED ||
+                            task.stage == ProviderTaskStage.CONNECTING ||
+                            task.stage == ProviderTaskStage.DOWNLOADING) -> {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                text = stringResource(R.string.scr_cancel),
+                                onClick = { onCancelTask(model.pluginKey) },
+                                style = CouiButtonStyle.Secondary,
+                                dark = dark,
+                            )
+                        }
+                        task == null && model.activeProviderPackage != null -> {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                text = stringResource(R.string.plg_action_uninstall),
+                                onClick = { onRequestUninstall(model.activeProviderPackage) },
+                                style = CouiButtonStyle.Primary,
+                                colors = CouiButtonDefaults.primaryColors(destructive),
+                                dark = dark,
+                            )
+                        }
+                    }
+                    when {
+                        model.hasUpdate && model.remoteAsset != null -> {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                text = stringResource(R.string.plg_action_update),
+                                enabled = task == null,
+                                onClick = { onInstallOrUpdate(model) },
+                                style = CouiButtonStyle.Primary,
+                                dark = dark,
+                            )
+                        }
+                        !model.installed && model.remoteAsset != null -> {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                text = stringResource(R.string.plg_action_install),
+                                enabled = task == null,
+                                onClick = { onInstallOrUpdate(model) },
+                                style = CouiButtonStyle.Primary,
+                                dark = dark,
+                            )
+                        }
+                        else -> {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                text = stringResource(R.string.plg_action_close),
+                                onClick = onDismiss,
+                                style = CouiButtonStyle.Secondary,
+                                dark = dark,
+                            )
+                        }
+                    }
                 }
             }
-            if (task != null) {
-                Spacer(Modifier.height(4.dp))
-                PluginInlineProgress(task)
-            }
         }
-
-        val startAction: (@Composable RowScope.() -> Unit)? = when {
-            task != null && (task.stage == ProviderTaskStage.QUEUED ||
-                task.stage == ProviderTaskStage.CONNECTING ||
-                task.stage == ProviderTaskStage.DOWNLOADING) -> ({
-                DialogAction(
-                    text = stringResource(R.string.scr_cancel),
-                    onClick = { onCancelTask(model.pluginKey) },
-                )
-            })
-            task == null && model.activeProviderPackage != null -> ({
-                DialogAction(
-                    text = stringResource(R.string.plg_action_uninstall),
-                    destructive = true,
-                    onClick = { onRequestUninstall(model.activeProviderPackage) },
-                )
-            })
-            else -> null
-        }
-
-        DialogActions(startActions = startAction) {
-            if (model.hasUpdate && model.remoteAsset != null) {
-                DialogAction(
-                    text = stringResource(R.string.plg_action_update),
-                    enabled = task == null,
-                    onClick = { onInstallOrUpdate(model) },
-                )
-            } else if (!model.installed && model.remoteAsset != null) {
-                DialogAction(
-                    text = stringResource(R.string.plg_action_install),
-                    enabled = task == null,
-                    onClick = { onInstallOrUpdate(model) },
-                )
-            } else {
-                DialogAction(
-                    text = stringResource(R.string.plg_action_close),
-                    onClick = onDismiss,
-                )
-            }
-        }
-    }
-}
-
-/** Separate AppDialog prevents predictive-back dismissal from wedging PluginDetailDialog's commitGate. */
-@Composable
-private fun PluginUninstallConfirmDialog(
-    show: Boolean,
-    pluginTitle: String,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit,
-    onDismissFinished: () -> Unit,
-) {
-    AppDialog(
-        show = show,
-        title = stringResource(R.string.plg_action_uninstall),
-        onDismissRequest = onCancel,
-        onDismissFinished = onDismissFinished,
-    ) {
-        Text(
-            text = stringResource(R.string.plg_uninstall_confirm, pluginTitle),
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            fontSize = 15.sp,
-        )
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = onCancel)
-            DialogAction(
-                text = stringResource(R.string.plg_action_uninstall),
-                destructive = true,
-                onClick = onConfirm,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DetailInfoRow(
-    label: String,
-    value: String,
-    highlighted: Boolean = false,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = value,
-            fontSize = 14.sp,
-            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (highlighted) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

@@ -7,13 +7,16 @@ import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Choreographer
+import android.view.View
 import androidx.core.content.ContextCompat
 import com.naivety.zhicolor.advanced.AudioDynamicsClient
 import com.naivety.zhicolor.advanced.AudioDynamicsProtocol
@@ -36,11 +39,13 @@ internal object FluidCloudAudioEngine {
 
     private val initialized = AtomicBoolean(false)
     private val main = Handler(Looper.getMainLooper())
+    private val mainThread: Thread = Looper.getMainLooper().thread
     private val consumers = CopyOnWriteArraySet<Consumer>()
 
     private val animator = FluidCloudAudioPolicy.FluidCloudBarAnimator()
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val barRect = RectF()
+    private val tmpVisibleRect = Rect()
 
     @Volatile private var interactive = true
     @Volatile private var appContext: Context? = null
@@ -53,6 +58,46 @@ internal object FluidCloudAudioEngine {
     private var currentPlayback: PlaybackCaptureRequest? = null
     private var choreographerRunning = false
     private var lastFrameNanos = 0L
+    private var pendingStopGrace = false
+    private var pendingPlaybackLoss = false
+    private var needsFinalDraw = false
+
+    private val transientStopRunnable = Runnable {
+        if (!pendingStopGrace) return@Runnable
+        pendingStopGrace = false
+        val anyCaptureWanted = consumers.any { it.wantsAudioCapture() }
+        if (interactive && anyCaptureWanted) {
+            startMonitoring()
+        } else {
+            stopMonitoring(
+                immediateReset = FluidCloudAudioPolicy.shouldResetImmediatelyOnStop(
+                    interactive = interactive,
+                    hasVisibleTargets = hasAnyVisibleTarget(),
+                ),
+            )
+        }
+    }
+
+    private val playbackLossRunnable = Runnable {
+        if (!pendingPlaybackLoss) return@Runnable
+        pendingPlaybackLoss = false
+        if (!monitoring || !interactive) return@Runnable
+        if (capturing || currentPlayback != null) {
+            capturing = false
+            currentPlayback = null
+            audioClient?.update(null)
+            animator.clearTarget()
+            needsFinalDraw = true
+            if (hasAnyVisibleTarget()) {
+                if (animator.needsAnimation()) {
+                    scheduleNextFrame()
+                } else {
+                    needsFinalDraw = false
+                    invalidateVisibleConsumers()
+                }
+            }
+        }
+    }
 
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
@@ -64,6 +109,11 @@ internal object FluidCloudAudioEngine {
     private val sessionRefreshRunnable = object : Runnable {
         override fun run() {
             if (!monitoring || !interactive) return
+            if (!consumers.any { it.wantsAudioCapture() }) {
+                scheduleTransientStopGrace()
+                main.postDelayed(this, SESSION_REFRESH_MS)
+                return
+            }
             refreshPlaybackSessionNow()
             main.postDelayed(this, SESSION_REFRESH_MS)
         }
@@ -74,12 +124,33 @@ internal object FluidCloudAudioEngine {
             choreographerRunning = false
             val activeConsumerWants = interactive && consumers.any { it.wantsAudioCapture() }
             if (!activeConsumerWants) {
-                stopMonitoring(immediateReset = !interactive)
                 if (!interactive) {
-                    consumers.forEach { it.invalidateTargets() }
+                    stopMonitoring(immediateReset = true)
+                    invalidateVisibleConsumers()
+                    return
+                }
+                if (monitoring || capturing || currentPlayback != null) {
+                    scheduleTransientStopGrace()
+                }
+                val dt = if (lastFrameNanos > 0L && frameTimeNanos > lastFrameNanos) {
+                    (frameTimeNanos - lastFrameNanos) / 1_000_000_000f
+                } else {
+                    1f / 60f
+                }
+                lastFrameNanos = frameTimeNanos
+                val keepAnimating = animator.step(dt)
+                if (animator.lastStepChanged || needsFinalDraw) {
+                    needsFinalDraw = false
+                    invalidateVisibleConsumers()
+                }
+                if (keepAnimating && hasAnyVisibleTarget()) {
+                    scheduleNextFrame()
+                } else {
+                    lastFrameNanos = 0L
                 }
                 return
             }
+            cancelTransientStopGrace()
 
             val dt = if (lastFrameNanos > 0L && frameTimeNanos > lastFrameNanos) {
                 (frameTimeNanos - lastFrameNanos) / 1_000_000_000f
@@ -89,12 +160,11 @@ internal object FluidCloudAudioEngine {
             lastFrameNanos = frameTimeNanos
 
             val keepAnimating = animator.step(dt)
-            for (consumer in consumers) {
-                if (consumer.hasVisibleTargets()) {
-                    consumer.invalidateTargets()
-                }
+            if (animator.lastStepChanged || needsFinalDraw) {
+                needsFinalDraw = false
+                invalidateVisibleConsumers()
             }
-            if (keepAnimating || capturing) {
+            if (keepAnimating && hasAnyVisibleTarget()) {
                 scheduleNextFrame()
             } else {
                 lastFrameNanos = 0L
@@ -152,19 +222,88 @@ internal object FluidCloudAudioEngine {
         onMain { refreshState() }
     }
 
+    internal fun isViewEffectivelyVisible(view: View): Boolean {
+        if (!view.isAttachedToWindow ||
+            !view.isShown ||
+            view.windowVisibility != View.VISIBLE ||
+            view.width <= 0 ||
+            view.height <= 0
+        ) {
+            return false
+        }
+        var cur: View? = view
+        var hops = 0
+        while (cur != null && hops < 24) {
+            if (cur.alpha <= 0.01f) return false
+            cur = cur.parent as? View
+            hops++
+        }
+        val rect = if (Thread.currentThread() === mainThread) tmpVisibleRect else Rect()
+        return view.getGlobalVisibleRect(rect)
+    }
+
+    private fun hasAnyVisibleTarget(): Boolean = consumers.any { it.hasVisibleTargets() }
+
+    private fun invalidateVisibleConsumers() {
+        for (consumer in consumers) {
+            if (consumer.hasVisibleTargets()) {
+                consumer.invalidateTargets()
+            }
+        }
+    }
+
     fun requestRefresh() {
         onMain { refreshState() }
+    }
+
+    private fun scheduleTransientStopGrace() {
+        if (pendingStopGrace) return
+        pendingStopGrace = true
+        main.removeCallbacks(transientStopRunnable)
+        main.postDelayed(transientStopRunnable, FluidCloudAudioPolicy.TRANSIENT_STOP_GRACE_MS)
+    }
+
+    private fun cancelTransientStopGrace() {
+        if (!pendingStopGrace) return
+        pendingStopGrace = false
+        main.removeCallbacks(transientStopRunnable)
+    }
+
+    private fun schedulePlaybackLossGrace() {
+        if (pendingPlaybackLoss) return
+        pendingPlaybackLoss = true
+        main.removeCallbacks(playbackLossRunnable)
+        main.postDelayed(playbackLossRunnable, FluidCloudAudioPolicy.PLAYBACK_LOSS_GRACE_MS)
+    }
+
+    private fun cancelPlaybackLossGrace() {
+        if (!pendingPlaybackLoss) return
+        pendingPlaybackLoss = false
+        main.removeCallbacks(playbackLossRunnable)
     }
 
     fun refreshState() {
         val anyCaptureWanted = consumers.any { it.wantsAudioCapture() }
         val shouldMonitor = interactive && anyCaptureWanted
         if (shouldMonitor) {
+            cancelTransientStopGrace()
             startMonitoring()
+        } else if (!interactive || (!monitoring && !capturing && currentPlayback == null)) {
+            if (monitoring || capturing || currentPlayback != null || !animator.isZero() || !interactive) {
+                stopMonitoring(
+                    immediateReset = FluidCloudAudioPolicy.shouldResetImmediatelyOnStop(
+                        interactive = interactive,
+                        hasVisibleTargets = hasAnyVisibleTarget(),
+                    ),
+                )
+                if (hasAnyVisibleTarget()) {
+                    invalidateVisibleConsumers()
+                }
+            }
         } else {
-            stopMonitoring(immediateReset = !interactive || !anyCaptureWanted)
-            if (consumers.any { it.hasVisibleTargets() }) {
-                consumers.forEach { it.invalidateTargets() }
+            scheduleTransientStopGrace()
+            if (hasAnyVisibleTarget() && animator.needsAnimation()) {
+                scheduleNextFrame()
             }
         }
     }
@@ -203,11 +342,15 @@ internal object FluidCloudAudioEngine {
             registerPlaybackCallback(ctx)
             main.removeCallbacks(sessionRefreshRunnable)
             main.post(sessionRefreshRunnable)
-            scheduleNextFrame()
+            if (hasAnyVisibleTarget() && animator.needsAnimation()) {
+                scheduleNextFrame()
+            }
         }
     }
 
     private fun stopMonitoring(immediateReset: Boolean) {
+        cancelTransientStopGrace()
+        cancelPlaybackLossGrace()
         if (monitoring) {
             monitoring = false
             main.removeCallbacks(sessionRefreshRunnable)
@@ -220,6 +363,7 @@ internal object FluidCloudAudioEngine {
         }
         if (immediateReset) {
             animator.resetImmediate()
+            needsFinalDraw = false
             if (choreographerRunning) {
                 Choreographer.getInstance().removeFrameCallback(frameCallback)
                 choreographerRunning = false
@@ -227,8 +371,14 @@ internal object FluidCloudAudioEngine {
             lastFrameNanos = 0L
         } else {
             animator.clearTarget()
-            if (interactive && consumers.any { it.hasVisibleTargets() }) {
-                scheduleNextFrame()
+            needsFinalDraw = true
+            if (interactive && hasAnyVisibleTarget()) {
+                if (animator.needsAnimation()) {
+                    scheduleNextFrame()
+                } else {
+                    needsFinalDraw = false
+                    invalidateVisibleConsumers()
+                }
             }
         }
     }
@@ -239,21 +389,18 @@ internal object FluidCloudAudioEngine {
             main.post {
                 if (!monitoring || !interactive) return@post
                 if (resolved != null) {
+                    cancelPlaybackLossGrace()
                     capturing = true
                     if (resolved != currentPlayback) {
                         currentPlayback = resolved
                         audioClient?.update(resolved)
                     }
-                    scheduleNextFrame()
+                    if (hasAnyVisibleTarget() && animator.needsAnimation()) {
+                        scheduleNextFrame()
+                    }
                 } else {
                     if (capturing || currentPlayback != null) {
-                        capturing = false
-                        currentPlayback = null
-                        audioClient?.update(null)
-                        animator.clearTarget()
-                        if (consumers.any { it.hasVisibleTargets() }) {
-                            scheduleNextFrame()
-                        }
+                        schedulePlaybackLossGrace()
                     }
                 }
             }
@@ -283,8 +430,14 @@ internal object FluidCloudAudioEngine {
         }.getOrNull()?.also { resolvedModuleUid = it } ?: return null
         return AudioDynamicsClient(context, uid, wantRawBackground = false) { bands, loudness, _ ->
             if (!monitoring || !interactive || !capturing) return@AudioDynamicsClient
-            animator.setTarget(bands, loudness)
-            scheduleNextFrame()
+            if (!consumers.any { it.wantsAudioCapture() }) {
+                scheduleTransientStopGrace()
+                return@AudioDynamicsClient
+            }
+            animator.setTarget(bands, loudness, SystemClock.uptimeMillis())
+            if (hasAnyVisibleTarget() && animator.needsAnimation()) {
+                scheduleNextFrame()
+            }
         }.also { audioClient = it }
     }
 

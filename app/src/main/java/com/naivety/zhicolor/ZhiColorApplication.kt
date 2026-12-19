@@ -15,6 +15,7 @@ class ZhiColorApplication : Application() {
         super.onCreate()
         AppLanguage.initialize(this)
         com.naivety.zhicolor.bridge.BridgeSettings.sync(this)
+        runCatching { com.naivety.zhicolor.bridge.ToolsSettings.sync(this) }
         FrameworkBridge.initialize()
     }
 

@@ -335,4 +335,109 @@ class BackgroundLoudnessCalibratorTest {
             quietSpikeCheck < chorusLevel * 0.25f,
         )
     }
+
+    @Test
+    fun visualizerKickTransientDuringFiveHundredMsAveragedMeterProducesCrispBeatAccent() {
+        val versePcm = makePcm(bassAmp = 0.14, midAmp = 0.30)
+        val kickPcm = makePcm(bassAmp = 0.50, midAmp = 0.15)
+        val (verseCap, _) = simulatedNormalizedCapture(versePcm)
+        val (kickCap, _) = simulatedNormalizedCapture(kickPcm)
+        val calibrator = BackgroundLoudnessCalibrator()
+        val policy = BackgroundMotionPolicy()
+        var now = 0L
+
+        var verseLevel = 0f
+        var verseScale = 1f
+        repeat(30) {
+            now += 50_000_000L
+            val frame = calibrator.calibrate(
+                rawFrame = verseCap.backgroundAudio,
+                capturedRms = verseCap.rms,
+                rawRms = 0.045f,
+                rawPeak = 0.08f,
+                elapsedSeconds = 0.05f,
+                outputVolume = 60,
+                streamVolumeDb = -20f,
+                capturedAtNanos = now,
+            )
+            verseLevel = frame.level
+            verseScale = geometryScale(policy.update(frame, 0.05f, now))
+        }
+
+        var kickLevel = 0f
+        var kickScale = 1f
+        repeat(2) {
+            now += 50_000_000L
+            val frame = calibrator.calibrate(
+                rawFrame = kickCap.backgroundAudio,
+                capturedRms = kickCap.rms,
+                rawRms = 0.048f,
+                rawPeak = 0.17f,
+                elapsedSeconds = 0.05f,
+                outputVolume = 60,
+                streamVolumeDb = -20f,
+                capturedAtNanos = now,
+            )
+            kickLevel = maxOf(kickLevel, frame.level)
+            kickScale = maxOf(kickScale, geometryScale(policy.update(frame, 0.05f, now)))
+        }
+
+        var postKickScale = 1f
+        repeat(20) {
+            now += 50_000_000L
+            val frame = calibrator.calibrate(
+                rawFrame = verseCap.backgroundAudio,
+                capturedRms = verseCap.rms,
+                rawRms = 0.045f,
+                rawPeak = 0.08f,
+                elapsedSeconds = 0.05f,
+                outputVolume = 60,
+                streamVolumeDb = -20f,
+                capturedAtNanos = now,
+            )
+            postKickScale = geometryScale(policy.update(frame, 0.05f, now))
+        }
+
+        assertTrue("kick level ($kickLevel) must recover above averaged verse level ($verseLevel)", kickLevel > verseLevel * 1.4f)
+        assertTrue("kick scale ($kickScale) must pulse clearly above verse ($verseScale)", kickScale > verseScale + 0.08f)
+        assertTrue("post-kick scale ($postKickScale) must recover below kick peak ($kickScale)", postKickScale < kickScale - 0.05f)
+    }
+
+    @Test
+    fun volumeChangeNeverTriggersTransientBeatBoost() {
+        val pcm = makePcm(bassAmp = 0.25, midAmp = 0.15)
+        val (cap, _) = simulatedNormalizedCapture(pcm)
+        val calibrator = BackgroundLoudnessCalibrator()
+        var now = 0L
+
+        var beforeLevel = 0f
+        repeat(20) {
+            now += 50_000_000L
+            beforeLevel = calibrator.calibrate(
+                rawFrame = cap.backgroundAudio,
+                capturedRms = cap.rms,
+                rawRms = 0.02f,
+                rawPeak = 0.04f,
+                elapsedSeconds = 0.05f,
+                outputVolume = 40,
+                streamVolumeDb = -30f,
+                capturedAtNanos = now,
+            ).level
+        }
+
+        val scaleRatio = 10.0.pow((-12.0 - (-30.0)) / 20.0).toFloat()
+        now += 50_000_000L
+        val afterLevel = calibrator.calibrate(
+            rawFrame = cap.backgroundAudio,
+            capturedRms = cap.rms,
+            rawRms = 0.02f * scaleRatio,
+            rawPeak = 0.04f * scaleRatio,
+            elapsedSeconds = 0.05f,
+            outputVolume = 110,
+            streamVolumeDb = -12f,
+            capturedAtNanos = now,
+        ).level
+
+        assertEquals(beforeLevel, afterLevel, beforeLevel * 0.15f)
+    }
 }

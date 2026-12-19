@@ -66,14 +66,15 @@ object FluidCloudAudioAnimationHook {
             enabled && viewEntries.entries.any { (view, entry) ->
                 entry.isVoiceprint &&
                     entry.nativePlaying &&
-                    view.isAttachedToWindow &&
-                    view.isShown &&
-                    view.windowVisibility == View.VISIBLE
+                    FluidCloudAudioEngine.isViewEffectivelyVisible(view)
             }
         }
 
-        override fun hasVisibleTargets(): Boolean =
-            enabled && snapshotActiveVoiceprintViews().isNotEmpty()
+        override fun hasVisibleTargets(): Boolean = enabled && synchronized(viewEntries) {
+            viewEntries.entries.any { (view, entry) ->
+                entry.isVoiceprint && FluidCloudAudioEngine.isViewEffectivelyVisible(view)
+            }
+        }
 
         override fun invalidateTargets() {
             if (!enabled) return
@@ -340,6 +341,12 @@ object FluidCloudAudioAnimationHook {
                         }
                     } else null
 
+                    if (view != null && entry != null && isVoiceprint && enabled
+                        && Looper.myLooper() == Looper.getMainLooper()) {
+                        FluidCloudAudioEngine.updateContext(view.context)
+                        setViewSuppressed(view, entry, suppress = true)
+                    }
+
                     val result = chain.proceed()
 
                     if (view != null && entry != null) {
@@ -557,7 +564,7 @@ object FluidCloudAudioAnimationHook {
     private fun snapshotActiveVoiceprintViews(): List<View> = synchronized(viewEntries) {
         viewEntries.entries.mapNotNull { (view, entry) ->
             view.takeIf {
-                entry.isVoiceprint && it.isAttachedToWindow && it.isShown && it.windowVisibility == View.VISIBLE
+                entry.isVoiceprint && FluidCloudAudioEngine.isViewEffectivelyVisible(it)
             }
         }
     }

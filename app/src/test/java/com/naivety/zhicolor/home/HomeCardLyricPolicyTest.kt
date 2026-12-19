@@ -281,6 +281,51 @@ class HomeCardLyricPolicyTest {
     }
 
     @Test
+    fun cardBridgePlacesIntroWaitingDotsAtIndexZeroBeforeProductionCredits() {
+        val creditLyricist = RichLyricLine(
+            begin = 0L,
+            end = 1000L,
+            text = "作词 : 林夕",
+        )
+        val creditComposer = RichLyricLine(
+            begin = 1500L,
+            end = 3000L,
+            text = "作曲 : 陈辉阳",
+        )
+        val line1 = RichLyricLine(
+            begin = 14000L,
+            end = 18000L,
+            text = "First sung line",
+            words = listOf(LyricWord(begin = 14000L, end = 18000L, text = "First sung line")),
+        )
+        val song = Song(
+            id = "test-intro-dots-before-credits",
+            name = "Test Song",
+            artist = "Tester",
+            lyrics = listOf(creditLyricist, creditComposer, line1),
+        )
+        val encoded = LyriconPayloadEncoder.encode(song, "com.apple.android.music")!!
+        val assembled = HomeCardLyricBridge.assembleCardModel(
+            encoded,
+            false,
+            false,
+            false,
+            true,
+        )
+        val model = assembled.model!!
+        val rows = assembled.rows
+        assertEquals(4, rows.size)
+        assertTrue(rows[0].isWaitingDots)
+        assertEquals(0L, rows[0].timeMillis)
+        assertEquals(14000L, rows[0].endTimeMillis)
+        assertEquals("作词 : 林夕", rows[1].text)
+        assertEquals("作曲 : 陈辉阳", rows[2].text)
+        assertEquals("First sung line", rows[3].text)
+        assertSame(rows[0], model.officialLines[0])
+        assertEquals(0, HomeCardLyricBridge.resolveFocusAnchorIndex(model, 2000L))
+    }
+
+    @Test
     fun inAppDrawFrameMatchesLockscreenForPreSingAndDuetAlignment() {
         val w1 = WordLine(
             2000L,
@@ -537,6 +582,12 @@ class HomeCardLyricPolicyTest {
         assertEquals(1f, end.emergingAlpha, 1e-4f)
         assertEquals(0f, end.exitingScale, 1e-4f)
         assertEquals(0f, end.exitingAlpha, 1e-4f)
+
+        val overshoot = HomeCardPolicy.computeSkipRelayState(1.073f)
+        assertTrue(overshoot.advancingOffsetNorm > end.advancingOffsetNorm)
+        assertTrue(overshoot.emergingOffsetNorm > end.emergingOffsetNorm)
+        assertEquals(1f, overshoot.emergingScale, 1e-4f)
+        assertEquals(1f, overshoot.emergingAlpha, 1e-4f)
     }
 
     @Test

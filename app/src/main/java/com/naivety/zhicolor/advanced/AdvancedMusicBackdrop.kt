@@ -68,6 +68,7 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     private var prepareRetryCount = 0
     private var lastGlowColor = 0
     private var lastGlowSampledAtMs = 0L
+    private var glowArtworkChangedAtMs = 0L
     private var glowSampleSource: Bitmap? = null
     private var lastLyricsLuminance = -1f
     private var lastCardLuminance = -1f
@@ -270,6 +271,7 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
                         if (sourceArtwork !== bitmap) {
                             sourceArtwork = bitmap
                             image = bitmap.asImageBitmap()
+                            glowArtworkChangedAtMs = if (lastGlowColor != 0) SystemClock.uptimeMillis() else 0L
                             pending.getAndSet(null)?.bitmap?.let { renderer?.recycleFrame(it) }
                         }
                         sourceTrack = track
@@ -309,8 +311,18 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
 
         val now = SystemClock.uptimeMillis()
         val glowArtworkChanged = glowSampleSource !== sourceArtwork
+        if (glowArtworkChanged && lastGlowColor != 0) {
+            glowSampleSource = sourceArtwork
+            glowArtworkChangedAtMs = now
+        }
         val lumArtworkChanged = luminanceSampleSource !== sourceArtwork
-        val needGlow = glowCb != null && (glowArtworkChanged || lastGlowColor == 0 || now - lastGlowSampledAtMs >= 450L)
+        val inTrackWave = glowArtworkChangedAtMs > 0L && now - glowArtworkChangedAtMs <= 1650L
+        val glowIntervalMs = if (inTrackWave) 160L else 450L
+        val needGlow = glowCb != null && (
+            lastGlowColor == 0
+                || (inTrackWave && now - glowArtworkChangedAtMs >= 180L && now - lastGlowSampledAtMs >= glowIntervalMs)
+                || (!inTrackWave && now - lastGlowSampledAtMs >= glowIntervalMs)
+        )
         val needLum = lumCb != null && (lumArtworkChanged || lastLyricsLuminance < 0f || now - lastLuminanceSampledAtMs >= 240L)
         if (!needGlow && !needLum) return
 
@@ -326,17 +338,17 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
         }
 
         if (needGlow) {
-            val cb = glowCb!!
+            val cb = glowCb
+            val immediate = lastGlowColor == 0
             glowSampleSource = sourceArtwork
             lastGlowSampledAtMs = now
             val extracted = AppleBackdropGlowColorPolicy.extractGlowColor(glowSamples, cols, rows)
             if (extracted != 0) {
-                val immediate = glowArtworkChanged || lastGlowColor == 0
                 if (immediate || AppleBackdropGlowColorPolicy.isSignificantColorChange(lastGlowColor, extracted)) {
                     val blended = if (immediate) {
                         extracted
                     } else {
-                        val candidate = AppleBackdropGlowColorPolicy.blendGlowColor(lastGlowColor, extracted, 0.50f)
+                        val candidate = AppleBackdropGlowColorPolicy.blendGlowColor(lastGlowColor, extracted, 0.38f)
                         if (candidate == lastGlowColor) extracted else candidate
                     }
                     lastGlowColor = blended
@@ -365,6 +377,7 @@ class AdvancedMusicBackdrop(hostContext: Context, private val moduleContext: Con
     private fun clearBackdropMetrics() {
         glowSampleSource = null
         lastGlowSampledAtMs = 0L
+        glowArtworkChangedAtMs = 0L
         if (lastGlowColor != 0) {
             lastGlowColor = 0
             glowColorCallback?.accept(0)

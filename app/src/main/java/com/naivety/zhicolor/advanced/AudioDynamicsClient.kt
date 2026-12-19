@@ -104,9 +104,17 @@ internal class AudioDynamicsClient(
     fun update(next: PlaybackCaptureRequest?) {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (released || request == next) return
+        val previous = request
+        val sameCaptureStream = previous != null &&
+            next != null &&
+            previous.sessionId == next.sessionId &&
+            previous.route == next.route &&
+            previous.playerPackage == next.playerPackage
         request = next
         generation++
-        silence()
+        if (!sameCaptureStream) {
+            silence()
+        }
         if (next == null || next.sessionId <= 0) {
             request = null
             disconnect()

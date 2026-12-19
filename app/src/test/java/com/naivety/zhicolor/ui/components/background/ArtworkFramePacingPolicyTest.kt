@@ -35,6 +35,22 @@ class ArtworkFramePacingPolicyTest {
         assertTrue(ArtworkFramePacingPolicy.shouldContinue(playing = true, reducedMotion = false, transition = 1f))
         assertTrue(ArtworkFramePacingPolicy.shouldContinue(playing = false, reducedMotion = false, transition = 0.4f))
         assertFalse(ArtworkFramePacingPolicy.shouldContinue(playing = false, reducedMotion = false, transition = 1f))
+        assertTrue(
+            ArtworkFramePacingPolicy.shouldContinue(
+                playing = false,
+                reducedMotion = false,
+                transition = 1f,
+                audioEnergyActive = true,
+            ),
+        )
+        assertFalse(
+            ArtworkFramePacingPolicy.shouldContinue(
+                playing = false,
+                reducedMotion = true,
+                transition = 1f,
+                audioEnergyActive = true,
+            ),
+        )
         assertFalse(ArtworkFramePacingPolicy.shouldContinue(playing = true, reducedMotion = true, transition = 1f))
         assertTrue(ArtworkFramePacingPolicy.shouldContinue(playing = false, reducedMotion = true, transition = 0.2f))
     }

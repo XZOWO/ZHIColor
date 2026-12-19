@@ -199,6 +199,7 @@ internal object HomeRepository {
                 if (songChanged) {
                     playbackCoordinator.onLyricTrackChanged()
                     seekSync.cancel()
+                    knownCoverHash = 0L
                     trackChangedAtMs = now
                     lyricPositionMs = 0L
                     lyricPositionAtMs = now
@@ -547,7 +548,7 @@ internal object HomeRepository {
         } else {
             playbackCoordinator.preferredPackageForRequest(now)
         }
-        val coverHash = if (playbackState.value.cover != null) knownCoverHash else 0L
+        val coverHash = if (!awaitingFirstForegroundSnapshot && playbackState.value.cover != null) knownCoverHash else 0L
         val intent = Intent(action).setPackage(MediaContract.SYSTEM_UI)
             .putExtra(MediaContract.CALLBACK, cb)
             .putExtra(MediaContract.NONCE, id)
@@ -613,6 +614,11 @@ internal object HomeRepository {
         ) {
             plainLyricState.value = null
         }
+        val resolvedTitle = resolvedTrack.title
+        val resolvedArtist = resolvedTrack.artist
+        val samePackageAsOld = old.mediaAvailable && !old.playerPackage.isNullOrBlank() && old.playerPackage == pkg
+        val titleChangedInSnapshot = resolvedTitle != old.title || resolvedArtist != old.artist
+        val isSameTrack = samePackageAsOld && !titleChangedInSnapshot
         val resolvedCover = MediaCoverCachePolicy.resolveIncomingCover(
             previous = old.cover,
             previousHash = knownCoverHash,
@@ -620,16 +626,12 @@ internal object HomeRepository {
             incomingHash = incomingHash,
             coverUnchanged = coverUnchanged,
             presence = presence,
+            clearStaleOnTrackChange = wasAwaitingForegroundSync && titleChangedInSnapshot,
         )
         knownCoverHash = resolvedCover.coverHash
         val songDuration = song?.duration?.takeIf { it > 0L } ?: 0L
         val rawPos = intent.getLongExtra(MediaContract.POSITION, 0L).coerceAtLeast(0L)
         val rawPosUpdatedAt = intent.getLongExtra(MediaContract.POSITION_UPDATED_AT, 0L)
-        val resolvedTitle = resolvedTrack.title
-        val resolvedArtist = resolvedTrack.artist
-        val samePackageAsOld = old.mediaAvailable && !old.playerPackage.isNullOrBlank() && old.playerPackage == pkg
-        val titleChangedInSnapshot = resolvedTitle != old.title || resolvedArtist != old.artist
-        val isSameTrack = samePackageAsOld && !titleChangedInSnapshot
         if (titleChangedInSnapshot && !wasAwaitingForegroundSync && samePackageAsOld && (now - trackChangedAtMs) > 200L) {
             trackChangedAtMs = now
         }

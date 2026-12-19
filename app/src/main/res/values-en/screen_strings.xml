@@ -67,6 +67,9 @@
     <string name="scr_unknown_artist">Unknown artist</string>
     <string name="scr_restarting">Restarting…</string>
     <string name="scr_restart_scope">Restart scope</string>
+    <string name="scr_select_all">Select all</string>
+    <string name="scr_deselect_all">Clear</string>
+    <string name="scr_restart_action">Restart</string>
     <string name="scr_restart_failed">Could not restart scope. Try again later.</string>
     <string name="scr_root_required">Root access was not granted. Allow ZHIColor in your Root manager and try again.</string>
     <string name="scr_framework_required">Enable ZHIColor in LSPosed, then reopen the app.</string>
@@ -90,4 +93,14 @@
     <string name="scr_system_media_whitelist">System media whitelist</string>
     <string name="scr_aod_media_support">AOD media support</string>
     <string name="scr_empty_title_fallback">Show title when blank</string>
+    <string name="scr_per_app_alignment">Per-app alignment</string>
+    <string name="scr_lockscreen_lyric_entrance">Lockscreen lyric entrance</string>
+    <string name="scr_immersive_lyrics">Immersive lyrics</string>
+    <string name="scr_immersive_hide_bottom_shortcuts">Hide bottom shortcuts</string>
+    <string name="scr_immersive_hide_notification_capsule">Hide bottom notifications in immersive</string>
+    <string name="scr_lockscreen_bottom_notification_text">Single-line bottom notifications</string>
+    <string name="scr_lockscreen_bottom_notification_app_icons">Show notification app icons</string>
+    <string name="scr_immersive_idle_delay">Wait time</string>
+    <string name="scr_immersive_reveal_track">Show controls on track change</string>
+    <string name="scr_immersive_reveal_screen_off_track">Show controls after screen-off track change</string>
 </resources>

@@ -6,13 +6,19 @@ import io.github.libxposed.api.XposedInterface;
 
 /** Runtime gate and exclusive Lyricon input boundary; renderer algorithms stay in the upstream core. */
 public final class ZhiBridgeRuntime {
-    public interface Input { String payload(MediaMetadata metadata,String packageName); boolean hasPayload(String packageName); default void onSettingsChanged(){} }
+    public interface Input {
+        String payload(MediaMetadata metadata, String packageName);
+        boolean hasPayload(String packageName);
+        String currentLyricInfo(String packageName);
+        default void onSettingsChanged(){}
+    }
     private static volatile Input input;
     private static volatile Context context;
     private static volatile boolean enabled;
     private static volatile boolean systemMediaWhitelist;
     private static volatile boolean aodMediaSupport;
     private static volatile boolean emptyTitleFallback;
+    private static volatile boolean lockscreenLyricEntrance;
     private static volatile Set<String> packages=Collections.emptySet();
     private static volatile String currentPackage="";
     private static volatile boolean started;
@@ -25,17 +31,35 @@ public final class ZhiBridgeRuntime {
     private static final Map<MediaMetadata,String> originalLyrics=Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View,ViewState> views=Collections.synchronizedMap(new WeakHashMap<>());
     private static final ExecutorService worker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"ZHIColor-config");t.setDaemon(true);return t;});
+    private static volatile Handler mainHandler;
+    private static volatile long configRevision;
+    private static Handler mainHandler(){Handler h=mainHandler;if(h==null){h=new Handler(Looper.getMainLooper());mainHandler=h;}return h;}
+    static long configRevision(){return configRevision;}
     public static void setInput(Input value){input=value;if(value==null)lyricHandoff.reset();}
-    public static void setCurrentPackage(String value){String next=value==null?"":value;if(!next.equals(currentPackage)){currentPackage=next;lyricHandoff.reset();new Handler(Looper.getMainLooper()).post(()->{if(!active())restoreViews();lyricsChanged();});}}
+    public static void setCurrentPackage(String value){String next=value==null?"":value;if(!next.equals(currentPackage)){currentPackage=next;lyricHandoff.reset();mainHandler().post(()->{if(!active())restoreViews();lyricsChanged();});}}
     public static boolean enabledFor(String pkg){return enabled&&packages.contains(pkg);}
+    static String currentPackage(){return currentPackage;}
     public static boolean isPlayerSelected(String pkg){return pkg!=null&&packages.contains(pkg);}
     public static boolean isCurrentPlayerPackage(String pkg){return pkg!=null&&!pkg.isEmpty()&&pkg.equals(currentPackage)&&enabledFor(pkg);}
     public static boolean enabled(){return enabled;}
     public static boolean systemMediaWhitelistEnabled(){return systemMediaWhitelist;}
     public static boolean aodMediaSupportEnabled(){return aodMediaSupport;}
     public static boolean emptyTitleFallbackEnabled(){return emptyTitleFallback;}
+    public static boolean lockscreenLyricEntranceEnabled(){return lockscreenLyricEntrance;}
     public static Set<String> packages(){return new LinkedHashSet<>(packages);}
     public static boolean hasCurrentPayload(){Input i=input;String pkg=currentPackage;return enabledFor(pkg)&&i!=null&&i.hasPayload(pkg);}
+    // Resolve a missed native delivery only for the song carried by this card.
+    static String currentTrackLyrics(String pkg, String key) {
+        Input source = input;
+        if (source == null || !isCurrentPlayerPackage(pkg)) return null;
+        LyricInfoContract.Payload payload = LyricInfoContract.parse(source.currentLyricInfo(pkg));
+        if (!LyricSourcePolicy.accepts(payload)
+                || !TrackIdentity.matchesHintKey(key, TrackIdentity.buildKey(payload.songName, payload.artist))) {
+            return null;
+        }
+        return payload.lyric;
+    }
+
     public static boolean active(){
         String pkg=currentPackage;Input i=input;long now=SystemClock.elapsedRealtime();
         boolean result=lyricHandoff.active(pkg,enabledFor(pkg)&&i!=null,i!=null&&i.hasPayload(pkg),now);
@@ -53,14 +77,14 @@ public final class ZhiBridgeRuntime {
     private static synchronized void scheduleHandoffRefresh(String pkg,long deadline,long now){
         if(deadline<=now||(deadline==scheduledHandoffDeadline&&pkg.equals(scheduledHandoffPackage)))return;
         scheduledHandoffDeadline=deadline;scheduledHandoffPackage=pkg;
-        new Handler(Looper.getMainLooper()).postDelayed(()->{
+        mainHandler().postDelayed(()->{
             if(!pkg.equals(currentPackage)||!lyricHandoff.matchesDeadline(pkg,deadline))return;
             lyricsChanged();
         },Math.max(1L,deadline-now));
     }
     public static synchronized void attach(Context c){
         if(c==null||started)return;started=true;context=c.getApplicationContext()==null?c:c.getApplicationContext();
-        Handler handler=new Handler(Looper.getMainLooper());
+        Handler handler=mainHandler();
         worker.execute(()->{try{Bundle cached=BridgeSettings.cachedSnapshot(context);if(cached!=null)applyConfig(context,cached,"cache");}catch(Throwable error){android.util.Log.w("ZHIColorDelivery","cached settings unavailable",error);}});
         handler.post(ZhiBridgeRuntime::refresh);
         handler.postDelayed(ZhiBridgeRuntime::refresh,1500);
@@ -86,7 +110,7 @@ public final class ZhiBridgeRuntime {
     }catch(Throwable error){
         android.util.Log.w("ZHIColorDelivery","settings snapshot failed; cached="+snapshotLoaded,error);
         int attempt=++configFailures;
-        if(attempt<=5)new Handler(Looper.getMainLooper()).postDelayed(ZhiBridgeRuntime::refresh,Math.min(1000L<<attempt,30000L));
+        if(attempt<=5)mainHandler().postDelayed(ZhiBridgeRuntime::refresh,Math.min(1000L<<attempt,30000L));
     }});}
     private static void applyConfig(Context c,Bundle snapshot,String source){
         // Both content styles share the provider and native media-session contract.
@@ -96,6 +120,7 @@ public final class ZhiBridgeRuntime {
         boolean nextSystemMediaWhitelist=controls==null||controls.getBoolean(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,true);
         boolean nextAodMediaSupport=controls==null||controls.getBoolean(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,true);
         boolean nextEmptyTitleFallback=controls==null||controls.getBoolean(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,true);
+        boolean nextLockscreenLyricEntrance=controls==null||controls.getBoolean(LyricAppearanceSettings.LOCKSCREEN_LYRIC_ENTRANCE,true);
         Bundle main=snapshot.getBundle("main");int hash=Objects.hash(next,allowed,stableHash(main),
                 stableHash(snapshot.getBundle("debug")),stableHash(controls));
         boolean explicitTranslationReset=snapshot.getBoolean(LyricUiSettings.EXTRA_CLEAR_TRANSLATION_OVERRIDES,false)
@@ -106,12 +131,13 @@ public final class ZhiBridgeRuntime {
             systemMediaWhitelist=nextSystemMediaWhitelist;
             aodMediaSupport=nextAodMediaSupport;
             emptyTitleFallback=nextEmptyTitleFallback;
-            packages=Collections.unmodifiableSet(allowed);snapshotHash=hash;snapshotLoaded=true;
-            new Handler(Looper.getMainLooper()).post(()->{Input observer=input;if(observer!=null)observer.onSettingsChanged();if(!next||!active())restoreViews();SystemUiMetadataPublisher.requestRefresh();android.util.Log.i("ZHIColorDelivery","settings applied enabled="+next+" players="+allowed.size()+" source="+source);LockscreenLyricsModule m=LockscreenLyricsModule.zhiInstance;if(m!=null)m.refreshFromZhiRuntime(next);});}
+            lockscreenLyricEntrance=nextLockscreenLyricEntrance;
+            packages=Collections.unmodifiableSet(allowed);snapshotHash=hash;snapshotLoaded=true;configRevision++;
+            mainHandler().post(()->{Input observer=input;if(observer!=null)observer.onSettingsChanged();if(!next||!active())restoreViews();SystemUiMetadataPublisher.requestRefresh();android.util.Log.i("ZHIColorDelivery","settings applied enabled="+next+" players="+allowed.size()+" source="+source);LockscreenLyricsModule m=LockscreenLyricsModule.zhiInstance;if(m!=null)m.refreshFromZhiRuntime(next);});}
     }
 
     static void setStateForTesting(boolean nextEnabled, Set<String> nextPackages) {
-        setStateForTesting(nextEnabled, nextEnabled, nextEnabled, nextEnabled, nextPackages);
+        setStateForTesting(nextEnabled, nextEnabled, nextEnabled, nextEnabled, nextEnabled, nextPackages);
     }
 
     static void setStateForTesting(
@@ -120,19 +146,43 @@ public final class ZhiBridgeRuntime {
             boolean nextAodMediaSupport,
             boolean nextEmptyTitleFallback,
             Set<String> nextPackages) {
+        setStateForTesting(
+                nextEnabled,
+                nextSystemMediaWhitelist,
+                nextAodMediaSupport,
+                nextEmptyTitleFallback,
+                nextEnabled,
+                nextPackages);
+    }
+
+    static void setStateForTesting(
+            boolean nextEnabled,
+            boolean nextSystemMediaWhitelist,
+            boolean nextAodMediaSupport,
+            boolean nextEmptyTitleFallback,
+            boolean nextLockscreenLyricEntrance,
+            Set<String> nextPackages) {
         enabled = nextEnabled;
         systemMediaWhitelist = nextSystemMediaWhitelist;
         aodMediaSupport = nextAodMediaSupport;
         emptyTitleFallback = nextEmptyTitleFallback;
+        lockscreenLyricEntrance = nextLockscreenLyricEntrance;
         packages = nextPackages == null ? Collections.emptySet() : Collections.unmodifiableSet(new LinkedHashSet<>(nextPackages));
     }
     private static int stableHash(Bundle b){if(b==null)return 0;int h=1;List<String> keys=new ArrayList<>(b.keySet());Collections.sort(keys);for(String key:keys){Object value=b.get(key);h=31*h+Objects.hash(key,value instanceof Bundle?stableHash((Bundle)value):value);}return h;}
+    public static void onPlayerTrackChanged(String pkg, String title, String artist) {
+        LockscreenLyricsModule module = LockscreenLyricsModule.zhiInstance;
+        if (module != null && isCurrentPlayerPackage(pkg)) {
+            module.onPlayerTrackChanged(pkg, title, artist);
+        }
+    }
+
     public static void lyricsChanged(){
         // Capture a source gap before metadata publication re-enters the guarded native loader.
         active();
         SystemUiMetadataPublisher.requestRefresh();
         LockscreenLyricsModule m=LockscreenLyricsModule.zhiInstance;
-        new Handler(Looper.getMainLooper()).post(()->{if(!active())restoreViews();if(m!=null)m.refreshFromZhiRuntime(enabled);});
+        mainHandler().post(()->{if(!active())restoreViews();if(m!=null)m.refreshLyricsFromZhiRuntime(enabled);});
     }
     public static String decorate(MediaMetadata metadata,String pkg){
         if(metadata==null)return null;

@@ -44,14 +44,15 @@ public class ArtworkSurfaceHandoverTest {
         assertFalse(hold.permits());
     }
 
-    @Test public void onlyASettledPauseOnTheSameHostMayFadeBackToStatic() {
+    @Test public void onlyASettledPauseOnTheSameHostMayFreezePausedFrame() {
+        assertTrue(ArtworkSurfaceHandover.mayFreezePaused(LARGE, LARGE, "paused", true));
         assertTrue(ArtworkSurfaceHandover.mayFadeToStatic(LARGE, LARGE, "paused", true));
-        assertFalse(ArtworkSurfaceHandover.mayFadeToStatic(LARGE, LARGE, "paused", false));
-        assertFalse(ArtworkSurfaceHandover.mayFadeToStatic(LARGE, CARD, "paused", true));
-        assertFalse(ArtworkSurfaceHandover.mayFadeToStatic(LARGE, null, "paused", true));
+        assertFalse(ArtworkSurfaceHandover.mayFreezePaused(LARGE, LARGE, "paused", false));
+        assertFalse(ArtworkSurfaceHandover.mayFreezePaused(LARGE, CARD, "paused", true));
+        assertFalse(ArtworkSurfaceHandover.mayFreezePaused(LARGE, null, "paused", true));
         for (String reason : new String[] {"eligible", "screen_off", "display_off", "keyguard_open",
                 "bridge_off", "detached", "binding_not_ready", "geometry_transition", "native_transition"}) {
-            assertFalse(reason, ArtworkSurfaceHandover.mayFadeToStatic(LARGE, LARGE, reason, true));
+            assertFalse(reason, ArtworkSurfaceHandover.mayFreezePaused(LARGE, LARGE, reason, true));
         }
     }
 
@@ -62,18 +63,18 @@ public class ArtworkSurfaceHandoverTest {
                 new ArtworkRequestStamp(3, 1, 2, 2, 1, 1, 1, 1),
                 new ArtworkRequestStamp(3, 2, 1, 2, 1, 1, 1, 1),
                 new ArtworkRequestStamp(3, 1, 1, 2, 1, 1, 1, 2)}) {
-            assertFalse(ArtworkSurfaceHandover.mayFadeToStatic(LARGE, changed, "paused", true));
+            assertFalse(ArtworkSurfaceHandover.mayFreezePaused(LARGE, changed, "paused", true));
         }
     }
 
-    @Test public void revokedFadeLeaseCannotReviveAfterRapidSongChanges() {
+    @Test public void revokedPauseLeaseCannotReviveAfterRapidSongChanges() {
         ArtworkRequestStamp[] live = { LARGE };
-        ArtworkRenderGuard fade = new ArtworkRenderGuard(LARGE, () -> live[0],
-                () -> ArtworkSurfaceHandover.mayFadeToStatic(LARGE, live[0], "paused", true));
-        assertTrue(fade.permits());
+        ArtworkRenderGuard frozen = new ArtworkRenderGuard(LARGE, () -> live[0],
+                () -> ArtworkSurfaceHandover.mayFreezePaused(LARGE, live[0], "paused", true));
+        assertTrue(frozen.permits());
         live[0] = new ArtworkRequestStamp(3, 1, 1, 2, 1, 2, 1, 1);
-        assertFalse(fade.permits());
+        assertFalse(frozen.permits());
         live[0] = LARGE;
-        assertFalse(fade.permits());
+        assertFalse(frozen.permits());
     }
 }

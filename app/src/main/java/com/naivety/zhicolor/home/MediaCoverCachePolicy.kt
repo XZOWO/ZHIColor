@@ -27,6 +27,7 @@ internal object MediaCoverCachePolicy {
         incomingHash: Long,
         coverUnchanged: Boolean,
         presence: MediaPresencePolicy,
+        clearStaleOnTrackChange: Boolean = false,
     ): CoverResolution {
         if (coverUnchanged && previous != null && incomingHash != 0L && incomingHash == previousHash) {
             return CoverResolution(previous, previousHash)
@@ -35,6 +36,9 @@ internal object MediaCoverCachePolicy {
             val resolved = presence.artwork(previous, incomingBytes)
             val hash = if (incomingHash != 0L) incomingHash else hashBytes(resolved)
             return CoverResolution(resolved, hash)
+        }
+        if (clearStaleOnTrackChange && !coverUnchanged) {
+            return CoverResolution(null, 0L)
         }
         val resolved = presence.artwork(previous, null)
         return if (resolved == null || coverUnchanged) {

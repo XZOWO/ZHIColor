@@ -64,6 +64,17 @@ public final class LockscreenMediaCardContrastSynchronizer {
         return targetDarkInkFraction > 0.5f;
     }
 
+    boolean hasTrackedViews() {
+        return !cardContainers.isEmpty() || !savedTextColors.isEmpty() || !tintedIcons.isEmpty();
+    }
+
+    boolean tracksView(Object view) {
+        return view != null
+                && (cardContainers.containsKey(view)
+                || savedTextColors.containsKey(view)
+                || tintedIcons.containsKey(view));
+    }
+
     /**
      * Synchronizes card foreground ink against the active lockscreen Apple backdrop luminance.
      * Immediately restores native white on AOD or when animators are disabled.

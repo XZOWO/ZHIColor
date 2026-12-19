@@ -33,6 +33,7 @@ public final class DynamicArtworkRuntime {
     @FunctionalInterface public interface AfterCall {
         void observe(Object receiver, Object[] arguments, Object result) throws Exception;
         default void before(Object receiver, Object[] arguments) throws Exception {}
+        default boolean accepts(Object receiver) { return true; }
     }
     @FunctionalInterface public interface HookInstaller {
         Runnable install(Executable target, String id, AfterCall after) throws Exception;
@@ -282,7 +283,10 @@ public final class DynamicArtworkRuntime {
                     TransitionDrawable.class.getDeclaredMethod("startTransition", int.class),
                     TransitionDrawable.class.getDeclaredMethod("reverseTransition", int.class),
                     TransitionDrawable.class.getDeclaredMethod("resetTransition")}) {
-                installed.add(hooks.install(method, "artwork-transition-" + method.getName(), new AfterCall() {
+                final String stage = method.getName();
+                final boolean isInvalidate = "invalidateSelf".equals(stage);
+                final boolean isDraw = "draw".equals(stage);
+                installed.add(hooks.install(method, "artwork-transition-" + stage, new AfterCall() {
                     private boolean owned(Object receiver) {
                         for (Host host : hosts) {
                             ImageView image = host.image.get();
@@ -291,9 +295,15 @@ public final class DynamicArtworkRuntime {
                         }
                         return false;
                     }
+                    @Override public boolean accepts(Object receiver) {
+                        if (receiver == null || receiver.getClass() != TransitionDrawable.class) return false;
+                        if (isInvalidate) return displayEnabled && reader.hasEntries();
+                        if (isDraw) return displayEnabled;
+                        return true;
+                    }
                     @Override public void before(Object receiver, Object[] args) {
                         if (!displayEnabled || android.os.Looper.myLooper() != main.getLooper()) return;
-                        if (method.getName().equals("draw") && owned(receiver)) {
+                        if (isDraw && owned(receiver)) {
                             for (Host host : hosts) {
                                 ImageView image = host.image.get();
                                 if (host.attached && host.surface == ArtworkPlaybackPolicy.Surface.IMMERSIVE

@@ -12,6 +12,11 @@
         <package android:name="io.github.proify.lyricon" />
         <package android:name="io.github.proify.lyricon.core" />
         <package android:name="com.android.systemui" />
+        <package android:name="com.android.launcher" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.oplus.uxdesign" />
+        <package android:name="com.coloros.assistantscreen" />
+        <package android:name="com.coloros.smartsidebar" />
     </queries>
     <application
         android:name=".ZhiColorApplication"

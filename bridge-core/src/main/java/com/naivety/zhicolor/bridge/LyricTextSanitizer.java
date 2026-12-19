@@ -5,10 +5,13 @@ import java.text.Normalizer;
 public final class LyricTextSanitizer {
     static final int ZERO_WIDTH_SPACE_CODE_POINT = 0x200B;
     static final int WORD_JOINER_CODE_POINT = 0x2060;
+    static final int FUNCTION_APPLICATION_CODE_POINT = 0x2061;
     static final int BYTE_ORDER_MARK_CODE_POINT = 0xFEFF;
     static final String ZERO_WIDTH_SPACE = codePointString(ZERO_WIDTH_SPACE_CODE_POINT);
     public static final String WAITING_DOTS_MARKER =
             ZERO_WIDTH_SPACE + codePointString(WORD_JOINER_CODE_POINT);
+    public static final String LOADING_DOTS_MARKER =
+            ZERO_WIDTH_SPACE + codePointString(FUNCTION_APPLICATION_CODE_POINT);
 
     private LyricTextSanitizer() {
     }
@@ -37,6 +40,7 @@ public final class LyricTextSanitizer {
     static boolean isIgnorableCharacter(char character) {
         return character == ZERO_WIDTH_SPACE_CODE_POINT
                 || character == WORD_JOINER_CODE_POINT
+                || character == FUNCTION_APPLICATION_CODE_POINT
                 || character == BYTE_ORDER_MARK_CODE_POINT;
     }
 
@@ -61,7 +65,18 @@ public final class LyricTextSanitizer {
 
     /** True when {@code value} is the standalone waiting-dots placeholder token. */
     public static boolean isWaitingDotsMarker(CharSequence value) {
-        if (value == null || value.length() < WAITING_DOTS_MARKER.length()) {
+        return isTwoCharMarker(value, ZERO_WIDTH_SPACE_CODE_POINT, WORD_JOINER_CODE_POINT);
+    }
+
+    /** True when {@code value} is the lockscreen loading-dots placeholder token. */
+    public static boolean isLoadingDotsMarker(CharSequence value) {
+        return isTwoCharMarker(
+                value, ZERO_WIDTH_SPACE_CODE_POINT, FUNCTION_APPLICATION_CODE_POINT);
+    }
+
+    private static boolean isTwoCharMarker(
+            CharSequence value, int firstCodePoint, int secondCodePoint) {
+        if (value == null || value.length() < 2) {
             return false;
         }
         int start = 0;
@@ -72,9 +87,9 @@ public final class LyricTextSanitizer {
         while (end > start && Character.isWhitespace(value.charAt(end - 1))) {
             end--;
         }
-        return end - start == WAITING_DOTS_MARKER.length()
-                && value.charAt(start) == ZERO_WIDTH_SPACE_CODE_POINT
-                && value.charAt(start + 1) == WORD_JOINER_CODE_POINT;
+        return end - start == 2
+                && value.charAt(start) == firstCodePoint
+                && value.charAt(start + 1) == secondCodePoint;
     }
 
     static String codePointString(int codePoint) {

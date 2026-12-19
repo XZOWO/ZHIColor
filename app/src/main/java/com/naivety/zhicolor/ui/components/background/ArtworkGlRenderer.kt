@@ -34,7 +34,7 @@ import kotlin.random.Random
 
 /**
  * GLES equivalent of the artwork blender, rotating artwork, Gaussian blur, and pinch pipelines.
- * Publishes the final 1/8-resolution Gaussian frame to the Compose backdrop source.
+ * Publishes the final 1/4-resolution Pinch+LUT frame to the Compose/SystemUI backdrop source.
  * All GL objects and the frame clock belong to this worker and die with the visible composable.
  */
 internal class ArtworkGlRenderer(
@@ -43,7 +43,6 @@ internal class ArtworkGlRenderer(
     initialHeight: Int,
     private val density: Float,
     private val artworkBlend: Boolean = false,
-    private val postBlurDp: Float = POST_SIGMA_DP,
     private val initialRunning: Boolean = true,
     private val onFrame: (Bitmap, ImageBitmap, Boolean) -> Unit,
 ) {
@@ -69,18 +68,21 @@ internal class ArtworkGlRenderer(
     private var ready = false
     private var width = initialWidth.coerceAtLeast(1)
     private var height = initialHeight.coerceAtLeast(1)
-    private var targetWidth = 0
-    private var targetHeight = 0
+    private var rotateWidth = 0
+    private var rotateHeight = 0
+    private var blurWidth = 0
+    private var blurHeight = 0
     private var postWidth = 0
     private var postHeight = 0
-    private var postHorizontalKernel = GaussianKernel(1f, floatArrayOf())
-    private var postVerticalKernel = GaussianKernel(1f, floatArrayOf())
+    private var useHalfFloat = false
+    private var blurHorizontalKernel = GaussianKernel(1f, floatArrayOf())
+    private var blurVerticalKernel = GaussianKernel(1f, floatArrayOf())
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private val programs = IntArray(6)
-    private val textures = IntArray(13)
-    private val framebuffers = IntArray(9)
+    private val textures = IntArray(11)
+    private val framebuffers = IntArray(7)
     private var vertexArray = 0
     private var quadBuffer = 0
     private var meshBuffer = 0
@@ -115,7 +117,6 @@ internal class ArtworkGlRenderer(
     private var renderCpuNanos = 0L
     private var delivered = false
     private val uniformLocations = HashMap<Int, MutableMap<String, Int>>()
-    private var preBlurKernel = GaussianKernel(1f, floatArrayOf())
     private val poolLock = Any()
     private val bitmapPool = ArrayDeque<Bitmap>(MAX_POOLED_FRAMES)
     private var poolWidth = 0
@@ -141,7 +142,14 @@ internal class ArtworkGlRenderer(
                     thermalThrottle = thermalThrottled,
                 )
                 nextFrameTime = max(nextFrameTime + delayMs, SystemClock.uptimeMillis() + 1L)
-                if (!released && running && input?.let { ArtworkFramePacingPolicy.shouldContinue(it.playing, it.reducedMotion, transition) } == true) {
+                if (!released && running && input?.let {
+                        ArtworkFramePacingPolicy.shouldContinue(
+                            it.playing,
+                            it.reducedMotion,
+                            transition,
+                            audioEnergyActive = low > 0.001f || mid > 0.001f || high > 0.001f,
+                        )
+                    } == true) {
                     handler.postAtTime(this, max(SystemClock.uptimeMillis() + 1L, nextFrameTime))
                 }
             } catch (failure: Exception) {
@@ -284,9 +292,9 @@ internal class ArtworkGlRenderer(
         EGL14.eglSwapInterval(display, 1)
         programs[BLEND] = program(QUAD_VERTEX, BLEND_FRAGMENT)
         programs[ROTATE] = program(ROTATION_VERTEX, ROTATION_FRAGMENT)
+        programs[DOWNSAMPLE] = program(QUAD_VERTEX, DOWNSAMPLE_FRAGMENT)
         programs[BLUR] = program(QUAD_VERTEX, BLUR_FRAGMENT)
         programs[PINCH] = program(PINCH_VERTEX, PINCH_FRAGMENT)
-        programs[POST_BLUR] = program(QUAD_VERTEX, POST_BLUR_FRAGMENT)
         programs[PRESENT] = program(QUAD_VERTEX, PRESENT_FRAGMENT)
         GLES30.glGenTextures(textures.size, textures, 0)
         GLES30.glGenFramebuffers(framebuffers.size, framebuffers, 0)
@@ -306,14 +314,16 @@ internal class ArtworkGlRenderer(
         allocateTexture(textures[BLENDED_TEXTURE], ARTWORK_SIZE, ARTWORK_SIZE)
         bindTexture(0, textures[BLENDED_TEXTURE])
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
-        attach(framebuffers[BLEND], textures[BLENDED_TEXTURE])
+        attach(framebuffers[FB_BLEND], textures[BLENDED_TEXTURE])
         hasLut = loadLut()
         check(hasLut) { "Artwork color LUT is missing or malformed" }
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_BLEND)
         check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GLES setup failed" }
+        useHalfFloat = probeHalfFloatRenderTarget()
+        check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GLES half-float probe failed" }
         registerThermalListener()
-        Log.d(TAG, "created size=${width}x$height lut=$hasLut thermal=$thermalThrottled")
+        Log.d(TAG, "created size=${width}x$height lut=$hasLut halfFloat=$useHalfFloat thermal=$thermalThrottled")
     }
 
     private fun registerThermalListener() {
@@ -373,6 +383,17 @@ internal class ArtworkGlRenderer(
             low = powers.low
             mid = powers.mid
             high = powers.high
+        } else if (low > 0.001f || mid > 0.001f || high > 0.001f) {
+            val decay = kotlin.math.exp(-dt / 0.16f)
+            low = if (low * decay < 0.001f) 0f else low * decay
+            mid = if (mid * decay < 0.001f) 0f else mid * decay
+            high = if (high * decay < 0.001f) 0f else high * decay
+            if (low == 0f && mid == 0f && high == 0f) {
+                audioMotion.reset()
+                activeAudioFramesRemaining = 0
+            } else {
+                activeAudioFramesRemaining = 1
+            }
         } else {
             activeAudioFramesRemaining = 0
         }
@@ -387,49 +408,46 @@ internal class ArtworkGlRenderer(
             lastAudioScale = currentAudioScale
         }
         rotateArtwork(state)
-        blur(framebuffers[BLUR], textures[ROTATED_TEXTURE], 1f / targetWidth, 0f)
-        blur(framebuffers[PINCH], textures[HORIZONTAL_TEXTURE], 0f, 1f / targetHeight)
+        downsampleRotated()
+        blur(framebuffers[FB_HORIZONTAL], textures[BLURRED_TEXTURE], 1f / blurWidth, 0f, blurHorizontalKernel)
+        blur(framebuffers[FB_BLURRED], textures[HORIZONTAL_TEXTURE], 0f, 1f / blurHeight, blurVerticalKernel)
         pinch(state)
-        postBlur(framebuffers[POST_HORIZONTAL], textures[PINCHED_TEXTURE],
-            1f / postWidth, 0f, postHorizontalKernel)
-        postBlur(framebuffers[POST_VERTICAL], textures[POST_HORIZONTAL_TEXTURE],
-            0f, 1f / postHeight, postVerticalKernel)
         present(state, artworkChanged)
         if (frameIndex == 0L) check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GLES first draw failed" }
     }
 
     private fun resizeTargets() {
-        val newWidth = (width / PRE_DOWNSAMPLE).coerceAtLeast(1)
-        val newHeight = (height / PRE_DOWNSAMPLE).coerceAtLeast(1)
+        val newRotateWidth = (width / ROTATE_DOWNSAMPLE).coerceAtLeast(1)
+        val newRotateHeight = (height / ROTATE_DOWNSAMPLE).coerceAtLeast(1)
+        val newBlurWidth = (newRotateWidth / 2).coerceAtLeast(1)
+        val newBlurHeight = (newRotateHeight / 2).coerceAtLeast(1)
         val newPostWidth = (width / POST_DOWNSAMPLE).coerceAtLeast(1)
         val newPostHeight = (height / POST_DOWNSAMPLE).coerceAtLeast(1)
-        if (targetWidth == newWidth && targetHeight == newHeight &&
+        if (rotateWidth == newRotateWidth && rotateHeight == newRotateHeight &&
+            blurWidth == newBlurWidth && blurHeight == newBlurHeight &&
             postWidth == newPostWidth && postHeight == newPostHeight) return
-        targetWidth = newWidth
-        targetHeight = newHeight
+        rotateWidth = newRotateWidth
+        rotateHeight = newRotateHeight
+        blurWidth = newBlurWidth
+        blurHeight = newBlurHeight
         postWidth = newPostWidth
         postHeight = newPostHeight
         if (meshWide != (width > height)) createPinchMesh()
-        allocateTexture(textures[ROTATED_TEXTURE], targetWidth, targetHeight)
-        allocateTexture(textures[HORIZONTAL_TEXTURE], targetWidth, targetHeight)
-        allocateTexture(textures[BLURRED_TEXTURE], targetWidth, targetHeight)
-        attach(framebuffers[ROTATE], textures[ROTATED_TEXTURE])
-        attach(framebuffers[BLUR], textures[HORIZONTAL_TEXTURE])
-        attach(framebuffers[PINCH], textures[BLURRED_TEXTURE])
-        // Post-deformation Gaussian has independent targets: no pass samples its own attachment.
+        allocateIntermediateTexture(textures[ROTATED_TEXTURE], rotateWidth, rotateHeight)
+        allocateIntermediateTexture(textures[HORIZONTAL_TEXTURE], blurWidth, blurHeight)
+        allocateIntermediateTexture(textures[BLURRED_TEXTURE], blurWidth, blurHeight)
+        attach(framebuffers[FB_ROTATE], textures[ROTATED_TEXTURE])
+        attach(framebuffers[FB_HORIZONTAL], textures[HORIZONTAL_TEXTURE])
+        attach(framebuffers[FB_BLURRED], textures[BLURRED_TEXTURE])
         allocateTexture(textures[PINCHED_TEXTURE], postWidth, postHeight)
-        allocateTexture(textures[POST_HORIZONTAL_TEXTURE], postWidth, postHeight)
-        allocateTexture(textures[POST_BLURRED_TEXTURE], postWidth, postHeight)
-        attach(framebuffers[POST_PINCH], textures[PINCHED_TEXTURE])
-        attach(framebuffers[POST_HORIZONTAL], textures[POST_HORIZONTAL_TEXTURE])
-        attach(framebuffers[POST_VERTICAL], textures[POST_BLURRED_TEXTURE])
+        attach(framebuffers[FB_PINCH], textures[PINCHED_TEXTURE])
         allocateTexture(textures[PRESENTED_TEXTURE], postWidth, postHeight)
         allocateTexture(textures[SNAPSHOT_TEXTURE], postWidth, postHeight)
-        attach(framebuffers[PRESENTED], textures[PRESENTED_TEXTURE])
+        attach(framebuffers[FB_PRESENTED], textures[PRESENTED_TEXTURE])
         framePixels = ByteBuffer.allocateDirect(postWidth * postHeight * 4).order(ByteOrder.nativeOrder())
         clearReadbacks()
         allocateTexture(textures[READBACK_TEXTURE], postWidth, postHeight)
-        attach(framebuffers[READBACK], textures[READBACK_TEXTURE])
+        attach(framebuffers[FB_READBACK], textures[READBACK_TEXTURE])
         for (buffer in packBuffers) {
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer)
             GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, postWidth * postHeight * 4, null, GLES30.GL_STREAM_READ)
@@ -438,21 +456,15 @@ internal class ArtworkGlRenderer(
         hasPresented = false
         waveAwaitingDistinctArtwork = false
         if (!artworkBlend) transition = 1f
-        val sigma = (if (width > height) 120f else 85f) * density / PRE_DOWNSAMPLE
-        val stride = max(1f, 3f * sigma / 32f)
-        val raw = FloatArray(32) { i -> exp(-.5f * ((i + 1) * stride).pow(2) / (sigma * sigma)) }
-        val total = 1f + 2f * raw.sum()
-        preBlurKernel = GaussianKernel(1f / total, FloatArray(64) { i ->
-            if (i % 2 == 0) (i / 2 + 1) * stride else raw[i / 2] / total
-        })
-        GLES30.glUseProgram(programs[BLUR])
-        uniform1f(programs[BLUR], "centerWeight", preBlurKernel.centerWeight)
-        GLES30.glUniform2fv(uniformLocation(programs[BLUR], "sampleTaps[0]"), 32, preBlurKernel.pairedTaps, 0)
-        // Convert dp -> display pixels -> actual target pixels independently for each axis.
-        val sigmaPixels = postBlurDp * density
-        postHorizontalKernel = gaussianKernel(sigmaPixels * postWidth / width)
-        postVerticalKernel = gaussianKernel(sigmaPixels * postHeight / height)
-        Log.d(TAG, "postGaussian sigmaDp=$postBlurDp size=${postWidth}x$postHeight taps=${postHorizontalKernel.tapCount}/${postVerticalKernel.tapCount}")
+        val blurSigmaPixels = blurRadiusDp(width > height) * density
+        blurHorizontalKernel = gaussianKernel(blurSigmaPixels * blurWidth / width)
+        blurVerticalKernel = gaussianKernel(blurSigmaPixels * blurHeight / height)
+        Log.d(
+            TAG,
+            "blurGaussian rotate=${rotateWidth}x$rotateHeight blur=${blurWidth}x$blurHeight " +
+                "post=${postWidth}x$postHeight halfFloat=$useHalfFloat " +
+                "taps=${blurHorizontalKernel.tapCount}/${blurVerticalKernel.tapCount}",
+        )
     }
 
     private fun uploadArtwork(artwork: ImageBitmap, artworkChanged: Boolean, restartTransition: Boolean) {
@@ -467,7 +479,7 @@ internal class ArtworkGlRenderer(
             // Blend sources before deformation. Copying the current blend also preserves
             // continuity when another artwork arrives before this transition finishes.
             if (uploadedArtwork != null && hasPresented) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[BLEND])
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_BLEND])
                 bindTexture(0, textures[PREVIOUS_TEXTURE])
                 GLES30.glCopyTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA,
                     0, 0, ARTWORK_SIZE, ARTWORK_SIZE, 0)
@@ -487,7 +499,7 @@ internal class ArtworkGlRenderer(
             )
             if (restartTransition && uploadedArtwork != null && hasPresented && running) {
                 // Save the visible composite, including an interrupted wave, before replacing the source.
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[PRESENTED])
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_PRESENTED])
                 bindTexture(0, textures[SNAPSHOT_TEXTURE])
                 GLES30.glCopyTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 0, 0,
                     postWidth, postHeight, 0)
@@ -508,7 +520,7 @@ internal class ArtworkGlRenderer(
     }
 
     private fun blendArtwork(amount: Float = 1f) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[BLEND])
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_BLEND])
         GLES30.glViewport(0, 0, ARTWORK_SIZE, ARTWORK_SIZE)
         val program = programs[BLEND]
         GLES30.glUseProgram(program)
@@ -524,9 +536,9 @@ internal class ArtworkGlRenderer(
     }
 
     private fun rotateArtwork(state: Input) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[ROTATE])
-        GLES30.glViewport(0, 0, targetWidth, targetHeight)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_ROTATE])
+        GLES30.glViewport(0, 0, rotateWidth, rotateHeight)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         val program = programs[ROTATE]
         GLES30.glUseProgram(program)
@@ -537,24 +549,44 @@ internal class ArtworkGlRenderer(
         uniform1f(program, "audioScale", 1f + .33f * (low * .9f + mid * .1f).pow(2))
         uniform1f(program, "contrast", 1f + .076f * low)
         uniform1f(program, "saturation", (if (width > height) 2.4f else 2f) + .166f * high)
-        uniform1f(program, "blackScrim", if (state.dark) .5f else .12f)
+        uniform1f(program, "blackScrim", blackScrimAlpha(state.dark))
         quadAttributes()
         GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLE_STRIP, 0, 4, 3)
     }
 
-    private fun blur(framebuffer: Int, texture: Int, dx: Float, dy: Float) {
+    private fun downsampleRotated() {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_BLURRED])
+        GLES30.glViewport(0, 0, blurWidth, blurHeight)
+        val program = programs[DOWNSAMPLE]
+        GLES30.glUseProgram(program)
+        bindTexture(0, textures[ROTATED_TEXTURE])
+        uniform1i(program, "image", 0)
+        drawQuad()
+    }
+
+    private fun blur(framebuffer: Int, texture: Int, dx: Float, dy: Float, kernel: GaussianKernel) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
-        GLES30.glViewport(0, 0, targetWidth, targetHeight)
+        GLES30.glViewport(0, 0, blurWidth, blurHeight)
         val program = programs[BLUR]
         GLES30.glUseProgram(program)
         bindTexture(0, texture)
         uniform1i(program, "image", 0)
+        uniform1i(program, "tapCount", kernel.tapCount)
+        uniform1f(program, "centerWeight", kernel.centerWeight)
         GLES30.glUniform2f(uniformLocation(program, "direction"), dx, dy)
+        if (kernel.tapCount > 0) {
+            GLES30.glUniform2fv(
+                uniformLocation(program, "pairedTaps[0]"),
+                kernel.tapCount,
+                kernel.pairedTaps,
+                0,
+            )
+        }
         drawQuad()
     }
 
     private fun pinch(state: Input) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[POST_PINCH])
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_PINCH])
         GLES30.glViewport(0, 0, postWidth, postHeight)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -568,7 +600,7 @@ internal class ArtworkGlRenderer(
         uniform1i(program, "hasLut", if (hasLut) 1 else 0)
         uniform1f(program, "warpMix", (sin(time / 3.5f) + 1f) * .5f)
         uniform1f(program, "outputHeight", postHeight.toFloat())
-        uniform1f(program, "whiteLift", if (state.dark) .1f else 0f)
+        uniform1f(program, "whiteLift", whiteScrimAlpha())
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshBuffer)
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glEnableVertexAttribArray(1)
@@ -580,60 +612,16 @@ internal class ArtworkGlRenderer(
         GLES30.glDisableVertexAttribArray(2)
     }
 
-    private data class GaussianKernel(val centerWeight: Float, val pairedTaps: FloatArray) {
-        val tapCount: Int get() = pairedTaps.size / 2
-    }
-
-    private fun gaussianKernel(sigma: Float): GaussianKernel {
-        if (sigma <= 0f) return GaussianKernel(1f, floatArrayOf())
-        val safeSigma = sigma.coerceAtLeast(0.01f).toDouble()
-        val radius = ceil(3.0 * safeSigma).toInt().coerceIn(1, MAX_POST_TAP_PAIRS * 2)
-        val weights = DoubleArray(radius + 1) { distance ->
-            exp(-0.5 * distance * distance / (safeSigma * safeSigma))
-        }
-        val total = weights[0] + 2.0 * weights.drop(1).sum()
-        val paired = FloatArray(((radius + 1) / 2) * 2)
-        var pair = 0
-        var distance = 1
-        while (distance <= radius) {
-            val first = weights[distance]
-            val second = if (distance < radius) weights[distance + 1] else 0.0
-            val weight = first + second
-            // Linear filtering reconstructs adjacent Gaussian taps with one texture lookup.
-            paired[pair++] = if (weight > 0.0)
-                ((distance * first + (distance + 1) * second) / weight).toFloat() else distance.toFloat()
-            paired[pair++] = (weight / total).toFloat()
-            distance += 2
-        }
-        return GaussianKernel((weights[0] / total).toFloat(), paired)
-    }
-
-    private fun postBlur(framebuffer: Int, texture: Int, dx: Float, dy: Float, kernel: GaussianKernel) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
-        GLES30.glViewport(0, 0, postWidth, postHeight)
-        val program = programs[POST_BLUR]
-        GLES30.glUseProgram(program)
-        bindTexture(0, texture)
-        uniform1i(program, "image", 0)
-        uniform1i(program, "tapCount", kernel.tapCount)
-        uniform1f(program, "centerWeight", kernel.centerWeight)
-        GLES30.glUniform2f(uniformLocation(program, "direction"), dx, dy)
-        GLES30.glUniform2fv(uniformLocation(program, "pairedTaps[0]"),
-            kernel.tapCount, kernel.pairedTaps, 0)
-        drawQuad()
-    }
-
     private fun present(state: Input, artworkChanged: Boolean) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[PRESENTED])
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[FB_PRESENTED])
         GLES30.glViewport(0, 0, postWidth, postHeight)
         val program = programs[PRESENT]
         GLES30.glUseProgram(program)
-        bindTexture(0, textures[POST_BLURRED_TEXTURE])
+        bindTexture(0, textures[PINCHED_TEXTURE])
         bindTexture(1, textures[SNAPSHOT_TEXTURE])
         uniform1i(program, "image", 0)
         uniform1i(program, "previousFrame", 1)
         uniform1f(program, "progress", if (artworkBlend) 1f else transition)
-        uniform1f(program, "dark", if (state.dark) 1f else 0f)
         val direction = when (directionIndex) {
             0 -> floatArrayOf(1f, -1f)
             1 -> floatArrayOf(1f, 0.65f)
@@ -645,11 +633,11 @@ internal class ArtworkGlRenderer(
         hasPresented = true
         // Flip on the GPU. Android ARGB_8888 stores RGBA bytes, so the native bulk copy
         // preserves the original pixels without a Kotlin row/channel conversion loop.
-        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffers[PRESENTED])
-        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, framebuffers[READBACK])
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffers[FB_PRESENTED])
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, framebuffers[FB_READBACK])
         GLES30.glBlitFramebuffer(0, 0, postWidth, postHeight, 0, postHeight, postWidth, 0,
             GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST)
-        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffers[READBACK])
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffers[FB_READBACK])
         val animated = (state.playing && !state.reducedMotion) || transition < 1f
         if (!animated || !delivered) {
             clearReadbacks()
@@ -835,6 +823,58 @@ internal class ArtworkGlRenderer(
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
     }
 
+    private fun probeHalfFloatRenderTarget(): Boolean {
+        val tex = IntArray(1)
+        val fbo = IntArray(1)
+        return try {
+            while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+                // Drain prior error flags before probing optional half-float FBO support.
+            }
+            GLES30.glGenTextures(1, tex, 0)
+            GLES30.glGenFramebuffers(1, fbo, 0)
+            bindTexture(0, tex[0])
+            textureParameters()
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, 4, 4, 0,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null,
+            )
+            if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return false
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo[0])
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, tex[0], 0,
+            )
+            GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE &&
+                GLES30.glGetError() == GLES30.GL_NO_ERROR
+        } catch (_: RuntimeException) {
+            false
+        } finally {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            if (fbo[0] != 0) GLES30.glDeleteFramebuffers(1, fbo, 0)
+            if (tex[0] != 0) GLES30.glDeleteTextures(1, tex, 0)
+            while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+                // Leave GL context error-free whether half-float succeeded or fell back to RGBA8.
+            }
+        }
+    }
+
+    private fun allocateIntermediateTexture(texture: Int, width: Int, height: Int) {
+        bindTexture(0, texture)
+        textureParameters()
+        if (useHalfFloat) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, width, height, 0,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null,
+            )
+        } else {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
+            )
+        }
+    }
+
     private fun allocateTexture(texture: Int, width: Int, height: Int) {
         bindTexture(0, texture)
         textureParameters()
@@ -939,23 +979,23 @@ internal class ArtworkGlRenderer(
     companion object {
         private const val TAG = "ZHIColorBackdrop"
         private const val ARTWORK_SIZE = 512
-        private const val PRE_DOWNSAMPLE = 8
-        private const val POST_DOWNSAMPLE = 8
+        private const val ROTATE_DOWNSAMPLE = 4
+        private const val POST_DOWNSAMPLE = 4
         private const val MAX_POOLED_FRAMES = 5
-        // Pre-warp Gaussian blur already softens the artwork and Catmull-Clark pinch subdivision
-        // removes bilinear fold creases; keep only a light anti-aliasing post pass (matching iOS 27's
-        // crisp moving color contrast while reducing GPU fragment work).
-        private const val POST_SIGMA_DP = 6f
-        private const val MAX_POST_TAP_PAIRS = 64
+        private const val MAX_BLUR_TAP_PAIRS = 96
         private const val BLEND = 0
         private const val ROTATE = 1
-        private const val BLUR = 2
-        private const val PINCH = 3
-        private const val POST_BLUR = 4
+        private const val DOWNSAMPLE = 2
+        private const val BLUR = 3
+        private const val PINCH = 4
         private const val PRESENT = 5
-        private const val POST_PINCH = 4
-        private const val POST_HORIZONTAL = 5
-        private const val POST_VERTICAL = 6
+        private const val FB_BLEND = 0
+        private const val FB_ROTATE = 1
+        private const val FB_HORIZONTAL = 2
+        private const val FB_BLURRED = 3
+        private const val FB_PINCH = 4
+        private const val FB_PRESENTED = 5
+        private const val FB_READBACK = 6
         private const val PREVIOUS_TEXTURE = 0
         private const val CURRENT_TEXTURE = 1
         private const val BLENDED_TEXTURE = 2
@@ -964,13 +1004,43 @@ internal class ArtworkGlRenderer(
         private const val BLURRED_TEXTURE = 5
         private const val LUT_TEXTURE = 6
         private const val PINCHED_TEXTURE = 7
-        private const val POST_HORIZONTAL_TEXTURE = 8
-        private const val POST_BLURRED_TEXTURE = 9
-        private const val SNAPSHOT_TEXTURE = 10
-        private const val PRESENTED_TEXTURE = 11
-        private const val PRESENTED = 7
-        private const val READBACK_TEXTURE = 12
-        private const val READBACK = 8
+        private const val SNAPSHOT_TEXTURE = 8
+        private const val PRESENTED_TEXTURE = 9
+        private const val READBACK_TEXTURE = 10
+
+        internal fun blackScrimAlpha(dark: Boolean): Float = if (dark) 0.5f else 0.35f
+
+        internal fun whiteScrimAlpha(): Float = 0.1f
+
+        internal fun blurRadiusDp(wide: Boolean): Float = if (wide) 120f else 85f
+
+        internal data class GaussianKernel(val centerWeight: Float, val pairedTaps: FloatArray) {
+            val tapCount: Int get() = pairedTaps.size / 2
+        }
+
+        internal fun gaussianKernel(sigma: Float): GaussianKernel {
+            if (sigma <= 0f) return GaussianKernel(1f, floatArrayOf())
+            val safeSigma = sigma.coerceAtLeast(0.01f).toDouble()
+            val radius = ceil(3.0 * safeSigma).toInt().coerceIn(1, MAX_BLUR_TAP_PAIRS * 2)
+            val weights = DoubleArray(radius + 1) { distance ->
+                exp(-0.5 * distance * distance / (safeSigma * safeSigma))
+            }
+            val total = weights[0] + 2.0 * weights.drop(1).sum()
+            val paired = FloatArray(((radius + 1) / 2) * 2)
+            var pair = 0
+            var distance = 1
+            while (distance <= radius) {
+                val first = weights[distance]
+                val second = if (distance < radius) weights[distance + 1] else 0.0
+                val weight = first + second
+                // Linear filtering reconstructs adjacent Gaussian taps with one texture lookup.
+                paired[pair++] = if (weight > 0.0)
+                    ((distance * first + (distance + 1) * second) / weight).toFloat() else distance.toFloat()
+                paired[pair++] = (weight / total).toFloat()
+                distance += 2
+            }
+            return GaussianKernel((weights[0] / total).toFloat(), paired)
+        }
 
         private fun floats(values: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(values.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().put(values).apply { position(0) }
@@ -1112,7 +1182,7 @@ internal class ArtworkGlRenderer(
         """
 
         private const val ROTATION_FRAGMENT = """#version 300 es
-            precision mediump float;
+            precision highp float;
             uniform sampler2D artwork;
             uniform float contrast;
             uniform float saturation;
@@ -1133,19 +1203,33 @@ internal class ArtworkGlRenderer(
             }
         """
 
+        private const val DOWNSAMPLE_FRAGMENT = """#version 300 es
+            precision highp float;
+            uniform sampler2D image;
+            in vec2 uv;
+            out vec4 color;
+            void main() { color=texture(image,uv); }
+        """
+
         private const val BLUR_FRAGMENT = """#version 300 es
             precision highp float;
             uniform sampler2D image;
             uniform vec2 direction;
             uniform float centerWeight;
-            uniform vec2 sampleTaps[32];
+            uniform int tapCount;
+            uniform vec2 pairedTaps[96];
             in vec2 uv;
             out vec4 color;
+            vec4 sampleZeroBorder(vec2 p) {
+                vec2 inBounds=step(vec2(0.0),p)*step(p,vec2(1.0));
+                return texture(image,p)*(inBounds.x*inBounds.y);
+            }
             void main() {
-                vec4 sum=texture(image,uv)*centerWeight;
-                for(int i=0;i<32;i++) {
-                    vec2 offset=direction*sampleTaps[i].x;
-                    sum+=(texture(image,uv+offset)+texture(image,uv-offset))*sampleTaps[i].y;
+                vec4 sum=sampleZeroBorder(uv)*centerWeight;
+                for(int i=0;i<96;i++) {
+                    if(i>=tapCount) break;
+                    vec2 offset=direction*pairedTaps[i].x;
+                    sum+=(sampleZeroBorder(uv+offset)+sampleZeroBorder(uv-offset))*pairedTaps[i].y;
                 }
                 color=sum;
             }
@@ -1164,42 +1248,17 @@ internal class ArtworkGlRenderer(
             }
         """
 
-        private const val POST_BLUR_FRAGMENT = """#version 300 es
-            precision highp float;
-            uniform sampler2D image;
-            uniform vec2 direction;
-            uniform float centerWeight;
-            uniform int tapCount;
-            uniform vec2 pairedTaps[64];
-            in vec2 uv;
-            out vec4 color;
-            void main() {
-                vec4 sum=texture(image,uv)*centerWeight;
-                for(int i=0;i<64;i++) {
-                    if(i>=tapCount) break;
-                    vec2 offset=direction*pairedTaps[i].x;
-                    sum+=(texture(image,uv+offset)+texture(image,uv-offset))*pairedTaps[i].y;
-                }
-                color=sum;
-            }
-        """
-
         private const val PRESENT_FRAGMENT = """#version 300 es
             precision highp float;
             uniform sampler2D image;
             uniform sampler2D previousFrame;
             uniform vec2 direction;
             uniform float progress;
-            uniform float dark;
             in vec2 uv;
             out vec4 color;
             void main() {
                 if(progress>=1.0) {
-                    vec3 incoming=texture(image,uv).rgb;
-                    float peak=max(max(incoming.r,incoming.g),incoming.b);
-                    float exposure=.24*(1.0-dark);
-                    incoming*=(1.0+exposure)/(1.0+exposure*peak);
-                    color=vec4(incoming,1.0);
+                    color=vec4(texture(image,uv).rgb,1.0);
                     return;
                 }
                 vec2 d=normalize(direction);
@@ -1212,10 +1271,6 @@ internal class ArtworkGlRenderer(
                 float ridge=exp(-pow((position+wave-crest)/.14,2.0));
                 vec2 bend=d*ridge*.025*sin(progress*3.14159);
                 vec3 incoming=texture(image,clamp(uv+bend,0.0,1.0)).rgb;
-                // Separate theme veil from the source artwork color transform.
-                float peak=max(max(incoming.r,incoming.g),incoming.b);
-                float exposure=.24*(1.0-dark);
-                incoming*=(1.0+exposure)/(1.0+exposure*peak);
                 vec3 outgoing=texture(previousFrame,uv-bend).rgb;
                 if(progress>=1.0) reveal=1.0;
                 if(progress<=0.0) reveal=0.0;

@@ -1,5 +1,6 @@
 package com.naivety.zhicolor.bridge;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -130,8 +131,9 @@ public final class LyricInfoTrackMatcherTest {
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 payload, "仿佛我只须轻轻地闭上眼", "读心术 - 卓文萱"));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                payload, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "读心术 - 卓文萱"));
+                payload, null, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "读心术 - 卓文萱"));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                null,
                 null,
                 "Lonely (Remastered)",
                 "NANA DARKMAN/Booya Family",
@@ -152,15 +154,7 @@ public final class LyricInfoTrackMatcherTest {
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 payload, "就能感受你说的爱我", "读心术 - 幸福氧气"));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                payload, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "读心术"));
-        assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                null, "阴天", "莫文蔚", "当所有思绪都一点一点沉淀", "阴天"));
-        assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                null,
-                "Lonely (Remastered)",
-                "NANA DARKMAN/Booya Family",
-                "I'm lonely, lonely, lonely",
-                "Lonely (Remastered)"));
+                payload, null, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "读心术"));
     }
 
     @Test
@@ -176,11 +170,11 @@ public final class LyricInfoTrackMatcherTest {
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 payload, "像能够透视你心理的猫眼", "卓文萱"));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                payload, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "卓文萱"));
+                payload, null, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "卓文萱"));
         assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(
                 payload, "梁山伯与茱丽叶", "卓文萱"));
         assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                payload, "读心术", "卓文萱", "梁山伯与茱丽叶", "卓文萱"));
+                payload, null, "读心术", "卓文萱", "梁山伯与茱丽叶", "卓文萱"));
     }
 
     @Test
@@ -194,11 +188,11 @@ public final class LyricInfoTrackMatcherTest {
         assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(
                 selfTitled, "Feel Like Makin' Love", "Bad Company"));
         assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                selfTitled, "Bad Company", "Bad Company", "Feel Like Makin' Love", "Bad Company"));
+                selfTitled, null, "Bad Company", "Bad Company", "Feel Like Makin' Love", "Bad Company"));
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 selfTitled, "Company always on the run", "Bad Company"));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                selfTitled, "Bad Company", "Bad Company", "Company always on the run", "Bad Company"));
+                selfTitled, null, "Bad Company", "Bad Company", "Company always on the run", "Bad Company"));
     }
 
     @Test
@@ -211,10 +205,10 @@ public final class LyricInfoTrackMatcherTest {
 
         assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(payload, "阴天", "莫文蔚"));
         assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                payload, "读心术", "卓文萱", "阴天", "莫文蔚"));
+                payload, null, "读心术", "卓文萱", "阴天", "莫文蔚"));
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(payload, "读心术", "卓文萱"));
         assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                payload, "读心术", "卓文萱", "读心术", "卓文萱"));
+                payload, null, "读心术", "卓文萱", "读心术", "卓文萱"));
     }
 
     @Test
@@ -228,16 +222,112 @@ public final class LyricInfoTrackMatcherTest {
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 qingTian, "故事的小黄花", "晴天 | 周杰伦"));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                qingTian, "晴天", "周杰伦", "故事的小黄花", "晴天 | 周杰伦"));
+                qingTian, null, "晴天", "周杰伦", "故事的小黄花", "晴天 | 周杰伦"));
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 qingTian, "晴天 - 周杰伦", "周杰伦"));
         assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
                 qingTian, "晴天 | 周杰伦", ""));
         assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                qingTian, "晴天", "周杰伦", "晴天 - 周杰伦", ""));
+                qingTian, null, "晴天", "周杰伦", "晴天 - 周杰伦", ""));
         assertTrue(HomeCardLyricBridge.doesSongMatchTrack("读心术", "卓文萱", "", "读心术"));
         assertTrue(HomeCardLyricBridge.doesSongMatchTrack("读心术", "卓文萱", "\u200B", "读心术 - 幸福氧气"));
         assertFalse(HomeCardLyricBridge.doesSongMatchTrack("七里香", "周杰伦", "", "晴天"));
+    }
+
+    @Test
+    public void artistCarryingOnlyTheTitleNeedsALyricLineOfTheBoundTrack() {
+        // "Title in the artist field" alone also describes the next track by an artist named like
+        // the previous title, so it is accepted only with a lyric line of the bound track.
+        assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                null, null, "阴天", "莫文蔚", "当所有思绪都一点一点沉淀", "阴天"));
+        assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                null,
+                null,
+                "Lonely (Remastered)",
+                "NANA DARKMAN/Booya Family",
+                "I'm lonely, lonely, lonely",
+                "Lonely (Remastered)"));
+        LyricInfoContract.Payload yinTian = netEasePayload(
+                "阴天", "莫文蔚", "[00:10.00]当所有思绪都一点一点沉淀\n", "");
+        assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                yinTian, null, "阴天", "莫文蔚", "当所有思绪都一点一点沉淀", "阴天"));
+    }
+
+    @Test
+    public void sameArtistNextTrackWhoseTitleOccursInsidePreviousLyricsIsATrackChange() {
+        LyricInfoContract.Payload previous = netEasePayload(
+                "Song A", "Artist", "[00:10.00]I will always love you\n", "");
+
+        assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(previous, "Love", "Artist"));
+        assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                previous, null, "Song A", "Artist", "Love", "Artist"));
+        assertTrue(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                previous, null, "Song A", "Artist", "I will always love you!", "Artist"));
+    }
+
+    @Test
+    public void newPayloadLyricsNeverVouchForThePreviousTrack() {
+        LyricInfoContract.Payload previous = netEasePayload(
+                "Song A", "Artist", "[00:10.00]Nothing about the next song\n", "");
+        LyricInfoContract.Payload incomingWithoutIdentity = new LyricInfoContract.Payload(
+                "", "", "", "",
+                "[00:10.00]Love story\n", "[00:10.00]Love story\n", "",
+                "", "", 0L, "");
+
+        assertEquals(LyricInfoTrackMatcher.LiveLyricIdentity.NONE,
+                LyricInfoTrackMatcher.classifyLiveLyricInTitle(
+                        previous, incomingWithoutIdentity,
+                        "Song A", "Artist", "Love Story", "Artist"));
+    }
+
+    @Test
+    public void incomingPayloadNamingTheIncomingTitleIsATrackChange() {
+        LyricInfoContract.Payload previous = netEasePayload(
+                "Song A", "Artist", "[00:10.00]Love story\n", "");
+        LyricInfoContract.Payload next = netEasePayload(
+                "Love Story", "Artist", "[00:10.00]Love story\n", "");
+
+        assertEquals(LyricInfoTrackMatcher.LiveLyricIdentity.NONE,
+                LyricInfoTrackMatcher.classifyLiveLyricInTitle(
+                        previous, next, "Song A", "Artist", "Love Story", "Artist"));
+    }
+
+    @Test
+    public void newTrackStartingInLiveLyricModeTakesTheIdentityOfItsPayload() {
+        LyricInfoContract.Payload previous = netEasePayload(
+                "读心术", "卓文萱", "[00:10.00]仿佛我只须轻轻地闭上眼\n", "");
+        LyricInfoContract.Payload next = netEasePayload(
+                "晴天", "周杰伦", "[00:10.00]故事的小黄花\n", "");
+
+        assertEquals(LyricInfoTrackMatcher.LiveLyricIdentity.PAYLOAD_TRACK,
+                LyricInfoTrackMatcher.classifyLiveLyricInTitle(
+                        previous, next, "读心术", "卓文萱", "故事的小黄花", "晴天 - 周杰伦"));
+        assertEquals(LyricInfoTrackMatcher.LiveLyricIdentity.STABLE_TRACK,
+                LyricInfoTrackMatcher.classifyLiveLyricInTitle(
+                        previous, null, "读心术", "卓文萱", "仿佛我只须轻轻地闭上眼", "读心术 - 卓文萱"));
+    }
+
+    @Test
+    public void nextArtistNamedLikeThePreviousTitleIsATrackChange() {
+        LyricInfoContract.Payload previous = netEasePayload(
+                "Queen", "Perfume Genius", "[00:10.00]No family is safe\n", "");
+
+        assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(
+                previous, "Bohemian Rhapsody", "Queen"));
+        assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                previous, null, "Queen", "Perfume Genius", "Bohemian Rhapsody", "Queen"));
+        assertFalse(LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
+                netEasePayload("Run", "Snow Patrol", "[00:10.00]Light up, light up\n", ""),
+                null, "Run", "Snow Patrol", "It's Tricky", "Run-DMC"));
+    }
+
+    @Test
+    public void mediaIdOrDurationChangeIsAHardTrackChange() {
+        assertTrue(LyricInfoTrackMatcher.hasHardIdentityChange("id-1", 240_000L, "id-2", 240_000L));
+        assertTrue(LyricInfoTrackMatcher.hasHardIdentityChange("", 240_000L, "", 200_000L));
+        assertFalse(LyricInfoTrackMatcher.hasHardIdentityChange("id-1", 240_000L, "id-1", 242_500L));
+        assertFalse(LyricInfoTrackMatcher.hasHardIdentityChange("", 0L, "id-2", 200_000L));
+        assertFalse(LyricInfoTrackMatcher.hasHardIdentityChange("id-1", 240_000L, "", 0L));
     }
 
     private static LyricInfoContract.Payload netEasePayload(
@@ -282,5 +372,47 @@ public final class LyricInfoTrackMatcherTest {
                 "",
                 0L,
                 "");
+    }
+
+    @Test
+    public void truncatedPrefixAndBilingualLiveLyricsMatchWhileShortGenericWordsFail() {
+        LyricInfoContract.Payload bilingual = netEasePayload(
+                "悬崖",
+                "歌手甲",
+                "[00:10.00]哪怕再难我也不会放开你的手\n[00:20.00]Always remember us this way",
+                "Even if it gets hard I will never let go");
+
+        assertTrue(LyricInfoTrackMatcher.payloadContainsLyricLine(bilingual, "哪怕再难我也不会放"));
+        assertTrue(LyricInfoTrackMatcher.payloadContainsLyricLine(bilingual, "Always remember us"));
+        assertTrue(LyricInfoTrackMatcher.payloadContainsLyricLine(
+                bilingual, "哪怕再难我也不会放开你的手 Even if it gets hard"));
+
+        LyricInfoContract.Payload loveSong = payload("Song A", "Artist", "lyricon", "[00:10.00]I will always love you");
+        assertFalse(LyricInfoTrackMatcher.payloadContainsLyricLine(loveSong, "Love"));
+    }
+
+    @Test
+    public void contaminatedLiveLyricPayloadMatchesCleanPauseAndRejectsSwappedOrWrongArtist() {
+        LyricInfoContract.Payload titleOnlyContaminated = netEasePayload(
+                "作词: 何启弘",
+                "圣诞结",
+                "[00:01.00]作词 : 何启弘\n[00:18.00]心碎的像街上的纸屑",
+                "");
+        assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
+                titleOnlyContaminated, "圣诞结", "陈奕迅"));
+
+        LyricInfoContract.Payload compositeContaminated = netEasePayload(
+                "作词: 何启弘",
+                "圣诞结 - 陈奕迅",
+                "[00:01.00]作词 : 何启弘\n[00:18.00]心碎的像街上的纸屑",
+                "");
+        assertTrue(LyricInfoTrackMatcher.payloadMatchesTrack(
+                compositeContaminated, "圣诞结", "陈奕迅"));
+        assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(
+                compositeContaminated, "圣诞结", "其他歌手"));
+
+        LyricInfoContract.Payload swapped = netEasePayload(
+                "Song", "1975", "[00:01.00]Song", "");
+        assertFalse(LyricInfoTrackMatcher.payloadMatchesTrack(swapped, "1975", "Song"));
     }
 }

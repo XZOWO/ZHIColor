@@ -15,6 +15,7 @@ import com.naivety.zhicolor.bridge.ZhiBridgeRuntime
 import io.github.proify.lyricon.central.BridgeCentral
 import io.github.proify.lyricon.lyric.model.Song
 import io.github.proify.lyricon.subscriber.*
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
@@ -27,10 +28,20 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
         val title:String?=null,
         val artist:String?=null,
         val trackKey:String="",
-        val durationMs:Long=0L)
+        val durationMs:Long=0L,
+        val mediaId:String?=null,
+        val album:String?=null,
+        val boundSong:Song?=null)
     @Volatile private var session=SessionSnapshot()
     private data class TimedAvailability(val source:SourceSnapshot?=null,val session:SessionSnapshot?=null,val available:Boolean=false)
     @Volatile private var timedAvailability=TimedAvailability()
+    private data class CanonicalPayloadCache(
+        val song:Song,
+        val encodedSource:String,
+        val title:String,
+        val artist:String,
+        val canonicalEncoded:String)
+    @Volatile private var canonicalPayloadCache:CanonicalPayloadCache?=null
     private var subscriber: LyriconSubscriber?=null
     private var mode: String?=null
     private var embeddedInitialized=false
@@ -41,6 +52,14 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
     private val controllerCallbacks=mutableMapOf<MediaSession.Token,Pair<MediaController,MediaController.Callback>>()
     private var activeListener:MediaSessionManager.OnActiveSessionsChangedListener?=null
     private val textWindow=LyricTextWindow()
+    private val availabilityLock=Any()
+    private val encodeWorker by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "ZHIColor-lyric-encode").apply { isDaemon = true }
+        }
+    }
+    private var subscriberGeneration = 0L
+    private var sourceGeneration = 0L
 
     fun start(context: Context) {
         if(!started.compareAndSet(false,true))return
@@ -88,6 +107,7 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
             ?: controllers.firstOrNull {ZhiBridgeRuntime.enabledFor(it.packageName)}
             ?: controllers.firstOrNull()
         val metadata=active?.metadata
+        var switchedTrack=false
         val next=if(active!=null && metadata!=null) {
             val rawTitle=metadataText(metadata,MediaMetadata.METADATA_KEY_TITLE,MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             val rawArtist=metadataText(metadata,MediaMetadata.METADATA_KEY_ARTIST,MediaMetadata.METADATA_KEY_ALBUM_ARTIST,MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
@@ -95,53 +115,84 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
             val rawMediaId=metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
             val rawDuration=metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
             val currentSong=source.song.takeIf { source.player==active.packageName }
-            val stableMatched=currentSong!=null && LyriconPayloadEncoder.matches(currentSong,rawTitle,rawArtist,rawAlbum)
+            val stableMatched=currentSong!=null &&
+                LyriconPayloadEncoder.matches(currentSong,rawTitle,rawArtist,rawAlbum,rawMediaId,rawDuration)
             val durationOk=rawDuration<=0L || session.durationMs<=0L || kotlin.math.abs(rawDuration-session.durationMs)<=3_000L
+            val mediaIdChanged=!rawMediaId.isNullOrBlank() && !session.mediaId.isNullOrBlank() &&
+                !LyriconPayloadEncoder.mediaIdsMatch(rawMediaId,session.mediaId)
+            val sameAlbum=!rawAlbum.isNullOrBlank() && !session.album.isNullOrBlank() && rawAlbum==session.album
+            val sameMediaId=!rawMediaId.isNullOrBlank() && !session.mediaId.isNullOrBlank() &&
+                LyriconPayloadEncoder.mediaIdsMatch(rawMediaId,session.mediaId)
+            val blankInterludeSameTrack=rawTitle.isNullOrBlank() && rawArtist.isNullOrBlank() && (sameMediaId || sameAlbum)
             val sessionLyricMutation=!stableMatched &&
+                !mediaIdChanged &&
                 session.player==active.packageName &&
                 !session.title.isNullOrBlank() &&
                 session.trackKey.isNotEmpty() &&
                 durationOk &&
                 (HomeCardLyricBridge.isLiveLyricInTitleForSong(session.title,session.artist,rawTitle,rawArtist) ||
-                    HomeCardLyricBridge.isBlankTitleSameTrackMutation(session.title,session.artist,rawTitle,rawArtist))
-            val effectiveTitle=when {
-                stableMatched && !currentSong.name.isNullOrBlank() -> currentSong.name
-                sessionLyricMutation -> session.title
-                else -> rawTitle
-            }
-            val effectiveArtist=when {
-                stableMatched && !currentSong.artist.isNullOrBlank() -> currentSong.artist
-                sessionLyricMutation -> session.artist
-                else -> rawArtist
-            }
+                    HomeCardLyricBridge.isBlankTitleSameTrackMutation(session.title,session.artist,rawTitle,rawArtist) ||
+                    blankInterludeSameTrack ||
+                    ((sameAlbum || sameMediaId) && HomeCardLyricBridge.isWeakLiveLyricInTitleForSong(session.title,session.artist,rawTitle,rawArtist)))
+            val resolved=LyricSourceIdentityPolicy.resolveEffectiveIdentity(
+                player=active.packageName,
+                currentSong=currentSong,
+                previousPlayer=session.player,
+                previousSong=session.boundSong,
+                previousTitle=session.title,
+                previousArtist=session.artist,
+                previousTrackKey=session.trackKey,
+                previousMediaId=session.mediaId,
+                previousDurationMs=session.durationMs,
+                rawTitle=rawTitle,
+                rawArtist=rawArtist,
+                rawAlbum=rawAlbum,
+                rawMediaId=rawMediaId,
+                rawDurationMs=rawDuration,
+                sessionLyricMutation=sessionLyricMutation)
+            switchedTrack=resolved.switchedTrack
             val effectiveDuration=when {
                 rawDuration>0L -> rawDuration
-                stableMatched || sessionLyricMutation -> session.durationMs
+                resolved.stableMatched || sessionLyricMutation -> session.durationMs
                 else -> 0L
             }
-            val effectiveKey=when {
-                sessionLyricMutation -> session.trackKey
-                stableMatched && session.player==active.packageName && session.title==effectiveTitle && session.artist==effectiveArtist && session.trackKey.isNotEmpty() && (rawMediaId.isNullOrBlank() || rawDuration<=0L) -> session.trackKey
-                stableMatched -> LyricSourceIdentityPolicy.trackKey(
-                    active.packageName,
-                    rawMediaId,
-                    effectiveTitle,
-                    effectiveArtist,
-                    rawDuration)
-                else -> sessionIdentity(metadata,active.packageName)
+            val effectiveMediaId=when {
+                !rawMediaId.isNullOrBlank() -> rawMediaId
+                resolved.stableMatched || sessionLyricMutation -> session.mediaId
+                else -> null
             }
-            SessionSnapshot(active.packageName,effectiveTitle,effectiveArtist,effectiveKey,effectiveDuration)
+            val effectiveAlbum=when {
+                !rawAlbum.isNullOrBlank() -> rawAlbum
+                resolved.stableMatched || sessionLyricMutation -> session.album
+                else -> null
+            }
+            SessionSnapshot(
+                player=active.packageName,
+                title=resolved.title,
+                artist=resolved.artist,
+                trackKey=resolved.trackKey,
+                durationMs=effectiveDuration,
+                mediaId=effectiveMediaId,
+                album=effectiveAlbum,
+                boundSong=currentSong.takeIf { resolved.stableMatched })
         } else SessionSnapshot(player=active?.packageName)
         val trackChanged=next.trackKey!=session.trackKey
-        session=next
-        refreshTimedAvailability()
+        synchronized(availabilityLock) {
+            session=next
+            refreshTimedAvailability()
+        }
         textWindow.retainOnlyTrack(next.trackKey)
         ZhiBridgeRuntime.setCurrentPackage(active?.packageName)
+        if (switchedTrack) {
+            ZhiBridgeRuntime.onPlayerTrackChanged(next.player, next.title, next.artist)
+        }
         if(trackChanged)ZhiBridgeRuntime.lyricsChanged()
     }
 
     private fun hasOfficial(context: Context)=listOf("io.github.proify.lyricon","io.github.proify.lyricon.core").any { runCatching {context.packageManager.getPackageInfo(it,0)}.isSuccess }
     private fun changeMode(context: Context,next: String) {
+        subscriberGeneration++
+        sourceGeneration++
         subscriber?.let { runCatching {it.unregister();it.destroy()} };subscriber=null
         textWindow.clear();replaceSource(SourceSnapshot())
         if(next!="direct" && embeddedRegistered) {
@@ -171,6 +222,7 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
             override fun onReconnected(subscriber:LyriconSubscriber)=onConnected(subscriber)
             override fun onDisconnected(subscriber:LyriconSubscriber) {
                 current {
+                    sourceGeneration++
                     textWindow.clear();replaceSource(SourceSnapshot())
                     Log.i("ZHIColorDelivery","lyric source disconnected")
                     selectCurrent();ZhiBridgeRuntime.lyricsChanged();reconnectLater()
@@ -189,6 +241,7 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
         sub.subscribeActivePlayer(object:ActivePlayerListener {
             override fun onActiveProviderChanged(providerInfo: ProviderInfo?) {
                 current {
+                    sourceGeneration++
                     providerInfo?.let {info->runCatching {context.contentResolver.call(android.net.Uri.parse("content://"+com.naivety.zhicolor.bridge.BridgeSettings.CONFIG_AUTHORITY),"bind",null,android.os.Bundle().apply{putString("player",info.playerPackageName);putString("provider",info.providerPackageName)})}
                         .onFailure {Log.w("ZHIColorDelivery","provider binding failed",it)}}
                     textWindow.clear();replaceSource(SourceSnapshot(player=providerInfo?.playerPackageName))
@@ -198,11 +251,31 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
             }
             override fun onSongChanged(song: Song?) {
                 current {
-                    val previous=source
-                    val encoded=song?.let {LyriconPayloadEncoder.encode(it,previous.player.orEmpty())}
-                    textWindow.clear();replaceSource(previous.copy(song=song,encoded=encoded))
-                    Log.i("ZHIColorDelivery","song received timed="+!encoded.isNullOrBlank())
-                    ZhiBridgeRuntime.lyricsChanged()
+                    val subGen = subscriberGeneration
+                    val srcGen = ++sourceGeneration
+                    val previous = source
+                    val player = previous.player.orEmpty()
+                    if (song == null || song.lyrics.isNullOrEmpty()) {
+                        val encoded = song?.let { LyriconPayloadEncoder.encode(it, player) }
+                        publishSongSource(player, song, encoded)
+                    } else if (previous.song === song && !previous.encoded.isNullOrBlank()) {
+                        return@current
+                    } else {
+                        val lyricsSnapshot = ArrayList(song.lyrics.orEmpty())
+                        encodeWorker.execute {
+                            val encoded = runCatching {
+                                LyriconPayloadEncoder.encode(song, player, lyricsSnapshot)
+                            }.getOrNull()
+                            handler.post {
+                                if (subscriber === sub &&
+                                    subscriberGeneration == subGen &&
+                                    sourceGeneration == srcGen &&
+                                    source.player == previous.player) {
+                                    publishSongSource(player, song, encoded)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             override fun onPlaybackStateChanged(isPlaying: Boolean)=Unit
@@ -215,8 +288,9 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
                     if(snapshot.song?.lyrics.isNullOrEmpty()) {
                         val player=snapshot.player.orEmpty()
                         val current=session
-                        if(player==current.player)textWindow.accept(text,current.trackKey)
-                        ZhiBridgeRuntime.lyricsChanged()
+                        if(player==current.player && textWindow.accept(text,current.trackKey)) {
+                            ZhiBridgeRuntime.lyricsChanged()
+                        }
                     }
                 }
             }
@@ -251,36 +325,170 @@ internal object LyriconBridgeRuntime : ZhiBridgeRuntime.Input {
         if(packageName!=current.player || current.trackKey.isEmpty())return false
         return if(!snapshot.song?.lyrics.isNullOrEmpty()) {
             val availability=timedAvailability
-            availability.source===snapshot && availability.session===current && availability.available
+            if (availability.source===snapshot && availability.session===current) {
+                availability.available
+            } else {
+                LyricSourceIdentityPolicy.timedPayloadAvailable(
+                    snapshot.song,
+                    snapshot.encoded,
+                    current.title,
+                    current.artist,
+                    current.album,
+                    current.mediaId,
+                    current.durationMs)
+            }
         } else textWindow.available(current.trackKey)
     }
+    override fun currentLyricInfo(packageName: String): String? {
+        val snapshot = source
+        val current = session
+        if (!hasPayload(packageName)) return null
+        val info = if (snapshot.song?.lyrics.isNullOrEmpty()) {
+            textWindow.encode(current.title, current.artist, current.trackKey)
+        } else {
+            canonicalizeEncoded(
+                snapshot,
+                current.title,
+                current.artist,
+                current.mediaId,
+                current.durationMs)
+        }
+        return info.takeIf { source === snapshot && session === current }
+    }
+
     override fun payload(metadata: MediaMetadata,packageName: String): String? {
         val snapshot=source
         if(packageName!=snapshot.player)return null
         val title=metadataText(metadata,MediaMetadata.METADATA_KEY_TITLE,MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
         val artist=metadataText(metadata,MediaMetadata.METADATA_KEY_ARTIST,MediaMetadata.METADATA_KEY_ALBUM_ARTIST,MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
         val album=metadataText(metadata,MediaMetadata.METADATA_KEY_ALBUM)
+        val rawMediaId=metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+        val rawDuration=metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
         val current=snapshot.song
-        if(current!=null && !current.lyrics.isNullOrEmpty()) return snapshot.encoded.takeIf {
-            LyricSourceIdentityPolicy.timedPayloadAvailable(current,it,title,artist,album)
-        }
         val currentSession=session
-        if(currentSession.player==packageName && !currentSession.title.isNullOrBlank() && currentSession.trackKey.isNotEmpty() &&
-            HomeCardLyricBridge.doesSongMatchTrack(currentSession.title,currentSession.artist,title,artist)) {
+        if(current!=null && !current.lyrics.isNullOrEmpty()) {
+            if (!LyricSourceIdentityPolicy.timedPayloadAvailable(
+                    current,snapshot.encoded,title,artist,album,rawMediaId,rawDuration)) {
+                return null
+            }
+            var canonicalTitle=title
+            var canonicalArtist=artist
+            var canonicalMediaId=rawMediaId
+            var canonicalDuration=rawDuration
+            if(!LyriconPayloadEncoder.isContaminatedSongMatchingTrack(
+                    current,title,artist,rawMediaId,rawDuration) &&
+                currentSession.player==packageName &&
+                currentSession.boundSong===current &&
+                !currentSession.title.isNullOrBlank() &&
+                LyriconPayloadEncoder.isContaminatedSongMatchingTrack(
+                    current,currentSession.title,currentSession.artist,currentSession.mediaId,currentSession.durationMs) &&
+                (LyriconPayloadEncoder.isLiveLyricForCanonicalTrack(
+                    current,currentSession.title,title,artist) ||
+                    (!title.isNullOrBlank() && !current.name.isNullOrBlank() &&
+                        title==current.name &&
+                        HomeCardLyricBridge.artistCarriesTrackTitle(artist,currentSession.title)))) {
+                canonicalTitle=currentSession.title
+                canonicalArtist=currentSession.artist
+                canonicalMediaId=currentSession.mediaId
+                canonicalDuration=currentSession.durationMs
+            }
+            return canonicalizeEncoded(
+                snapshot,canonicalTitle,canonicalArtist,canonicalMediaId,canonicalDuration)
+        }
+        val durationOk=rawDuration<=0L || currentSession.durationMs<=0L || kotlin.math.abs(rawDuration-currentSession.durationMs)<=3_000L
+        val mediaIdChanged=!rawMediaId.isNullOrBlank() && !currentSession.mediaId.isNullOrBlank() &&
+            !LyriconPayloadEncoder.mediaIdsMatch(rawMediaId,currentSession.mediaId)
+        val sameAlbum=!album.isNullOrBlank() && !currentSession.album.isNullOrBlank() && album==currentSession.album
+        val sameMediaId=!rawMediaId.isNullOrBlank() && !currentSession.mediaId.isNullOrBlank() &&
+            LyriconPayloadEncoder.mediaIdsMatch(rawMediaId,currentSession.mediaId)
+        val blankInterludeSameTrack=title.isNullOrBlank() && artist.isNullOrBlank() && (sameMediaId || sameAlbum)
+        if(!mediaIdChanged &&
+            durationOk &&
+            currentSession.player==packageName &&
+            !currentSession.title.isNullOrBlank() &&
+            currentSession.trackKey.isNotEmpty() &&
+            (HomeCardLyricBridge.doesSongMatchTrack(currentSession.title,currentSession.artist,title,artist) ||
+                HomeCardLyricBridge.isBlankTitleSameTrackMutation(currentSession.title,currentSession.artist,title,artist) ||
+                blankInterludeSameTrack ||
+                ((sameAlbum || sameMediaId) && HomeCardLyricBridge.isWeakLiveLyricInTitleForSong(currentSession.title,currentSession.artist,title,artist)))) {
             return textWindow.encode(currentSession.title,currentSession.artist,currentSession.trackKey)
         }
         return textWindow.encode(title,artist,sessionIdentity(metadata,packageName))
     }
+    private fun canonicalizeEncoded(
+        snapshot:SourceSnapshot,
+        title:String?,
+        artist:String?,
+        mediaId:String?,
+        durationMs:Long,
+    ): String? {
+        val base=snapshot.encoded ?: return null
+        val song=snapshot.song ?: return base
+        val player=snapshot.player.orEmpty()
+        if(!LyriconPayloadEncoder.isContaminatedSongMatchingTrack(song,title,artist,mediaId,durationMs)) {
+            return base
+        }
+        val cleanTitle=title?.trim().orEmpty()
+        if(cleanTitle.isEmpty()) return base
+        val cleanArtist=artist?.trim().orEmpty()
+        val cached=canonicalPayloadCache
+        if(cached!=null &&
+            cached.song===song &&
+            cached.encodedSource===base &&
+            cached.title==cleanTitle &&
+            cached.artist==cleanArtist) {
+            return cached.canonicalEncoded
+        }
+        val rewritten=LyriconPayloadEncoder.withTrackIdentity(base,player,song.id,cleanTitle,cleanArtist)
+        canonicalPayloadCache=CanonicalPayloadCache(song,base,cleanTitle,cleanArtist,rewritten)
+        return rewritten
+    }
+    private fun publishSongSource(player: String, song: Song?, encoded: String?) {
+        textWindow.clear()
+        synchronized(availabilityLock) {
+            val latest = source
+            canonicalPayloadCache = null
+            source = latest.copy(song = song, encoded = encoded)
+            val current = session
+            if (song != null &&
+                current.player == player &&
+                current.boundSong !== song &&
+                LyriconPayloadEncoder.matches(
+                    song,
+                    current.title,
+                    current.artist,
+                    current.album,
+                    current.mediaId,
+                    current.durationMs)) {
+                session = current.copy(boundSong = song)
+            }
+            refreshTimedAvailability()
+        }
+        Log.i("ZHIColorDelivery", "song received timed=" + !encoded.isNullOrBlank())
+        ZhiBridgeRuntime.lyricsChanged()
+    }
     private fun replaceSource(next:SourceSnapshot) {
-        source=next
-        refreshTimedAvailability()
+        synchronized(availabilityLock) {
+            if(next.song!==source.song) {
+                canonicalPayloadCache=null
+            }
+            source=next
+            refreshTimedAvailability()
+        }
     }
     private fun refreshTimedAvailability() {
         val snapshot=source
         val current=session
         timedAvailability=TimedAvailability(snapshot,current,
             snapshot.player==current.player && current.trackKey.isNotEmpty() &&
-                LyricSourceIdentityPolicy.timedPayloadAvailable(snapshot.song,snapshot.encoded,current.title,current.artist))
+                LyricSourceIdentityPolicy.timedPayloadAvailable(
+                    snapshot.song,
+                    snapshot.encoded,
+                    current.title,
+                    current.artist,
+                    current.album,
+                    current.mediaId,
+                    current.durationMs))
     }
     private fun metadataText(metadata:MediaMetadata,vararg keys:String)=
         keys.firstNotNullOfOrNull {key->metadata.getText(key)?.toString()?.takeIf(String::isNotBlank)}

@@ -43,7 +43,7 @@ public final class OfficialLyricSecondaryControllerTest {
     @Test public void translationCanBeOffWhileVocalLayoutAndItsOwnClockRemainActive() throws Exception {
         Object renderer = renderer();
         WordLyricModel model = model();
-        call(renderer, "setTranslationEnabledImmediately", new Class<?>[]{boolean.class}, false);
+        ((OfficialLyricTextRenderer) renderer).setAuxiliaryMode(LyricAuxiliaryMode.OFF, true);
         assertFalse(prepare(renderer, model, 0, 4100L, true));
         WordLine main = model.lines.get(0);
         assertEquals(0f, (Float) call(renderer, "rowTranslationAmount",

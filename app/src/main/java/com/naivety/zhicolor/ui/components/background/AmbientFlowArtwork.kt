@@ -31,11 +31,11 @@ internal object AmbientFlowArtwork {
     )
 
     private val lightClouds = arrayOf(
-        ColorCloud(0.20f, 0.22f, 0.50f, 142f, 198f, 252f, 0.92f), // luminous cerulean sky
-        ColorCloud(0.82f, 0.20f, 0.48f, 198f, 174f, 250f, 0.88f), // iris lavender
-        ColorCloud(0.26f, 0.78f, 0.52f, 146f, 228f, 236f, 0.88f), // glacier aqua
-        ColorCloud(0.80f, 0.76f, 0.48f, 250f, 186f, 212f, 0.85f), // rose champagne
-        ColorCloud(0.52f, 0.48f, 0.40f, 244f, 248f, 255f, 0.54f), // pearlescent silk highlight
+        ColorCloud(0.20f, 0.22f, 0.50f, 174f, 242f, 255f, 0.92f), // sky cyan
+        ColorCloud(0.82f, 0.20f, 0.48f, 255f, 224f, 255f, 0.88f), // soft orchid
+        ColorCloud(0.26f, 0.78f, 0.52f, 204f, 255f, 220f, 0.88f), // mint aurora
+        ColorCloud(0.80f, 0.76f, 0.48f, 255f, 232f, 194f, 0.85f), // warm champagne
+        ColorCloud(0.52f, 0.48f, 0.40f, 252f, 254f, 255f, 0.54f), // pearlescent silk highlight
     )
 
     private val darkClouds = arrayOf(
@@ -77,9 +77,9 @@ internal object AmbientFlowArtwork {
         val safeH = height.coerceAtLeast(1)
         val pixels = IntArray(safeW * safeH)
         val clouds = if (dark) darkClouds else lightClouds
-        val baseR = if (dark) 16f else 222f
-        val baseG = if (dark) 26f else 232f
-        val baseB = if (dark) 52f else 250f
+        val baseR = if (dark) 16f else 242f
+        val baseG = if (dark) 26f else 248f
+        val baseB = if (dark) 52f else 255f
         val baseWeight = 0.55f
 
         for (y in 0 until safeH) {

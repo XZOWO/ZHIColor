@@ -25,6 +25,6 @@
     <string name="about_credit_bridge">Andrea-lyz：锁屏歌词</string>
     <string name="about_credit_lyricon">Lyricon 贡献者：歌词通信</string>
     <string name="about_credit_androidx">应用框架</string>
-    <string name="about_credit_miuix">界面组件</string>
+    <string name="about_credit_coui">界面组件</string>
     <string name="about_credit_kyant">玻璃效果</string>
 </resources>

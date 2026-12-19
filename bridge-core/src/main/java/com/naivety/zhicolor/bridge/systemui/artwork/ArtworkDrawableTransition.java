@@ -13,6 +13,7 @@ public final class ArtworkDrawableTransition {
     public void endDraw(Drawable drawable) { registry.endDraw(drawable); }
     public void release(Drawable drawable) { registry.release(drawable); }
     public void clear() { registry.clear(); }
+    public boolean hasEntries() { return registry.hasEntries(); }
     public String diagnostic(Drawable drawable) { return registry.diagnostic(drawable); }
 
     public boolean complete(Drawable drawable) {

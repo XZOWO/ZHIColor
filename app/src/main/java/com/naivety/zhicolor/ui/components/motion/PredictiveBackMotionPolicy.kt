@@ -50,9 +50,10 @@ internal object PredictiveBackMotionPolicy {
         )
     }
 
-    fun dropdownFrame(openFraction: Float, density: Float): OpenMotionFrame {
+    fun dropdownFrame(openFraction: Float, density: Float, opensAbove: Boolean = false): OpenMotionFrame {
         val q = visualFraction(openFraction)
-        return OpenMotionFrame(alpha = q, scale = 0.92f + 0.08f * q, translationY = (1f - q) * -8f * density)
+        val sign = if (opensAbove) 1f else -1f
+        return OpenMotionFrame(alpha = q, scale = 0.92f + 0.08f * q, translationY = (1f - q) * sign * 8f * density)
     }
 
     fun shouldHandlePageBack(isRoot: Boolean, hasOverlay: Boolean, hasRetainedChild: Boolean = false): Boolean =

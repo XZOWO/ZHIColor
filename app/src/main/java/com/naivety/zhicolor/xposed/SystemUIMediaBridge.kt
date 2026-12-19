@@ -18,7 +18,10 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.naivety.zhicolor.advanced.ArtworkPreparationWorker
 import com.naivety.zhicolor.advanced.PlaybackCaptureRequest
+import com.naivety.zhicolor.bridge.BridgeArtworkSnapshot
+import com.naivety.zhicolor.bridge.HomeCardLyricBridge
 import com.naivety.zhicolor.home.MediaCoverCachePolicy
 import com.naivety.zhicolor.home.PlaybackSessionPolicy
 import com.naivety.zhicolor.home.MediaContract as C
@@ -32,6 +35,8 @@ internal object SystemUIMediaBridge {
     private const val MISSING_METADATA_REFRESH_MS = 2_000L
 
     private val initialized = AtomicBoolean(false)
+    @Volatile
+    private var appContext: Context? = null
     private val workerThread = HandlerThread("ZHIColor-media-read").apply {
         isDaemon = true
         start()
@@ -49,11 +54,17 @@ internal object SystemUIMediaBridge {
         var callbackRegistered = false
         var destroyed = false
         var hasMetadata = false
+        var mediaId: String = ""
+        var album: String = ""
+        var stableTitle: String? = null
+        var stableArtist: String? = null
         var title: String? = null
         var artist: String? = null
         var durationMs: Long = 0L
         var coverBytes: ByteArray? = null
         var coverHash: Long = 0L
+        var coverThumb: IntArray? = null
+        var coverMaxEdge: Int = 0
         var playing: Boolean = false
         var playbackStateCode: Int = PlaybackState.STATE_NONE
         var positionMs: Long = 0L
@@ -79,8 +90,9 @@ internal object SystemUIMediaBridge {
     }
 
     fun initialize(context: Context) {
-        if (!initialized.compareAndSet(false, true)) return
         val app = context.applicationContext
+        appContext = app
+        if (!initialized.compareAndSet(false, true)) return
         try {
             val filter = IntentFilter().apply {
                 addAction(C.REQUEST)
@@ -209,29 +221,190 @@ internal object SystemUIMediaBridge {
         entry.lastMetadataRefreshAtMs = SystemClock.elapsedRealtime()
         if (data == null) {
             entry.hasMetadata = false
+            entry.mediaId = ""
+            entry.album = ""
+            entry.stableTitle = null
+            entry.stableArtist = null
             entry.title = null
             entry.artist = null
             entry.durationMs = 0L
             entry.coverBytes = null
             entry.coverHash = 0L
+            entry.coverThumb = null
+            entry.coverMaxEdge = 0
             return
         }
-        entry.hasMetadata = true
-        entry.title = (data.getText(MediaMetadata.METADATA_KEY_TITLE)?.toString()?.takeIf(String::isNotBlank)
+        val rawMediaId = data.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?.trim().orEmpty()
+        val rawAlbum = data.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim().orEmpty()
+        val rawTitle = (data.getText(MediaMetadata.METADATA_KEY_TITLE)?.toString()?.takeIf(String::isNotBlank)
             ?: data.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.toString())?.take(1024)
-        entry.artist = (data.getText(MediaMetadata.METADATA_KEY_ARTIST)?.toString()?.takeIf(String::isNotBlank)
+        val rawArtist = (data.getText(MediaMetadata.METADATA_KEY_ARTIST)?.toString()?.takeIf(String::isNotBlank)
             ?: data.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.toString()?.takeIf(String::isNotBlank)
             ?: data.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.toString())?.take(1024)
-        entry.durationMs = data.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+        val rawDuration = data.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+
+        val previousTitle = entry.stableTitle ?: entry.title
+        val previousArtist = entry.stableArtist ?: entry.artist
+        val durationCompatible = rawDuration <= 0L ||
+            entry.durationMs <= 0L ||
+            kotlin.math.abs(rawDuration - entry.durationMs) <= 3_000L
+        val mediaIdConflict = rawMediaId.isNotEmpty() &&
+            entry.mediaId.isNotEmpty() &&
+            rawMediaId != entry.mediaId
+        val exactSameTrack = entry.hasMetadata &&
+            !mediaIdConflict &&
+            durationCompatible &&
+            ((rawMediaId.isNotEmpty() && rawMediaId == entry.mediaId) ||
+                (!rawTitle.isNullOrBlank() && rawTitle == entry.title && rawArtist == entry.artist) ||
+                (!rawTitle.isNullOrBlank() && rawTitle == previousTitle && rawArtist == previousArtist))
+        val liveLyricDrift = entry.hasMetadata &&
+            !exactSameTrack &&
+            !mediaIdConflict &&
+            durationCompatible &&
+            !previousTitle.isNullOrBlank() &&
+            (HomeCardLyricBridge.isLiveLyricInTitleForSong(previousTitle, previousArtist, rawTitle, rawArtist) ||
+                HomeCardLyricBridge.isBlankTitleSameTrackMutation(previousTitle, previousArtist, rawTitle, rawArtist) ||
+                (((rawAlbum.isNotEmpty() && rawAlbum == entry.album) ||
+                    (rawMediaId.isNotEmpty() && rawMediaId == entry.mediaId)) &&
+                    HomeCardLyricBridge.isWeakLiveLyricInTitleForSong(previousTitle, previousArtist, rawTitle, rawArtist)))
+        val isSameTrack = exactSameTrack || liveLyricDrift
+
+        entry.hasMetadata = true
+        entry.title = rawTitle
+        entry.artist = rawArtist
+        if (!isSameTrack) {
+            entry.mediaId = rawMediaId
+            entry.album = rawAlbum
+            entry.stableTitle = rawTitle
+            entry.stableArtist = rawArtist
+        } else {
+            if (rawMediaId.isNotEmpty()) entry.mediaId = rawMediaId
+            if (rawAlbum.isNotEmpty()) entry.album = rawAlbum
+            if (!liveLyricDrift && !rawTitle.isNullOrBlank()) {
+                entry.stableTitle = rawTitle
+                entry.stableArtist = rawArtist
+            }
+        }
+        entry.durationMs = if (rawDuration > 0L) rawDuration else if (isSameTrack) entry.durationMs else 0L
+
+        val context = appContext
         val art = runCatching {
             data.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: data.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: data.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
                 ?: data.description.iconBitmap
+                ?: context?.let { decodeLocalMetadataArtworkUri(it, data) }
+                ?: resolveBridgeSnapshotArtwork(
+                    playerPackage = entry.controller.packageName,
+                    rawMediaId = rawMediaId,
+                    rawAlbum = rawAlbum,
+                    rawTitle = rawTitle,
+                    rawArtist = rawArtist,
+                    stableTitle = entry.stableTitle,
+                    stableArtist = entry.stableArtist,
+                )
         }.getOrNull()
-        val encoded = art?.let(::encodeCover)
-        entry.coverBytes = encoded
-        entry.coverHash = MediaCoverCachePolicy.hashBytes(encoded)
+
+        if (art != null) {
+            val thumb = ArtworkPreparationWorker.extractVisualThumb(art)
+            val maxEdge = maxOf(art.width, art.height)
+            val canSkipSameCover = isSameTrack &&
+                entry.coverBytes != null &&
+                entry.coverThumb != null &&
+                thumb != null &&
+                !(entry.coverMaxEdge in 1 until 96 && maxEdge >= 192) &&
+                ArtworkPreparationWorker.areThumbnailsVisuallyEquivalent(entry.coverThumb!!, thumb)
+            if (!canSkipSameCover) {
+                val encoded = encodeCover(art)
+                entry.coverBytes = encoded
+                entry.coverHash = MediaCoverCachePolicy.hashBytes(encoded)
+                entry.coverThumb = thumb
+                entry.coverMaxEdge = maxEdge
+            }
+        } else if (!isSameTrack) {
+            entry.coverBytes = null
+            entry.coverHash = 0L
+            entry.coverThumb = null
+            entry.coverMaxEdge = 0
+        }
+    }
+
+    private fun resolveBridgeSnapshotArtwork(
+        playerPackage: String?,
+        rawMediaId: String,
+        rawAlbum: String,
+        rawTitle: String?,
+        rawArtist: String?,
+        stableTitle: String?,
+        stableArtist: String?,
+    ): Bitmap? {
+        if (playerPackage.isNullOrBlank()) return null
+        val snapshot = BridgeArtworkSnapshot.latest() ?: return null
+        if (snapshot.playerPackage != playerPackage) return null
+        val matches = (rawMediaId.isNotEmpty() &&
+            snapshot.matchesTrackIdentity(
+                rawMediaId,
+                rawTitle,
+                rawArtist,
+                rawAlbum,
+            )) ||
+            (!rawTitle.isNullOrBlank() &&
+                snapshot.title == rawTitle &&
+                snapshot.artist == rawArtist.orEmpty()) ||
+            (!stableTitle.isNullOrBlank() &&
+                snapshot.title == stableTitle &&
+                snapshot.artist == stableArtist.orEmpty()) ||
+            HomeCardLyricBridge.doesSongMatchTrack(snapshot.title, snapshot.artist, rawTitle, rawArtist) ||
+            (!stableTitle.isNullOrBlank() &&
+                HomeCardLyricBridge.doesSongMatchTrack(snapshot.title, snapshot.artist, stableTitle, stableArtist)) ||
+            ((rawAlbum.isNotEmpty() || rawMediaId.isNotEmpty()) &&
+                HomeCardLyricBridge.isWeakLiveLyricInTitleForSong(snapshot.title, snapshot.artist, rawTitle, rawArtist))
+        return if (matches) snapshot.bitmap else null
+    }
+
+    private fun decodeLocalMetadataArtworkUri(context: Context, data: MediaMetadata): Bitmap? {
+        val uriKeys = arrayOf(
+            MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
+            MediaMetadata.METADATA_KEY_ART_URI,
+            MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI,
+        )
+        for (key in uriKeys) {
+            val rawUri = data.getString(key)
+            if (rawUri.isNullOrBlank()) continue
+            val uri = runCatching { android.net.Uri.parse(rawUri) }.getOrNull() ?: continue
+            val scheme = uri.scheme
+            if (!"content".equals(scheme, ignoreCase = true) && !"file".equals(scheme, ignoreCase = true)) {
+                continue
+            }
+            var boundsStream: java.io.InputStream? = null
+            var decodeStream: java.io.InputStream? = null
+            try {
+                boundsStream = context.contentResolver.openInputStream(uri) ?: continue
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeStream(boundsStream, null, bounds)
+                boundsStream.close()
+                boundsStream = null
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
+                var sampleSize = 1
+                while ((bounds.outWidth / sampleSize) > 512 || (bounds.outHeight / sampleSize) > 512) {
+                    sampleSize *= 2
+                }
+                decodeStream = context.contentResolver.openInputStream(uri) ?: continue
+                val opts = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = android.graphics.BitmapFactory.decodeStream(decodeStream, null, opts)
+                if (decoded != null && !decoded.isRecycled) {
+                    return decoded
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { boundsStream?.close() }
+                runCatching { decodeStream?.close() }
+            }
+        }
+        return null
     }
 
     private fun snapshot(context: Context, preferred: String?, knownCoverHash: Long): Intent {
@@ -261,7 +434,9 @@ internal object SystemUIMediaBridge {
                 }
             } else {
                 if (!existing.callbackRegistered ||
-                    (!existing.hasMetadata && nowMs - existing.lastMetadataRefreshAtMs >= MISSING_METADATA_REFRESH_MS)
+                    (!existing.hasMetadata && nowMs - existing.lastMetadataRefreshAtMs >= MISSING_METADATA_REFRESH_MS) ||
+                    knownCoverHash == 0L ||
+                    existing.coverBytes == null
                 ) {
                     ingestMetadata(existing, controller.metadata)
                 }

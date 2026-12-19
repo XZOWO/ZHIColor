@@ -78,6 +78,33 @@ public final class LyricsRecyclerFieldAccessor {
         return resolved;
     }
 
+    /** Registers a DexKit-resolved current row field for an otherwise unknown layout. */
+    public void registerCurrentIndexField(Class<?> recyclerClass, Field field) {
+        if (recyclerClass == null
+                || field == null
+                || Modifier.isStatic(field.getModifiers())
+                || (field.getType() != int.class && field.getType() != Integer.class)
+                || !field.getDeclaringClass().isAssignableFrom(recyclerClass)) {
+            return;
+        }
+        Field accessible = makeAccessible(field);
+        if (accessible == null) {
+            return;
+        }
+        synchronized (lock) {
+            currentIndexFields.put(recyclerClass, new WeakReference<>(accessible));
+            missingCurrentIndexFields.remove(recyclerClass);
+        }
+    }
+
+    /** Drops cached field references when a replacement SystemUI plugin generation loads. */
+    public void clearCache() {
+        synchronized (lock) {
+            currentIndexFields.clear();
+            missingCurrentIndexFields.clear();
+        }
+    }
+
     private static Field findCurrentIndexField(Class<?> recyclerClass) {
         Field legacy = findInstanceField(recyclerClass, LEGACY_CURRENT_INDEX_FIELD);
         if (legacy != null

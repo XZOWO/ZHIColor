@@ -195,7 +195,7 @@ public final class LyricsCoreAdapterTest {
     }
 
     @Test
-    public void plainLrcFallbackIgnoresJapaneseRomajiVariant() {
+    public void plainLrcFallbackSeparatesJapaneseRomajiFromTranslation() {
         String lrc = "[00:30.436]こんな私の未熟なうたを\n"
                 + "[00:30.436]感谢你愿意聆听\n"
                 + "[00:30.436]ko n na wa ta shi no mi ju ku na u ta wo";
@@ -205,10 +205,11 @@ public final class LyricsCoreAdapterTest {
         assertEquals(1, parsed.lines.size());
         assertEquals("こんな私の未熟なうたを", parsed.lines.get(0).text);
         assertEquals("感谢你愿意聆听", parsed.lines.get(0).translation);
+        assertEquals("ko n na wa ta shi no mi ju ku na u ta wo", parsed.lines.get(0).romanization);
     }
 
     @Test
-    public void plainLrcFallbackIgnoresCantonesePhoneticVariant() {
+    public void plainLrcFallbackPreservesCantonesePhoneticVariantSeparately() {
         String lrc = "[00:03.909]缠[00:04.085]绵[00:04.261]的"
                 + "[00:04.429]晚[00:04.669]风 [00:06.189]吹"
                 + "[00:06.413]熄[00:06.749]爱[00:06.957]的"
@@ -227,6 +228,7 @@ public final class LyricsCoreAdapterTest {
         assertEquals("", parsed.lines.get(0).translation);
         assertEquals("为何love is gone gone gone", parsed.lines.get(1).text);
         assertEquals("", parsed.lines.get(1).translation);
+        assertEquals("wai ho love is gone gone gone", parsed.lines.get(1).romanization);
     }
 
     @Test

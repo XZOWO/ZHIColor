@@ -274,6 +274,10 @@ public final class HomeCardLyricBridge {
                 && !"com.android.systemui".equals(playerPackage)
                 && !BuildConfig.APPLICATION_ID.equals(playerPackage)) {
             translationEnabled = BridgeSettings.translation(context, playerPackage);
+            int effectiveAlignment = BridgeSettings.alignment(context, playerPackage);
+            if (effectiveAlignment != ui.alignment) {
+                ui = ui.buildUpon().alignment(effectiveAlignment).build();
+            }
         }
         // In-app card honors the user's font and position choices on LyricsScreen directly,
         // independent of whether the Xposed lockscreen hook switch is enabled.
@@ -339,6 +343,18 @@ public final class HomeCardLyricBridge {
             String trackTitle,
             String trackArtist) {
         return TrackIdentity.isLiveLyricInTitleIdentity(
+                songTitle,
+                songArtist,
+                trackTitle,
+                trackArtist);
+    }
+
+    public static boolean isWeakLiveLyricInTitleForSong(
+            String songTitle,
+            String songArtist,
+            String trackTitle,
+            String trackArtist) {
+        return TrackIdentity.isWeakLiveLyricInTitleIdentity(
                 songTitle,
                 songArtist,
                 trackTitle,

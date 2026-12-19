@@ -11,25 +11,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,24 +46,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.itos.coui.button.Button
+import com.itos.coui.button.CouiButtonStyle
+import com.itos.coui.effect.couiButtonFeedback
+import com.itos.coui.icons.CouiIcons
+import com.itos.coui.layout.Item
+import com.itos.coui.radiobutton.RadioButton
+import com.itos.coui.text.CouiTextKind
+import com.itos.coui.text.Text as CouiText
+import com.itos.coui.textfield.UnderlinedTextField
+import com.itos.coui.theme.CouiTheme
 import com.naivety.zhicolor.R
 import com.naivety.zhicolor.artwork.DynamicArtworkFacade
 import com.naivety.zhicolor.artwork.DynamicArtworkFacade.AlbumBinding
@@ -73,28 +88,26 @@ import com.naivety.zhicolor.artwork.DynamicArtworkFacade.QrSession
 import com.naivety.zhicolor.artwork.DynamicArtworkFacade.RecentAlbumItem
 import com.naivety.zhicolor.artwork.DynamicArtworkFacade.RecentOutcome
 import com.naivety.zhicolor.artwork.DynamicArtworkFacade.SearchCandidate
-import com.naivety.zhicolor.artwork.DynamicArtworkFacade.SearchSource
 import com.naivety.zhicolor.artwork.NcmQrGenerator
 import com.naivety.zhicolor.bridge.systemui.artwork.ArtworkAppFilterPolicy
 import com.naivety.zhicolor.bridge.systemui.artwork.ArtworkDisplaySettings
 import com.naivety.zhicolor.bridge.systemui.artwork.ArtworkSettingsRepository
-import com.naivety.zhicolor.ui.components.ActionPreference
-import com.naivety.zhicolor.ui.components.AppDialog
-import com.naivety.zhicolor.ui.components.AppSwitchPreference
-import com.naivety.zhicolor.ui.components.AppVerticalScrollbar
-import com.naivety.zhicolor.ui.components.DialogAction
-import com.naivety.zhicolor.ui.components.DialogActions
-import com.naivety.zhicolor.ui.components.DialogBody
-import com.naivety.zhicolor.ui.components.GlassCard
-import com.naivety.zhicolor.ui.components.GlassMenuItem
-import com.naivety.zhicolor.ui.components.GlassSectionTitle
 import com.naivety.zhicolor.ui.components.ScopeRestartActionButton
-import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActive
+import com.naivety.zhicolor.ui.components.coui.GlassGroup
+import com.naivety.zhicolor.ui.components.coui.GroupItemPosition
+import com.naivety.zhicolor.ui.components.coui.ZhiBottomSheet
+import com.naivety.zhicolor.ui.components.coui.ZhiCouiPage
+import com.naivety.zhicolor.ui.components.coui.ZhiDialog
+import com.naivety.zhicolor.ui.components.coui.ZhiDivider
+import com.naivety.zhicolor.ui.components.coui.ZhiIcon
+import com.naivety.zhicolor.ui.components.coui.ZhiInputDialog
+import com.naivety.zhicolor.ui.components.coui.ZhiNavItem
+import com.naivety.zhicolor.ui.components.coui.ZhiSegmentedControl
+import com.naivety.zhicolor.ui.components.coui.ZhiSwitchItem
+import com.naivety.zhicolor.ui.components.coui.groupItemMinHeight
+import com.naivety.zhicolor.ui.components.coui.groupItemVerticalPadding
+import com.naivety.zhicolor.ui.components.coui.resolveGroupPosition
 import com.naivety.zhicolor.ui.components.motion.PredictiveBackPage
-import com.naivety.zhicolor.ui.theme.headerBlur
-import com.naivety.zhicolor.ui.theme.headerBlurSource
-import com.naivety.zhicolor.ui.theme.rememberHeaderBlurState
-import com.naivety.zhicolor.ui.theme.rememberHeaderBlurStyle
 import com.naivety.zhicolor.ui.theme.rememberHeaderForegroundColor
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -103,17 +116,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 internal object DynamicArtworkUiLogic {
     data class InstalledAppItem(
@@ -145,9 +147,9 @@ internal object DynamicArtworkUiLogic {
         val needle = query.trim().lowercase(Locale.ROOT)
         return apps.asSequence()
             .filter { (pkg, label) ->
-                needle.isEmpty()
-                    || pkg.lowercase(Locale.ROOT).contains(needle)
-                    || label.lowercase(Locale.ROOT).contains(needle)
+                needle.isEmpty() ||
+                    pkg.lowercase(Locale.ROOT).contains(needle) ||
+                    label.lowercase(Locale.ROOT).contains(needle)
             }
             .map { (pkg, label) ->
                 InstalledAppItem(
@@ -201,8 +203,8 @@ internal object DynamicArtworkUiLogic {
             state == "app_excluded" -> R.string.art_state_excluded
             state.startsWith("network_blocked") -> R.string.art_state_network_blocked
             state.startsWith("no_motion") || state == "unsupported:no_square_motion_asset" -> R.string.art_state_no_motion
-            state == "no_match" || state.startsWith("no_match:")
-                || state == "ambiguous" || state.startsWith("ambiguous:") -> R.string.art_state_unmatched
+            state == "no_match" || state.startsWith("no_match:") ||
+                state == "ambiguous" || state.startsWith("ambiguous:") -> R.string.art_state_unmatched
             state.startsWith("retry_later") -> {
                 if (reason.startsWith("catalog_") && reason != "catalog_schema_changed") R.string.art_state_unmatched
                 else R.string.art_state_retry
@@ -257,123 +259,85 @@ internal fun DynamicArtworkScreen(
         label = "dynamic-artwork-subpage",
         onChildActiveChanged = onChildActiveChanged,
     ) { destination ->
-        val scroll = MiuixScrollBehavior()
-        val haze = rememberHeaderBlurState()
-        val hazeStyle = rememberHeaderBlurStyle()
-        Scaffold(
-            containerColor = if (LocalArtworkBackgroundActive.current) Color.Transparent else MiuixTheme.colorScheme.background,
-            topBar = {
-                val headerFg = rememberHeaderForegroundColor()
-                TopAppBar(
-                    title = titles[destination] ?: stringResource(R.string.art_title),
-                    actions = { ScopeRestartActionButton(iconTint = headerFg) },
-                    scrollBehavior = scroll,
-                    color = Color.Transparent,
-                    titleColor = headerFg,
-                    largeTitleColor = headerFg,
-                    subtitleColor = headerFg.copy(alpha = 0.72f),
-                    modifier = Modifier.headerBlur(haze, hazeStyle),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
-                                if (destination == "main") onBack() else subPage = "main"
-                            },
-                            minHeight = 48.dp,
-                            minWidth = 48.dp,
-                        ) {
-                            Icon(
-                                Icons.Rounded.ChevronLeft,
-                                contentDescription = stringResource(R.string.scr_back),
-                                tint = headerFg,
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            val topPadding = padding.calculateTopPadding() + 12.dp
-            val bottomPadding = padding.calculateBottomPadding() + bottomInnerPadding + 12.dp
-            val settings = remember(revision) { ArtworkSettingsRepository.load(context) }
+        val settings = remember(revision) { ArtworkSettingsRepository.load(context) }
 
-            fun commitSettings(updated: ArtworkDisplaySettings) {
-                runCatching {
-                    ArtworkSettingsRepository.saveAndBroadcast(context, updated)
-                }.onFailure {
-                    Toast.makeText(context, resources.getString(R.string.scr_save_failed), Toast.LENGTH_SHORT).show()
-                }
+        fun commitSettings(updated: ArtworkDisplaySettings) {
+            runCatching {
+                ArtworkSettingsRepository.saveAndBroadcast(context, updated)
+            }.onFailure {
+                Toast.makeText(context, resources.getString(R.string.scr_save_failed), Toast.LENGTH_SHORT).show()
             }
+        }
 
-            fun notifySourceChanged() {
-                if (settings.enabled()) {
-                    commitSettings(settings)
-                }
+        fun notifySourceChanged() {
+            if (settings.enabled()) {
+                commitSettings(settings)
             }
+        }
 
-            when (destination) {
-                "excluded" -> DynamicArtworkExcludedAppsContent(
-                    settings = settings,
-                    topPadding = topPadding,
-                    bottomPadding = bottomPadding,
-                    scroll = scroll,
-                    haze = haze,
-                    onSaveSettings = ::commitSettings,
-                )
-                "ncm_login" -> DynamicArtworkNeteaseLoginContent(
-                    topPadding = topPadding,
-                    bottomPadding = bottomPadding,
-                    scroll = scroll,
-                    haze = haze,
-                    onSignedIn = {
-                        refreshNonce++
-                        notifySourceChanged()
-                        subPage = "main"
-                    },
-                )
-                "bindings" -> DynamicArtworkBindingsContent(
-                    revision = revision,
-                    refreshNonce = refreshNonce,
-                    topPadding = topPadding,
-                    bottomPadding = bottomPadding,
-                    scroll = scroll,
-                    haze = haze,
-                    onChanged = {
-                        refreshNonce++
-                        notifySourceChanged()
-                    },
-                )
-                else -> DynamicArtworkMainContent(
-                    settings = settings,
-                    revision = revision,
-                    refreshNonce = refreshNonce,
-                    topPadding = topPadding,
-                    bottomPadding = bottomPadding,
-                    scroll = scroll,
-                    haze = haze,
-                    onSaveSettings = ::commitSettings,
-                    onSourceChanged = ::notifySourceChanged,
-                    onOpenExcluded = { subPage = "excluded" },
-                    onOpenNeteaseLogin = { subPage = "ncm_login" },
-                    onOpenBindings = { subPage = "bindings" },
-                    onCacheCleared = {
-                        refreshNonce++
-                        notifySourceChanged()
-                    },
-                )
-            }
+        val pageTitle = titles[destination] ?: stringResource(R.string.art_title)
+        val handleBack: () -> Unit = {
+            if (destination == "main") onBack() else subPage = "main"
+        }
+
+        when (destination) {
+            "excluded" -> DynamicArtworkExcludedAppsContent(
+                title = pageTitle,
+                bottomInnerPadding = bottomInnerPadding,
+                settings = settings,
+                onBack = handleBack,
+                onSaveSettings = ::commitSettings,
+            )
+            "ncm_login" -> DynamicArtworkNeteaseLoginContent(
+                title = pageTitle,
+                bottomInnerPadding = bottomInnerPadding,
+                onBack = handleBack,
+                onSignedIn = {
+                    refreshNonce++
+                    notifySourceChanged()
+                    subPage = "main"
+                },
+            )
+            "bindings" -> DynamicArtworkBindingsContent(
+                title = pageTitle,
+                bottomInnerPadding = bottomInnerPadding,
+                revision = revision,
+                refreshNonce = refreshNonce,
+                onBack = handleBack,
+                onChanged = {
+                    refreshNonce++
+                    notifySourceChanged()
+                },
+            )
+            else -> DynamicArtworkMainContent(
+                title = pageTitle,
+                bottomInnerPadding = bottomInnerPadding,
+                settings = settings,
+                revision = revision,
+                refreshNonce = refreshNonce,
+                onBack = handleBack,
+                onSaveSettings = ::commitSettings,
+                onSourceChanged = ::notifySourceChanged,
+                onOpenExcluded = { subPage = "excluded" },
+                onOpenNeteaseLogin = { subPage = "ncm_login" },
+                onOpenBindings = { subPage = "bindings" },
+                onCacheCleared = {
+                    refreshNonce++
+                    notifySourceChanged()
+                },
+            )
         }
     }
 }
 
 @Composable
 private fun DynamicArtworkMainContent(
+    title: String,
+    bottomInnerPadding: Dp,
     settings: ArtworkDisplaySettings,
     revision: Int,
     refreshNonce: Int,
-    topPadding: Dp,
-    bottomPadding: Dp,
-    scroll: top.yukonga.miuix.kmp.basic.ScrollBehavior,
-    haze: dev.chrisbanes.haze.HazeState,
+    onBack: () -> Unit,
     onSaveSettings: (ArtworkDisplaySettings) -> Unit,
     onSourceChanged: () -> Unit,
     onOpenExcluded: () -> Unit,
@@ -385,6 +349,8 @@ private fun DynamicArtworkMainContent(
     val resources = LocalResources.current
     val coroutine = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
 
     var isResumed by remember { mutableStateOf(false) }
     var resumeNonce by remember { mutableIntStateOf(0) }
@@ -506,10 +472,10 @@ private fun DynamicArtworkMainContent(
         value = withContext(Dispatchers.IO) { DynamicArtworkFacade.getNeteaseStatus(context, neteaseEnabled) }
     }
 
-    var showMarketDialog by remember { mutableStateOf(false) }
+    var showMarketSheet by remember { mutableStateOf(false) }
     var showCustomMarketDialog by remember { mutableStateOf(false) }
-    var customMarketDraft by remember { mutableStateOf("") }
-    var showCacheLimitDialog by remember { mutableStateOf(false) }
+    val customMarketState = rememberTextFieldState()
+    var showCacheLimitSheet by remember { mutableStateOf(false) }
     var customCacheDraft by remember { mutableStateOf("") }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -529,20 +495,24 @@ private fun DynamicArtworkMainContent(
     val cacheLimitMb = remember(revision) { DynamicArtworkFacade.getCacheLimitMb(context) }
 
     val listState = rememberLazyListState()
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().overScrollVertical()
-                .nestedScroll(scroll.nestedScrollConnection).headerBlurSource(haze),
-            contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
-            overscrollEffect = null,
-        ) {
+    val headerFg = rememberHeaderForegroundColor()
+
+    ZhiCouiPage(
+        title = title,
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        listState = listState,
+        bottomInnerPadding = bottomInnerPadding,
+    ) {
         item(key = "master") {
-            GlassCard(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                AppSwitchPreference(
+            GlassGroup {
+                ZhiSwitchItem(
                     title = stringResource(R.string.art_title),
                     summary = "${stringResource(R.string.art_runtime_status)}: $statusText",
                     checked = settings.enabled(),
+                    position = GroupItemPosition.Single,
                     onCheckedChange = { enabled ->
                         DynamicArtworkFacade.setEnabled(context, enabled)
                         onSaveSettings(settings.withEnabled(enabled))
@@ -551,24 +521,29 @@ private fun DynamicArtworkMainContent(
             }
         }
 
-        item(key = "display_title") { GlassSectionTitle(stringResource(R.string.art_display_section)) }
         item(key = "display_card") {
-            GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                AppSwitchPreference(
+            GlassGroup(title = stringResource(R.string.art_display_section)) {
+                ZhiSwitchItem(
                     title = stringResource(R.string.art_immersive),
                     checked = settings.immersiveEnabled(),
+                    position = GroupItemPosition.First,
                     onCheckedChange = { onSaveSettings(settings.withImmersive(it)) },
                 )
-                AppSwitchPreference(
+                ZhiDivider()
+                ZhiSwitchItem(
                     title = stringResource(R.string.art_card),
                     checked = settings.cardEnabled(),
+                    position = GroupItemPosition.Middle,
                     onCheckedChange = { onSaveSettings(settings.withCard(it)) },
                 )
-                AppSwitchPreference(
+                ZhiDivider()
+                ZhiSwitchItem(
                     title = stringResource(R.string.art_keep_awake),
                     checked = settings.keepAwake(),
+                    position = GroupItemPosition.Middle,
                     onCheckedChange = { onSaveSettings(settings.withKeepAwake(it)) },
                 )
+                ZhiDivider()
                 val fpsLabels = DynamicArtworkUiLogic.FRAME_RATE_OPTIONS.map { fps ->
                     DynamicArtworkUiLogic.formatFrameRate(
                         fps,
@@ -582,6 +557,7 @@ private fun DynamicArtworkMainContent(
                     value = fpsLabels[selectedFpsIdx],
                     options = fpsLabels,
                     selected = selectedFpsIdx,
+                    position = GroupItemPosition.Last,
                     onSelect = { idx ->
                         onSaveSettings(settings.withFrameRateLimit(DynamicArtworkUiLogic.FRAME_RATE_OPTIONS[idx]))
                     },
@@ -589,14 +565,15 @@ private fun DynamicArtworkMainContent(
             }
         }
 
-        item(key = "sources_title") { GlassSectionTitle(stringResource(R.string.art_sources_section)) }
         item(key = "sources_card") {
-            GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                ActionPreference(
+            GlassGroup(title = stringResource(R.string.art_sources_section)) {
+                ZhiNavItem(
                     title = stringResource(R.string.art_market),
-                    summary = DynamicArtworkUiLogic.marketDisplayName(country),
-                    onClick = { showMarketDialog = true },
+                    value = DynamicArtworkUiLogic.marketDisplayName(country),
+                    position = GroupItemPosition.First,
+                    onClick = { showMarketSheet = true },
                 )
+                ZhiDivider()
                 val levels = listOf("strict", "standard", "loose")
                 val levelLabels = listOf(
                     stringResource(R.string.art_match_strict),
@@ -609,22 +586,27 @@ private fun DynamicArtworkMainContent(
                     value = levelLabels[selectedLevel],
                     options = levelLabels,
                     selected = selectedLevel,
+                    position = GroupItemPosition.Middle,
                     onSelect = { idx ->
                         DynamicArtworkFacade.setMatchLevel(context, levels[idx])
                         onSourceChanged()
                     },
                 )
-                AppSwitchPreference(
+                ZhiDivider()
+                ZhiSwitchItem(
                     title = stringResource(R.string.art_metered),
                     checked = meteredAllowed,
+                    position = GroupItemPosition.Middle,
                     onCheckedChange = {
                         DynamicArtworkFacade.setMeteredAllowed(context, it)
                         onSourceChanged()
                     },
                 )
-                AppSwitchPreference(
+                ZhiDivider()
+                ZhiSwitchItem(
                     title = stringResource(R.string.art_netease),
                     checked = neteaseEnabled,
+                    position = if (neteaseEnabled) GroupItemPosition.Middle else GroupItemPosition.Last,
                     onCheckedChange = { enabled ->
                         DynamicArtworkFacade.setNeteaseEnabled(context, enabled)
                         onSourceChanged()
@@ -642,9 +624,11 @@ private fun DynamicArtworkMainContent(
                         neteaseStatus.expired() -> stringResource(R.string.art_netease_expired)
                         else -> stringResource(R.string.art_netease_not_logged_in)
                     }
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.art_netease_account),
                         summary = accountSummary,
+                        position = GroupItemPosition.Last,
                         onClick = {
                             if (neteaseStatus.loggedIn()) showLogoutDialog = true else onOpenNeteaseLogin()
                         },
@@ -653,25 +637,29 @@ private fun DynamicArtworkMainContent(
             }
         }
 
-        item(key = "manage_title") { GlassSectionTitle(stringResource(R.string.art_manage_section)) }
         item(key = "manage_card") {
-            GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                ActionPreference(
+            GlassGroup(title = stringResource(R.string.art_manage_section)) {
+                ZhiNavItem(
                     title = stringResource(R.string.art_excluded_apps),
-                    summary = stringResource(R.string.art_excluded_count, excludedCount),
+                    value = stringResource(R.string.art_excluded_count, excludedCount),
+                    position = GroupItemPosition.First,
                     onClick = onOpenExcluded,
                 )
-                ActionPreference(
+                ZhiDivider()
+                ZhiNavItem(
                     title = stringResource(R.string.art_bindings),
-                    summary = stringResource(R.string.art_bindings_count, bindingsCount),
+                    value = stringResource(R.string.art_bindings_count, bindingsCount),
+                    position = GroupItemPosition.Middle,
                     onClick = onOpenBindings,
                 )
-                ActionPreference(
+                ZhiDivider()
+                ZhiNavItem(
                     title = stringResource(R.string.art_cache_limit),
-                    summary = stringResource(R.string.art_cache_limit_value, cacheLimitMb),
+                    value = stringResource(R.string.art_cache_limit_value, cacheLimitMb),
+                    position = GroupItemPosition.Middle,
                     onClick = {
                         customCacheDraft = cacheLimitMb.toString()
-                        showCacheLimitDialog = true
+                        showCacheLimitSheet = true
                     },
                 )
                 val stats = cacheStats
@@ -684,64 +672,91 @@ private fun DynamicArtworkMainContent(
                         stats.count(),
                     )
                 }
-                ActionPreference(
+                ZhiDivider()
+                ZhiNavItem(
                     title = stringResource(R.string.art_clear_cache),
                     summary = cacheSummary,
+                    position = GroupItemPosition.Last,
                     onClick = { showClearCacheDialog = true },
                 )
             }
         }
-        }
-        AppVerticalScrollbar(
-            state = listState,
-            topPadding = topPadding,
-            bottomPadding = bottomPadding,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
     }
 
-    if (showMarketDialog) {
-        val presets = remember(country) {
-            buildList {
-                if (!DynamicArtworkFacade.MARKET_PRESETS.contains(country)) add(country)
-                addAll(DynamicArtworkFacade.MARKET_PRESETS)
-            }
+    val presets = remember(country) {
+        buildList {
+            if (!DynamicArtworkFacade.MARKET_PRESETS.contains(country)) add(country)
+            addAll(DynamicArtworkFacade.MARKET_PRESETS)
         }
-        val probes = remember { mutableStateMapOf<String, MarketProbeResult>() }
-        LaunchedEffect(showMarketDialog) {
-            for (code in presets) {
-                probes[code] = withContext(Dispatchers.IO) { DynamicArtworkFacade.probeMarket(code) }
-            }
+    }
+    val probes = remember { mutableStateMapOf<String, MarketProbeResult>() }
+    LaunchedEffect(showMarketSheet) {
+        if (!showMarketSheet) return@LaunchedEffect
+        for (code in presets) {
+            probes[code] = withContext(Dispatchers.IO) { DynamicArtworkFacade.probeMarket(code) }
         }
-        AppDialog(
-            show = showMarketDialog,
-            title = stringResource(R.string.art_market),
-            onDismissRequest = { showMarketDialog = false },
+    }
+
+    ZhiBottomSheet(
+        visible = showMarketSheet,
+        onDismissRequest = { showMarketSheet = false },
+        title = stringResource(R.string.art_market),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
         ) {
-            DialogBody(modifier = Modifier.selectableGroup(), verticalSpacing = 2.dp) {
-                presets.forEach { code ->
+            GlassGroup(
+                modifier = Modifier.selectableGroup(),
+                insideSheet = true,
+            ) {
+                val totalRows = presets.size + 1
+                presets.forEachIndexed { idx, code ->
+                    if (idx > 0) ZhiDivider()
+                    val pos = resolveGroupPosition(idx, totalRows)
+                    val selected = code == country
                     val probe = probes[code]
                     val suffix = when {
                         probe == null -> ""
                         probe.reachable() -> " · " + stringResource(R.string.art_market_latency, probe.latencyMs())
                         else -> " · " + stringResource(R.string.art_market_timeout)
                     }
-                    GlassMenuItem(
-                        title = DynamicArtworkUiLogic.marketDisplayName(code) + suffix,
-                        selected = code == country,
-                        onClick = {
-                            DynamicArtworkFacade.setCountry(context, code)
-                            onSourceChanged()
-                            showMarketDialog = false
+                    val source = remember(code) { MutableInteractionSource() }
+                    Item(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = groupItemMinHeight(pos))
+                            .couiButtonFeedback(dark = dark, interactionSource = source, list = true)
+                            .selectable(
+                                selected = selected,
+                                interactionSource = source,
+                                indication = null,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    DynamicArtworkFacade.setCountry(context, code)
+                                    onSourceChanged()
+                                    showMarketSheet = false
+                                },
+                            ),
+                        trailing = {
+                            Spacer(Modifier.width(12.dp))
+                            RadioButton(selected = selected)
                         },
-                    )
+                        dark = dark,
+                        contentPadding = groupItemVerticalPadding(pos),
+                    ) {
+                        CouiText(
+                            text = DynamicArtworkUiLogic.marketDisplayName(code) + suffix,
+                            kind = CouiTextKind.ItemTitle,
+                            color = scheme.onSurface,
+                        )
+                    }
                 }
-                GlassMenuItem(
+                ZhiDivider()
+                ZhiNavItem(
                     title = stringResource(R.string.art_market_custom),
-                    selected = null,
+                    position = GroupItemPosition.Last,
                     onClick = {
-                        showMarketDialog = false
-                        customMarketDraft = country
+                        showMarketSheet = false
+                        customMarketState.setTextAndPlaceCursorAtEnd(country)
                         showCustomMarketDialog = true
                     },
                 )
@@ -749,130 +764,161 @@ private fun DynamicArtworkMainContent(
         }
     }
 
-    AppDialog(
-        show = showCustomMarketDialog,
-        title = stringResource(R.string.art_market_custom),
+    ZhiInputDialog(
+        visible = showCustomMarketDialog,
+        state = customMarketState,
         onDismissRequest = { showCustomMarketDialog = false },
-    ) {
-        DialogBody {
-            TextField(
-                value = customMarketDraft,
-                onValueChange = { if (it.length <= 4) customMarketDraft = it },
-                label = stringResource(R.string.art_market_custom_hint),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = { showCustomMarketDialog = false })
-            DialogAction(
-                text = stringResource(R.string.scr_confirm),
-                onClick = {
-                    if (DynamicArtworkFacade.setCountry(context, customMarketDraft)) {
-                        onSourceChanged()
-                        showCustomMarketDialog = false
-                    } else {
-                        Toast.makeText(context, resources.getString(R.string.art_market_invalid), Toast.LENGTH_SHORT).show()
-                    }
-                },
-            )
-        }
-    }
-
-    AppDialog(
-        show = showCacheLimitDialog,
-        title = stringResource(R.string.art_cache_limit),
-        onDismissRequest = { showCacheLimitDialog = false },
-    ) {
-        DialogBody(modifier = Modifier.selectableGroup(), verticalSpacing = 4.dp) {
-            DynamicArtworkUiLogic.CACHE_LIMIT_PRESETS_MB.forEach { mb ->
-                GlassMenuItem(
-                    title = stringResource(R.string.art_cache_limit_value, mb),
-                    selected = mb == cacheLimitMb,
-                    onClick = {
-                        coroutine.launch(Dispatchers.IO) { DynamicArtworkFacade.setCacheLimitMb(context, mb) }
-                        showCacheLimitDialog = false
-                    },
-                )
+        title = stringResource(R.string.art_market_custom),
+        placeholder = stringResource(R.string.art_market_custom_hint),
+        confirmText = stringResource(R.string.scr_confirm),
+        dismissText = stringResource(R.string.scr_cancel),
+        onConfirm = {
+            val draft = customMarketState.text.toString()
+            if (DynamicArtworkFacade.setCountry(context, draft)) {
+                onSourceChanged()
+                showCustomMarketDialog = false
+            } else {
+                Toast.makeText(context, resources.getString(R.string.art_market_invalid), Toast.LENGTH_SHORT).show()
             }
-            Spacer(Modifier.height(6.dp))
-            TextField(
+        },
+        inputTransformation = InputTransformation {
+            if (asCharSequence().length > 4) revertAllChanges()
+        },
+    )
+
+    ZhiBottomSheet(
+        visible = showCacheLimitSheet,
+        onDismissRequest = { showCacheLimitSheet = false },
+        title = stringResource(R.string.art_cache_limit),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            GlassGroup(
+                modifier = Modifier.selectableGroup(),
+                insideSheet = true,
+            ) {
+                DynamicArtworkUiLogic.CACHE_LIMIT_PRESETS_MB.forEachIndexed { idx, mb ->
+                    if (idx > 0) ZhiDivider()
+                    val pos = resolveGroupPosition(idx, DynamicArtworkUiLogic.CACHE_LIMIT_PRESETS_MB.size)
+                    val selected = mb == cacheLimitMb
+                    val source = remember(mb) { MutableInteractionSource() }
+                    Item(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = groupItemMinHeight(pos))
+                            .couiButtonFeedback(dark = dark, interactionSource = source, list = true)
+                            .selectable(
+                                selected = selected,
+                                interactionSource = source,
+                                indication = null,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    coroutine.launch(Dispatchers.IO) { DynamicArtworkFacade.setCacheLimitMb(context, mb) }
+                                    showCacheLimitSheet = false
+                                },
+                            ),
+                        trailing = {
+                            Spacer(Modifier.width(12.dp))
+                            RadioButton(selected = selected)
+                        },
+                        dark = dark,
+                        contentPadding = groupItemVerticalPadding(pos),
+                    ) {
+                        CouiText(
+                            text = stringResource(R.string.art_cache_limit_value, mb),
+                            kind = CouiTextKind.ItemTitle,
+                            color = scheme.onSurface,
+                        )
+                    }
+                }
+            }
+            UnderlinedTextField(
                 value = customCacheDraft,
                 onValueChange = { value -> if (value.all(Char::isDigit)) customCacheDraft = value },
-                label = stringResource(R.string.art_cache_limit_hint),
-                modifier = Modifier.fillMaxWidth(),
+                title = stringResource(R.string.art_cache_limit_hint),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                dark = dark,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             )
-        }
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = { showCacheLimitDialog = false })
-            DialogAction(
-                text = stringResource(R.string.scr_confirm),
-                onClick = {
-                    val mb = DynamicArtworkUiLogic.validateCacheLimitInput(customCacheDraft)
-                    if (mb == null) {
-                        Toast.makeText(context, resources.getString(R.string.art_cache_limit_invalid), Toast.LENGTH_SHORT).show()
-                    } else {
-                        coroutine.launch(Dispatchers.IO) { DynamicArtworkFacade.setCacheLimitMb(context, mb) }
-                        showCacheLimitDialog = false
-                    }
-                },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    modifier = Modifier.weight(1f),
+                    text = stringResource(R.string.scr_cancel),
+                    onClick = { showCacheLimitSheet = false },
+                    style = CouiButtonStyle.Secondary,
+                    dark = dark,
+                )
+                Button(
+                    modifier = Modifier.weight(1f),
+                    text = stringResource(R.string.scr_confirm),
+                    onClick = {
+                        val mb = DynamicArtworkUiLogic.validateCacheLimitInput(customCacheDraft)
+                        if (mb == null) {
+                            Toast.makeText(
+                                context,
+                                resources.getString(R.string.art_cache_limit_invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            coroutine.launch(Dispatchers.IO) { DynamicArtworkFacade.setCacheLimitMb(context, mb) }
+                            showCacheLimitSheet = false
+                        }
+                    },
+                    style = CouiButtonStyle.Primary,
+                    dark = dark,
+                )
+            }
         }
     }
 
-    AppDialog(
-        show = showClearCacheDialog,
-        title = stringResource(R.string.art_clear_cache),
+    ZhiDialog(
+        visible = showClearCacheDialog,
         onDismissRequest = { showClearCacheDialog = false },
-    ) {
-        Text(stringResource(R.string.art_clear_cache_confirm), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = { showClearCacheDialog = false })
-            DialogAction(
-                text = stringResource(R.string.scr_confirm),
-                destructive = true,
-                onClick = {
-                    showClearCacheDialog = false
-                    coroutine.launch {
-                        withContext(Dispatchers.IO) { DynamicArtworkFacade.clearCache(context) }
-                        onCacheCleared()
-                        Toast.makeText(context, resources.getString(R.string.art_cache_cleared), Toast.LENGTH_SHORT).show()
-                    }
-                },
-            )
-        }
-    }
+        title = stringResource(R.string.art_clear_cache),
+        message = stringResource(R.string.art_clear_cache_confirm),
+        confirmText = stringResource(R.string.scr_confirm),
+        destructiveConfirm = true,
+        dismissText = stringResource(R.string.scr_cancel),
+        onConfirm = {
+            showClearCacheDialog = false
+            coroutine.launch {
+                withContext(Dispatchers.IO) { DynamicArtworkFacade.clearCache(context) }
+                onCacheCleared()
+                Toast.makeText(context, resources.getString(R.string.art_cache_cleared), Toast.LENGTH_SHORT).show()
+            }
+        },
+    )
 
-    AppDialog(
-        show = showLogoutDialog,
-        title = stringResource(R.string.art_netease_logout),
+    ZhiDialog(
+        visible = showLogoutDialog,
         onDismissRequest = { showLogoutDialog = false },
-    ) {
-        Text(stringResource(R.string.art_netease_logout_confirm), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = { showLogoutDialog = false })
-            DialogAction(
-                text = stringResource(R.string.scr_confirm),
-                destructive = true,
-                onClick = {
-                    showLogoutDialog = false
-                    DynamicArtworkFacade.logoutNetease(context)
-                    onCacheCleared()
-                },
-            )
-        }
-    }
+        title = stringResource(R.string.art_netease_logout),
+        message = stringResource(R.string.art_netease_logout_confirm),
+        confirmText = stringResource(R.string.scr_confirm),
+        destructiveConfirm = true,
+        dismissText = stringResource(R.string.scr_cancel),
+        onConfirm = {
+            showLogoutDialog = false
+            DynamicArtworkFacade.logoutNetease(context)
+            onCacheCleared()
+        },
+    )
 }
 
 @Composable
 private fun DynamicArtworkExcludedAppsContent(
+    title: String,
+    bottomInnerPadding: Dp,
     settings: ArtworkDisplaySettings,
-    topPadding: Dp,
-    bottomPadding: Dp,
-    scroll: top.yukonga.miuix.kmp.basic.ScrollBehavior,
-    haze: dev.chrisbanes.haze.HazeState,
+    onBack: () -> Unit,
     onSaveSettings: (ArtworkDisplaySettings) -> Unit,
 ) {
     val context = LocalContext.current
+    val dark = CouiTheme.isDark
     var search by rememberSaveable { mutableStateOf("") }
 
     val installedApps by produceState<List<Pair<String, String>>>(emptyList(), context) {
@@ -889,42 +935,56 @@ private fun DynamicArtworkExcludedAppsContent(
     }
 
     val excludedListState = rememberLazyListState()
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = excludedListState,
-            modifier = Modifier.fillMaxSize().overScrollVertical()
-                .nestedScroll(scroll.nestedScrollConnection).headerBlurSource(haze),
-            contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
-            overscrollEffect = null,
-        ) {
-            item(key = "controls") {
-                GlassCard(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextField(
-                            value = search,
-                            onValueChange = { search = it },
-                            label = stringResource(R.string.art_search_apps),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (settings.excludedPackages().isNotEmpty() || settings.allowedDefaultPackages().isNotEmpty()) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(
-                                    text = stringResource(R.string.art_excluded_reset),
-                                    onClick = { onSaveSettings(settings.withResetExclusions()) },
-                                )
-                            }
+    val headerFg = rememberHeaderForegroundColor()
+
+    ZhiCouiPage(
+        title = title,
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        listState = excludedListState,
+        bottomInnerPadding = bottomInnerPadding,
+        imeAware = true,
+    ) {
+        item(key = "controls") {
+            GlassGroup {
+                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    UnderlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        title = stringResource(R.string.art_search_apps),
+                        dark = dark,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (settings.excludedPackages().isNotEmpty() || settings.allowedDefaultPackages().isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Button(
+                                text = stringResource(R.string.art_excluded_reset),
+                                onClick = { onSaveSettings(settings.withResetExclusions()) },
+                                style = CouiButtonStyle.Secondary,
+                                dark = dark,
+                            )
                         }
                     }
                 }
             }
+        }
+        if (visibleApps.isNotEmpty()) {
             item(key = "list") {
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    visibleApps.forEach { app ->
+                GlassGroup {
+                    visibleApps.forEachIndexed { idx, app ->
+                        if (idx > 0) ZhiDivider()
+                        val pos = resolveGroupPosition(idx, visibleApps.size)
                         androidx.compose.runtime.key(app.packageName) {
-                            AppSwitchPreference(
+                            ZhiSwitchItem(
                                 title = app.label,
                                 summary = app.packageName,
                                 checked = app.excluded,
+                                position = pos,
                                 onCheckedChange = { exclude ->
                                     onSaveSettings(settings.withPackageExcluded(app.packageName, exclude))
                                 },
@@ -934,12 +994,6 @@ private fun DynamicArtworkExcludedAppsContent(
                 }
             }
         }
-        AppVerticalScrollbar(
-            state = excludedListState,
-            topPadding = topPadding,
-            bottomPadding = bottomPadding,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
     }
 }
 
@@ -965,14 +1019,15 @@ private fun loadLaunchableAndMediaApps(context: Context): List<Pair<String, Stri
 
 @Composable
 private fun DynamicArtworkNeteaseLoginContent(
-    topPadding: Dp,
-    bottomPadding: Dp,
-    scroll: top.yukonga.miuix.kmp.basic.ScrollBehavior,
-    haze: dev.chrisbanes.haze.HazeState,
+    title: String,
+    bottomInnerPadding: Dp,
+    onBack: () -> Unit,
     onSignedIn: () -> Unit,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
     var attempt by remember { mutableIntStateOf(0) }
     var qrSession by remember { mutableStateOf<QrSession?>(null) }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -1028,74 +1083,76 @@ private fun DynamicArtworkNeteaseLoginContent(
     }
 
     val qrListState = rememberLazyListState()
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = qrListState,
-            modifier = Modifier.fillMaxSize().overScrollVertical()
-                .nestedScroll(scroll.nestedScrollConnection).headerBlurSource(haze),
-            contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
-            overscrollEffect = null,
-        ) {
-            item(key = "qr_card") {
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+    val headerFg = rememberHeaderForegroundColor()
+
+    ZhiCouiPage(
+        title = title,
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        listState = qrListState,
+        bottomInnerPadding = bottomInnerPadding,
+    ) {
+        item(key = "qr_card") {
+            GlassGroup {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(224.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(224.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White)
-                                .padding(12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val bmp = qrBitmap
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = stringResource(R.string.art_netease_login_title),
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                        val bmp = qrBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = stringResource(R.string.art_netease_login_title),
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
-                        Text(
-                            text = stringResource(statusRes),
+                    }
+                    BasicText(
+                        text = stringResource(statusRes),
+                        style = TextStyle(
                             fontSize = 15.sp,
-                            color = MiuixTheme.colorScheme.onSurface,
+                            color = scheme.onSurface,
+                        ),
+                    )
+                    if (expired) {
+                        Button(
+                            text = stringResource(R.string.art_qr_refresh),
+                            onClick = { attempt++ },
+                            style = CouiButtonStyle.Primary,
+                            dark = dark,
                         )
-                        if (expired) {
-                            Button(onClick = { attempt++ }) {
-                                Text(stringResource(R.string.art_qr_refresh))
-                            }
-                        }
                     }
                 }
             }
         }
-        AppVerticalScrollbar(
-            state = qrListState,
-            topPadding = topPadding,
-            bottomPadding = bottomPadding,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
     }
 }
 
 @Composable
 private fun DynamicArtworkBindingsContent(
+    title: String,
+    bottomInnerPadding: Dp,
     revision: Int,
     refreshNonce: Int,
-    topPadding: Dp,
-    bottomPadding: Dp,
-    scroll: top.yukonga.miuix.kmp.basic.ScrollBehavior,
-    haze: dev.chrisbanes.haze.HazeState,
+    onBack: () -> Unit,
     onChanged: () -> Unit,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val coroutine = rememberCoroutineScope()
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
 
     var localAlbum by rememberSaveable { mutableStateOf("") }
     var localArtist by rememberSaveable { mutableStateOf("") }
@@ -1108,6 +1165,7 @@ private fun DynamicArtworkBindingsContent(
     var importProgress by remember { mutableIntStateOf(0) }
     val cancelFlag = remember { AtomicBoolean(false) }
     var pendingDelete by remember { mutableStateOf<AlbumBinding?>(null) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     val bindings by produceState<List<AlbumBinding>>(emptyList(), revision, refreshNonce) {
         value = withContext(Dispatchers.IO) { DynamicArtworkFacade.getBindings(context) }
@@ -1174,80 +1232,104 @@ private fun DynamicArtworkBindingsContent(
     }
 
     val bindingsListState = rememberLazyListState()
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = bindingsListState,
-            modifier = Modifier.fillMaxSize().overScrollVertical()
-                .nestedScroll(scroll.nestedScrollConnection).headerBlurSource(haze),
-            contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
-            overscrollEffect = null,
-        ) {
+    val headerFg = rememberHeaderForegroundColor()
+
+    ZhiCouiPage(
+        title = title,
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        listState = bindingsListState,
+        bottomInnerPadding = bottomInnerPadding,
+        imeAware = true,
+    ) {
         item(key = "bind_form") {
-            GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextField(
+            GlassGroup {
+                Column(Modifier.padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    UnderlinedTextField(
                         value = localAlbum,
                         onValueChange = { localAlbum = it },
-                        label = stringResource(R.string.art_local_album),
+                        title = stringResource(R.string.art_local_album),
+                        dark = dark,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    TextField(
+                    UnderlinedTextField(
                         value = localArtist,
                         onValueChange = { localArtist = it },
-                        label = stringResource(R.string.art_local_artist),
+                        title = stringResource(R.string.art_local_artist),
+                        dark = dark,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SourceChip(
-                            label = stringResource(R.string.art_bind_source_apple),
-                            selected = sourceTab == 0,
-                            onClick = { sourceTab = 0; candidates = emptyList(); searchedOnce = false },
-                            modifier = Modifier.weight(1f),
+                    if (neteaseEnabled) {
+                        ZhiSegmentedControl(
+                            labels = listOf(
+                                stringResource(R.string.art_bind_source_apple),
+                                stringResource(R.string.art_bind_source_netease),
+                            ),
+                            selectedIndex = sourceTab.coerceIn(0, 1),
+                            onSelected = { idx ->
+                                sourceTab = idx
+                                candidates = emptyList()
+                                searchedOnce = false
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         )
-                        if (neteaseEnabled) {
-                            SourceChip(
-                                label = stringResource(R.string.art_bind_source_netease),
-                                selected = sourceTab == 1,
-                                onClick = { sourceTab = 1; candidates = emptyList(); searchedOnce = false },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                    } else if (sourceTab != 0) {
+                        sourceTab = 0
                     }
-                    TextField(
+                    UnderlinedTextField(
                         value = searchTerm,
                         onValueChange = { searchTerm = it },
-                        label = stringResource(R.string.art_search_term),
+                        title = stringResource(R.string.art_search_term),
+                        dark = dark,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Button(
+                            text = if (searching) stringResource(R.string.scr_loading) else stringResource(R.string.art_search_action),
                             onClick = ::triggerSearch,
                             enabled = !searching && !importing,
+                            style = CouiButtonStyle.Primary,
+                            dark = dark,
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (searching) stringResource(R.string.scr_loading) else stringResource(R.string.art_search_action))
-                        }
-                        TextButton(
+                        )
+                        Button(
                             text = if (importing) {
                                 stringResource(R.string.art_importing_progress, importProgress)
                             } else {
                                 stringResource(R.string.art_import_local)
                             },
-                            enabled = !importing,
                             onClick = {
                                 if (localAlbum.trim().isEmpty()) {
-                                    Toast.makeText(context, resources.getString(R.string.art_err_local_album), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        resources.getString(R.string.art_err_local_album),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 } else {
                                     pickVideoLauncher.launch(arrayOf("video/*"))
                                 }
                             },
+                            enabled = !importing,
+                            style = CouiButtonStyle.Secondary,
+                            dark = dark,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                     if (importing) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Button(
                                 text = stringResource(R.string.art_cancel_import),
                                 onClick = { cancelFlag.set(true) },
+                                style = CouiButtonStyle.Secondary,
+                                dark = dark,
                             )
                         }
                     }
@@ -1257,19 +1339,24 @@ private fun DynamicArtworkBindingsContent(
 
         if (searchedOnce) {
             item(key = "results_card") {
-                Spacer(Modifier.height(10.dp))
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
+                GlassGroup {
                     if (candidates.isEmpty() && !searching) {
-                        Text(
+                        BasicText(
                             text = stringResource(R.string.art_no_results),
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            style = TextStyle(fontSize = 14.sp, color = scheme.onSurfaceVariant),
                             modifier = Modifier.padding(16.dp),
                         )
                     } else {
-                        candidates.forEach { candidate ->
-                            CandidateRow(candidate = candidate) {
+                        candidates.forEachIndexed { idx, candidate ->
+                            if (idx > 0) ZhiDivider(startIndent = 76.dp)
+                            val pos = resolveGroupPosition(idx, candidates.size)
+                            CandidateRow(candidate = candidate, position = pos) {
                                 if (localAlbum.trim().isEmpty()) {
-                                    Toast.makeText(context, resources.getString(R.string.art_err_local_album), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        resources.getString(R.string.art_err_local_album),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 } else {
                                     coroutine.launch {
                                         val res = withContext(Dispatchers.IO) {
@@ -1278,7 +1365,11 @@ private fun DynamicArtworkBindingsContent(
                                             }
                                         }
                                         res.onSuccess {
-                                            Toast.makeText(context, resources.getString(R.string.art_bind_saved), Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(
+                                                context,
+                                                resources.getString(R.string.art_bind_saved),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
                                             onChanged()
                                         }.onFailure { showError(it) }
                                     }
@@ -1291,10 +1382,11 @@ private fun DynamicArtworkBindingsContent(
         }
 
         if (recents.isNotEmpty()) {
-            item(key = "recent_title") { GlassSectionTitle(stringResource(R.string.art_recent_albums)) }
             item(key = "recent_card") {
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    recents.forEach { entry ->
+                GlassGroup(title = stringResource(R.string.art_recent_albums)) {
+                    recents.forEachIndexed { idx, entry ->
+                        if (idx > 0) ZhiDivider()
+                        val pos = resolveGroupPosition(idx, recents.size + 1)
                         val labelRes = when (entry.outcome()) {
                             RecentOutcome.MATCHED -> R.string.art_outcome_matched
                             RecentOutcome.BOUND -> R.string.art_outcome_bound
@@ -1303,10 +1395,11 @@ private fun DynamicArtworkBindingsContent(
                             RecentOutcome.EDITIONS -> R.string.art_outcome_editions
                             RecentOutcome.FAILED -> R.string.art_outcome_failed
                         }
-                        ActionPreference(
+                        ZhiNavItem(
                             title = entry.album(),
                             summary = listOf(entry.artist(), stringResource(labelRes))
                                 .filter { it.isNotBlank() }.joinToString(" · "),
+                            position = pos,
                             onClick = {
                                 localAlbum = entry.album()
                                 localArtist = entry.artist()
@@ -1319,133 +1412,124 @@ private fun DynamicArtworkBindingsContent(
                             },
                         )
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
-                        TextButton(
+                    ZhiDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(
                             text = stringResource(R.string.art_clear_recent),
                             onClick = {
                                 DynamicArtworkFacade.clearRecentAlbums(context)
                                 onChanged()
                             },
+                            style = CouiButtonStyle.Secondary,
+                            dark = dark,
                         )
                     }
                 }
             }
         }
 
-        item(key = "saved_title") { GlassSectionTitle(stringResource(R.string.art_saved_bindings)) }
         item(key = "saved_card") {
-            GlassCard(Modifier.padding(horizontal = 12.dp)) {
+            GlassGroup(title = stringResource(R.string.art_saved_bindings)) {
                 if (bindings.isEmpty()) {
-                    Text(
+                    BasicText(
                         text = stringResource(R.string.art_no_bindings),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = TextStyle(fontSize = 14.sp, color = scheme.onSurfaceVariant),
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    bindings.forEach { binding ->
-                        SavedBindingRow(binding = binding, onClick = { pendingDelete = binding })
+                    bindings.forEachIndexed { idx, binding ->
+                        if (idx > 0) ZhiDivider(startIndent = 76.dp)
+                        SavedBindingRow(
+                            binding = binding,
+                            position = resolveGroupPosition(idx, bindings.size),
+                            onClick = {
+                                pendingDelete = binding
+                                showDeleteDialog = true
+                            },
+                        )
                     }
                 }
             }
         }
     }
-        AppVerticalScrollbar(
-            state = bindingsListState,
-            topPadding = topPadding,
-            bottomPadding = bottomPadding,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-    }
 
     val deleteTarget = pendingDelete
-    AppDialog(
-        show = deleteTarget != null,
+    ZhiDialog(
+        visible = showDeleteDialog && deleteTarget != null,
+        onDismissRequest = {
+            showDeleteDialog = false
+            pendingDelete = null
+        },
         title = stringResource(R.string.scr_delete),
-        onDismissRequest = { pendingDelete = null },
-    ) {
-        if (deleteTarget != null) {
-            Text(
-                text = stringResource(R.string.art_bind_delete_confirm, deleteTarget.localAlbum()),
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = { pendingDelete = null })
-            DialogAction(
-                text = stringResource(R.string.scr_confirm),
-                destructive = true,
-                onClick = {
-                    val target = deleteTarget
-                    pendingDelete = null
-                    if (target != null) {
-                        coroutine.launch {
-                            withContext(Dispatchers.IO) { DynamicArtworkFacade.removeBinding(context, target) }
-                            onChanged()
-                        }
-                    }
-                },
-            )
-        }
-    }
+        message = deleteTarget?.let { stringResource(R.string.art_bind_delete_confirm, it.localAlbum()) },
+        confirmText = stringResource(R.string.scr_confirm),
+        destructiveConfirm = true,
+        dismissText = stringResource(R.string.scr_cancel),
+        onConfirm = {
+            val target = deleteTarget
+            showDeleteDialog = false
+            pendingDelete = null
+            if (target != null) {
+                coroutine.launch {
+                    withContext(Dispatchers.IO) { DynamicArtworkFacade.removeBinding(context, target) }
+                    onChanged()
+                }
+            }
+        },
+    )
 }
 
 @Composable
-private fun SourceChip(
-    label: String,
-    selected: Boolean,
+private fun CandidateRow(
+    candidate: SearchCandidate,
+    position: GroupItemPosition,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val primary = MiuixTheme.colorScheme.primary
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) primary.copy(alpha = 0.16f) else MiuixTheme.colorScheme.surface.copy(alpha = 0.55f))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) primary else MiuixTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-@Composable
-private fun CandidateRow(candidate: SearchCandidate, onClick: () -> Unit) {
     val context = LocalContext.current
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
+    val source = remember { MutableInteractionSource() }
     val thumb by produceState<Bitmap?>(null, candidate.artworkUrl()) {
         value = if (candidate.artworkUrl().isBlank()) null else withContext(Dispatchers.IO) {
             DynamicArtworkFacade.loadUrlThumbnail(context, candidate.artworkUrl(), 120)
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = groupItemMinHeight(position))
+            .couiButtonFeedback(dark = dark, interactionSource = source, list = true)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
+            .padding(groupItemVerticalPadding(position)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverThumbnail(thumb)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            BasicText(
                 text = candidate.title(),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MiuixTheme.colorScheme.onSurface,
             )
             val sub = listOf(candidate.artist(), candidate.detail())
                 .filter { it.isNotBlank() }.joinToString(" · ")
             if (sub.isNotBlank()) {
-                Text(
+                BasicText(
                     text = sub,
-                    fontSize = 12.sp,
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
         }
@@ -1453,8 +1537,15 @@ private fun CandidateRow(candidate: SearchCandidate, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SavedBindingRow(binding: AlbumBinding, onClick: () -> Unit) {
+private fun SavedBindingRow(
+    binding: AlbumBinding,
+    position: GroupItemPosition,
+    onClick: () -> Unit,
+) {
     val context = LocalContext.current
+    val dark = CouiTheme.isDark
+    val scheme = CouiTheme.colorSchemeFor(dark)
+    val source = remember { MutableInteractionSource() }
     val thumb by produceState<Bitmap?>(null, binding) {
         value = withContext(Dispatchers.IO) {
             DynamicArtworkFacade.loadBindingThumbnail(context, binding, 120)
@@ -1466,28 +1557,37 @@ private fun SavedBindingRow(binding: AlbumBinding, onClick: () -> Unit) {
         else -> stringResource(R.string.art_bind_source_apple)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = groupItemMinHeight(position))
+            .couiButtonFeedback(dark = dark, interactionSource = source, list = true)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
+            .padding(groupItemVerticalPadding(position)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverThumbnail(thumb)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            BasicText(
                 text = binding.localAlbum(),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MiuixTheme.colorScheme.onSurface,
             )
             val subtitle = listOf(binding.title(), sourceLabel)
                 .filter { it.isNotBlank() }.joinToString(" · ")
-            Text(
+            BasicText(
                 text = subtitle,
-                fontSize = 12.sp,
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceVariant,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
     }
@@ -1495,11 +1595,12 @@ private fun SavedBindingRow(binding: AlbumBinding, onClick: () -> Unit) {
 
 @Composable
 private fun CoverThumbnail(bitmap: Bitmap?) {
+    val scheme = CouiTheme.colorScheme
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.55f)),
+            .background(scheme.surface.copy(alpha = 0.55f)),
     ) {
         if (bitmap != null) {
             Image(

@@ -30,7 +30,11 @@ final class ArtworkPacedPlayer {
     private final Handler media;
     private final ArtworkFramePacer pacer;
     private final Listener listener;
+    private record QueuedOutput(int index, long ptsUs) {}
     private final Object token = new Object();
+    private final java.util.ArrayDeque<Integer> pausedInputs = new java.util.ArrayDeque<>();
+    private final java.util.ArrayDeque<QueuedOutput> scheduledOutputs = new java.util.ArrayDeque<>();
+    private final java.util.ArrayDeque<QueuedOutput> pausedOutputs = new java.util.ArrayDeque<>();
     private MediaExtractor extractor;
     private MediaCodec codec;
     private long loopOffsetUs;
@@ -81,16 +85,36 @@ final class ArtworkPacedPlayer {
         if (!released) codec.setOutputSurface(surface);
     }
 
-    /** Freezes on the last rendered frame; held output stays with the codec until release. */
+    /** Freezes on the last rendered frame while retaining queued codec buffers for resume. */
     void pause() {
+        if (released || paused) return;
         paused = true;
         media.removeCallbacksAndMessages(token);
+        pausedOutputs.addAll(scheduledOutputs);
+        scheduledOutputs.clear();
+    }
+
+    /** Resumes from the frozen frame with a freshly anchored presentation clock. */
+    void resume() {
+        if (released || !paused) return;
+        paused = false;
+        clockBaseNs = -1;
+        while (!pausedOutputs.isEmpty() && !released && !paused) {
+            QueuedOutput queued = pausedOutputs.removeFirst();
+            schedule(queued.index(), queued.ptsUs());
+        }
+        while (!pausedInputs.isEmpty() && !released && !paused) {
+            feed(pausedInputs.removeFirst());
+        }
     }
 
     void release() {
         if (released) return;
         released = true;
         media.removeCallbacksAndMessages(token);
+        pausedInputs.clear();
+        scheduledOutputs.clear();
+        pausedOutputs.clear();
         if (codec != null) {
             try { codec.stop(); } catch (RuntimeException ignored) {}
             try { codec.release(); } catch (RuntimeException ignored) {}
@@ -99,7 +123,11 @@ final class ArtworkPacedPlayer {
     }
 
     private void feed(int index) {
-        if (released || paused) return;
+        if (released) return;
+        if (paused) {
+            pausedInputs.addLast(index);
+            return;
+        }
         try {
             ByteBuffer buffer = codec.getInputBuffer(index);
             int size = extractor.readSampleData(buffer, 0);
@@ -124,7 +152,11 @@ final class ArtworkPacedPlayer {
     }
 
     private void schedule(int index, long ptsUs) {
-        if (released || paused) return;
+        if (released) return;
+        if (paused) {
+            pausedOutputs.addLast(new QueuedOutput(index, ptsUs));
+            return;
+        }
         long now = System.nanoTime();
         if (clockBaseNs < 0) {
             clockBaseNs = now;
@@ -137,14 +169,21 @@ final class ArtworkPacedPlayer {
             dueNs = now;
         }
         long delayMs = Math.max(0L, (dueNs - now) / 1_000_000L);
-        media.postAtTime(() -> present(index, ptsUs), token, SystemClock.uptimeMillis() + delayMs);
+        QueuedOutput queued = new QueuedOutput(index, ptsUs);
+        scheduledOutputs.addLast(queued);
+        media.postAtTime(() -> present(queued), token, SystemClock.uptimeMillis() + delayMs);
     }
 
-    private void present(int index, long ptsUs) {
+    private void present(QueuedOutput queued) {
+        scheduledOutputs.remove(queued);
         if (released) return;
-        boolean render = !paused && pacer.accept(ptsUs * 1000L);
+        if (paused) {
+            pausedOutputs.addFirst(queued);
+            return;
+        }
+        boolean render = pacer.accept(queued.ptsUs() * 1000L);
         try {
-            codec.releaseOutputBuffer(index, render);
+            codec.releaseOutputBuffer(queued.index(), render);
         } catch (RuntimeException error) {
             fail();
             return;

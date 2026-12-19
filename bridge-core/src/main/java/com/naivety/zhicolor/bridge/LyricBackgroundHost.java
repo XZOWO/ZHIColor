@@ -121,8 +121,10 @@ final class LyricBackgroundHost {
     private long lastIdentityChangedAtMs;
     private MediaController mediaController;
     private String mediaIdentity = "";
+    private String mediaTrackKey = "";
     private volatile String stableMediaTitle = "";
     private volatile String stableMediaArtist = "";
+    private volatile String stableMediaAlbum = "";
     private volatile long stableMediaDurationMs = 0L;
     private long mediaGeneration, metadataRevision;
     private MediaMetadata pendingMetadata;
@@ -140,7 +142,13 @@ final class LyricBackgroundHost {
     private boolean lastPublishedShapedBridge;
     private volatile String cachedAudioPlayerPackage = "";
     private volatile int cachedAudioPlayerUid = -1;
-    private final Runnable immediateRefresh = () -> { refreshSlots(); schedule(); };
+    private final java.util.concurrent.atomic.AtomicBoolean immediateRefreshPending =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final Runnable immediateRefresh = () -> {
+        immediateRefreshPending.set(false);
+        refreshSlots();
+        schedule();
+    };
     private final Runnable pulse = () -> {
         scheduled = false;
         refreshSlots();
@@ -205,13 +213,80 @@ final class LyricBackgroundHost {
     }
 
     /** Native visibility/playback events are immediate; the periodic pulse is only clock correction. */
+    private void postImmediateRefresh() {
+        if (immediateRefreshPending.compareAndSet(false, true)) {
+            main.post(immediateRefresh);
+        }
+    }
+
     void stateChanged() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.removeCallbacks(immediateRefresh); main.post(immediateRefresh); return;
+            postImmediateRefresh(); return;
         }
         if (!backgrounds.isEmpty() || !sections.isEmpty() || systemShapedArtwork.hasTrackedModels()) {
-            main.removeCallbacks(immediateRefresh); main.post(immediateRefresh);
+            postImmediateRefresh();
         }
+    }
+
+    void onViewVisibilityChanged(View view) {
+        if (isRelevantForVisibility(view)) {
+            stateChanged();
+        }
+    }
+
+    void onViewWindowVisibilityChanged(View view) {
+        if (view != null
+                && (backgrounds.containsKey(view)
+                || sections.containsKey(view)
+                || observedTargets.contains(view))) {
+            stateChanged();
+        }
+    }
+
+    private boolean isRelevantForVisibility(View view) {
+        if (view == null) return false;
+        if (backgrounds.isEmpty()
+                && sections.isEmpty()
+                && observedTargets.isEmpty()
+                && !systemShapedArtwork.hasTrackedModels()
+                && !glowSynchronizer.hasTrackedViews()
+                && !cardContrastSynchronizer.hasTrackedViews()) {
+            return false;
+        }
+        if (backgrounds.containsKey(view)
+                || sections.containsKey(view)
+                || observedTargets.contains(view)
+                || glowSynchronizer.tracksView(view)
+                || cardContrastSynchronizer.tracksView(view)
+                || OfficialLyricViewportSupport.isLyricsRecyclerView(view)) {
+            return true;
+        }
+        for (SectionSlot slot : sections.values()) {
+            if (slot != null && slot.aodOwner == view) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            for (View bgTarget : backgrounds.keySet()) {
+                if (isAncestorView(view, bgTarget)) return true;
+            }
+            for (View sectionTarget : sections.keySet()) {
+                if (isAncestorView(view, sectionTarget)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAncestorView(View candidateAncestor, View descendant) {
+        if (candidateAncestor == null || descendant == null) return false;
+        android.view.ViewParent cur = descendant.getParent();
+        int hops = 0;
+        while (cur != null && hops < 24) {
+            if (cur == candidateAncestor) return true;
+            cur = cur.getParent();
+            hops++;
+        }
+        return false;
     }
 
     void settings(Context context) {
@@ -342,8 +417,7 @@ final class LyricBackgroundHost {
                     || !Objects.equals(mediaFrame.player, lastTrackSignalPlayer)) {
                 schedule();
             } else {
-                main.removeCallbacks(immediateRefresh);
-                main.post(immediateRefresh);
+                postImmediateRefresh();
             }
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -354,9 +428,17 @@ final class LyricBackgroundHost {
     }
 
     void detach(View target) {
-        sections.remove(target);
+        if (target == null) return;
+        boolean removedSection = sections.remove(target) != null;
         BackdropSlot backdrop = backgrounds.remove(target);
         if (backdrop != null) backdrop.release();
+        if (!removedSection
+                && backdrop == null
+                && !observedTargets.contains(target)
+                && !glowSynchronizer.tracksView(target)
+                && !cardContrastSynchronizer.tracksView(target)) {
+            return;
+        }
         stateChanged();
         syncControlGlow();
         syncBackdropContrast();
@@ -371,6 +453,7 @@ final class LyricBackgroundHost {
         immersiveBgHostId = 0;
         main.removeCallbacks(pulse);
         main.removeCallbacks(immediateRefresh);
+        immediateRefreshPending.set(false);
         main.removeCallbacks(staticArtRetry);
         scheduled = false;
         staticRetryScheduled = false;
@@ -383,7 +466,9 @@ final class LyricBackgroundHost {
             target.removeOnLayoutChangeListener(layoutChangeListener);
         }
         observedTargets.clear();
-        mediaController = null; mediaIdentity = ""; pendingMetadata = null;
+        mediaController = null; mediaIdentity = ""; mediaTrackKey = ""; pendingMetadata = null;
+        stableMediaTitle = ""; stableMediaArtist = ""; stableMediaAlbum = ""; stableMediaDurationMs = 0L;
+        BridgeArtworkSnapshot.clear();
         metadataDirty = true; audioSessionDirty = true; missingArtRetries = 0;
         mediaReadAt = 0L; audioSessionReadAt = 0L;
         lastPublishedShapedEnabled = null; lastPublishedShapedOptions = null;
@@ -409,7 +494,7 @@ final class LyricBackgroundHost {
             metadataDirty = true;
         }
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post(immediateRefresh);
+            postImmediateRefresh();
         } else if (capturedFallback && (mediaFrame == null || mediaFrame.artMissing)) {
             schedule();
         }
@@ -502,7 +587,7 @@ final class LyricBackgroundHost {
             if (staticVisible) slot.ensureContent();
             boolean eligible = slot.content != null && backgroundEligible(slot.target);
             if (slot.content != null) {
-                slot.content.setOptions(options.backgroundAnimation, options.backgroundAnimation);
+                slot.content.setOptions(true, options.backgroundAnimation);
                 slot.content.setStaticVisible(staticVisible);
                 slot.content.setActive(active);
                 if (staticVisible) {
@@ -597,6 +682,7 @@ final class LyricBackgroundHost {
         final String snapshotIdentity = mediaIdentity;
         final String snapshotTitle = stableMediaTitle;
         final String snapshotArtist = stableMediaArtist;
+        final String snapshotAlbum = stableMediaAlbum;
         final long snapshotDurationMs = stableMediaDurationMs;
         final MediaMetadata snapshot = pendingMetadata;
         final MediaFrame previousFrame = mediaFrame;
@@ -624,7 +710,7 @@ final class LyricBackgroundHost {
                     MediaMetadata data = snapshot != null ? snapshot : controller.getMetadata();
                     resolvedMeta = inspectMetadata(
                             frame.player, data, snapshotIdentity,
-                            snapshotTitle, snapshotArtist, snapshotDurationMs);
+                            snapshotTitle, snapshotArtist, snapshotAlbum, snapshotDurationMs);
                     frame.identity = resolvedMeta.identity;
                     if (data != null) {
                         frame.art = data.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
@@ -664,20 +750,27 @@ final class LyricBackgroundHost {
                     return;
                 }
                 boolean identityChanged = !frame.identity.isEmpty() && !frame.identity.equals(mediaIdentity);
+                boolean trackChanged = identityChanged && !(committedMeta != null && committedMeta.sameTrackRecovery);
                 long nowElapsed = SystemClock.elapsedRealtime();
                 if (frame.art == null) {
-                    Bitmap fallback = usableNativeFallbackArt(identityChanged);
+                    Bitmap fallback = usableNativeFallbackArt(trackChanged);
                     if (fallback != null) {
                         frame.art = fallback;
                     }
                 }
                 if (committedMeta != null && !committedMeta.driftedSameTrack) {
-                    rememberStableMetadataLocked(committedMeta, identityChanged);
+                    rememberStableMetadataLocked(committedMeta, trackChanged);
                 }
-                if (identityChanged) {
+                if (trackChanged) {
                     mediaIdentity = frame.identity;
                     mediaGeneration++;
+                    mediaTrackKey = "";
                     lastIdentityChangedAtMs = nowElapsed;
+                } else if (identityChanged) {
+                    mediaIdentity = frame.identity;
+                }
+                if (mediaTrackKey.isEmpty() && !mediaIdentity.isEmpty()) {
+                    mediaTrackKey = "media:" + mediaGeneration + ":" + Integer.toHexString(mediaIdentity.hashCode());
                 }
                 if (frame.art == null) {
                     frame.artMissing = true;
@@ -687,7 +780,16 @@ final class LyricBackgroundHost {
                     missingArtRetries = 0;
                 }
                 frame.generation = mediaGeneration;
-                frame.track = "media:" + mediaGeneration + ":" + Integer.toHexString(mediaIdentity.hashCode());
+                frame.track = !mediaTrackKey.isEmpty()
+                        ? mediaTrackKey
+                        : ("media:" + mediaGeneration + ":" + Integer.toHexString(mediaIdentity.hashCode()));
+                Bitmap realArtForBridge = frame.artMissing ? null : frame.art;
+                String bridgeTitle = !TrackIdentity.isBlankDisplayText(stableMediaTitle)
+                        ? stableMediaTitle
+                        : (committedMeta != null ? committedMeta.title : "");
+                String bridgeArtist = !TrackIdentity.isBlankDisplayText(stableMediaArtist)
+                        ? stableMediaArtist
+                        : (committedMeta != null ? committedMeta.artist : "");
                 // A new track can publish identity before its artwork. Keep the completed
                 // visual until a replacement is ready; session/player/generation stay new.
                 if (frame.art == null && mediaFrame != null
@@ -696,6 +798,13 @@ final class LyricBackgroundHost {
                     frame.art = mediaFrame.art;
                 }
                 mediaFrame = frame;
+                BridgeArtworkSnapshot.publish(
+                        frame.player,
+                        bridgeTitle,
+                        bridgeArtist,
+                        mediaIdentity,
+                        realArtForBridge,
+                        frame.artMissing);
                 for (BackdropSlot slot : backgrounds.values()) if (slot.content != null) slot.playback();
                 if (frame.artMissing && missingArtRetries < 5 && !hasVisibleMedia()
                         && hasStaticVisibleMedia() && !staticRetryScheduled) {
@@ -714,9 +823,12 @@ final class LyricBackgroundHost {
         }
         mediaController = current;
         mediaIdentity = "";
+        mediaTrackKey = "";
         stableMediaTitle = "";
         stableMediaArtist = "";
+        stableMediaAlbum = "";
         stableMediaDurationMs = 0L;
+        BridgeArtworkSnapshot.clear();
         pendingMetadata = null;
         metadataDirty = true;
         audioSessionDirty = true;
@@ -737,24 +849,36 @@ final class LyricBackgroundHost {
         try {
             snapshot = inspectMetadata(
                     controller.getPackageName(), metadata, mediaIdentity,
-                    stableMediaTitle, stableMediaArtist, stableMediaDurationMs);
+                    stableMediaTitle, stableMediaArtist, stableMediaAlbum, stableMediaDurationMs);
         } catch (RuntimeException failure) {
             Log.w(TAG, "metadata identity unavailable", failure);
             snapshot = MetadataSnapshot.EMPTY;
         }
         String identity = snapshot.identity;
         boolean identityChanged = !identity.isEmpty() && !identity.equals(mediaIdentity);
+        boolean trackChanged = identityChanged && !snapshot.sameTrackRecovery;
         if (!snapshot.driftedSameTrack) {
-            rememberStableMetadataLocked(snapshot, identityChanged);
+            rememberStableMetadataLocked(snapshot, trackChanged);
         }
         if (snapshot.driftedSameTrack && !identityChanged
                 && mediaFrame != null && !mediaFrame.artMissing
                 && sameSession(controller, mediaFrame.controller)) {
             return;
         }
-        if (identityChanged) {
+        if (snapshot.sameTrackRecovery) {
+            if (!identity.isEmpty()) {
+                mediaIdentity = identity;
+            }
+            if (mediaTrackKey.isEmpty() && !mediaIdentity.isEmpty()) {
+                mediaTrackKey = "media:" + mediaGeneration + ":" + Integer.toHexString(mediaIdentity.hashCode());
+            }
+            if (mediaFrame != null && !mediaFrame.artMissing && sameSession(controller, mediaFrame.controller)) {
+                return;
+            }
+        } else if (trackChanged) {
             mediaIdentity = identity;
             mediaGeneration++;
+            mediaTrackKey = "";
         }
         metadataRevision++;
         pendingMetadata = metadata;
@@ -771,32 +895,55 @@ final class LyricBackgroundHost {
         }
         boolean recoveringStableTitle = !stableMediaTitle.isEmpty()
                 && isSameTrackLiveLyricMetadata(
-                        snapshot.title, snapshot.artist, snapshot.durationMs,
-                        stableMediaTitle, stableMediaArtist, stableMediaDurationMs);
+                        snapshot.title, snapshot.artist, snapshot.album, snapshot.durationMs,
+                        stableMediaTitle, stableMediaArtist, stableMediaAlbum, stableMediaDurationMs);
         if (stableMediaTitle.isEmpty() || recoveringStableTitle || identityChanged) {
             stableMediaTitle = snapshot.title;
             stableMediaArtist = snapshot.artist;
+            stableMediaAlbum = snapshot.album;
             stableMediaDurationMs = snapshot.durationMs;
+        } else if (stableMediaDurationMs <= 0L && snapshot.durationMs > 0L
+                && stableMediaTitle.equals(snapshot.title)
+                && stableMediaArtist.equals(snapshot.artist)) {
+            stableMediaDurationMs = snapshot.durationMs;
+            if (stableMediaAlbum.isEmpty() && !snapshot.album.isEmpty()) {
+                stableMediaAlbum = snapshot.album;
+            }
         }
     }
     static boolean isSameTrackLiveLyricMetadata(
             String stableTitle,
             String stableArtist,
+            String stableAlbum,
             long stableDurationMs,
             String incomingTitle,
             String incomingArtist,
+            String incomingAlbum,
             long incomingDurationMs) {
         if (TrackIdentity.isBlankDisplayText(stableTitle)
                 || TrackIdentity.isBlankDisplayText(stableArtist)) {
             return false;
         }
-        if (stableDurationMs > 0L && incomingDurationMs > 0L
-                && Math.abs(stableDurationMs - incomingDurationMs) > 3_000L) {
+        boolean durationMismatch = stableDurationMs > 0L
+                && incomingDurationMs > 0L
+                && Math.abs(stableDurationMs - incomingDurationMs) > 3_000L;
+        if (durationMismatch) {
             return false;
         }
-        return TrackIdentity.isLiveLyricInTitleIdentity(
+        if (TrackIdentity.isLiveLyricInTitleIdentity(
                         stableTitle, stableArtist, incomingTitle, incomingArtist)
                 || TrackIdentity.isBlankTitleSameTrackMutation(
+                        stableTitle, stableArtist, incomingTitle, incomingArtist)) {
+            return true;
+        }
+        if (stableDurationMs <= 0L || incomingDurationMs <= 0L) {
+            return false;
+        }
+        String cleanStableAlbum = stableAlbum == null ? "" : stableAlbum.trim();
+        String cleanIncomingAlbum = incomingAlbum == null ? "" : incomingAlbum.trim();
+        return !cleanStableAlbum.isEmpty()
+                && cleanStableAlbum.equals(cleanIncomingAlbum)
+                && TrackIdentity.isWeakLiveLyricInTitleIdentity(
                         stableTitle, stableArtist, incomingTitle, incomingArtist);
     }
     private static MetadataSnapshot inspectMetadata(
@@ -805,6 +952,7 @@ final class LyricBackgroundHost {
             String currentIdentity,
             String knownTitle,
             String knownArtist,
+            String knownAlbum,
             long knownDurationMs) {
         if (metadata == null) {
             return MetadataSnapshot.EMPTY;
@@ -826,14 +974,30 @@ final class LyricBackgroundHost {
         long durationMs = safeMetadataLong(metadata, MediaMetadata.METADATA_KEY_DURATION);
         String rawIdentity = BackgroundTrackIdentity.key(
                 player, mediaId, mediaUri, title, artist, album);
-        if (mediaId.isEmpty() && mediaUri.isEmpty()
-                && currentIdentity != null && !currentIdentity.isEmpty()
-                && isSameTrackLiveLyricMetadata(
-                        knownTitle, knownArtist, knownDurationMs,
-                        title, artist, durationMs)) {
-            return new MetadataSnapshot(currentIdentity, title, artist, durationMs, true);
+        if (currentIdentity != null && !currentIdentity.isEmpty()) {
+            if ((mediaId.isEmpty() && mediaUri.isEmpty())
+                    && isSameTrackLiveLyricMetadata(
+                            knownTitle, knownArtist, knownAlbum, knownDurationMs,
+                            title, artist, album, durationMs)) {
+                return new MetadataSnapshot(currentIdentity, title, artist, album, durationMs, true, false);
+            }
+            if ((!mediaId.isEmpty() || !mediaUri.isEmpty())
+                    && rawIdentity.equals(currentIdentity)
+                    && isSameTrackLiveLyricMetadata(
+                            knownTitle, knownArtist, knownAlbum, knownDurationMs,
+                            title, artist, album, durationMs)) {
+                return new MetadataSnapshot(currentIdentity, title, artist, album, durationMs, true, false);
+            }
+            if (!rawIdentity.equals(currentIdentity)
+                    && !currentIdentity.startsWith("2:id;")
+                    && !currentIdentity.startsWith("3:uri;")
+                    && isSameTrackLiveLyricMetadata(
+                            title, artist, album, durationMs,
+                            knownTitle, knownArtist, knownAlbum, knownDurationMs)) {
+                return new MetadataSnapshot(rawIdentity, title, artist, album, durationMs, false, true);
+            }
         }
-        return new MetadataSnapshot(rawIdentity, title, artist, durationMs, false);
+        return new MetadataSnapshot(rawIdentity, title, artist, album, durationMs, false, false);
     }
     private static String safeMetadataString(MediaMetadata metadata, String key) {
         CharSequence value = metadata == null || key == null ? null : metadata.getText(key);
@@ -843,24 +1007,30 @@ final class LyricBackgroundHost {
         return metadata == null || key == null ? 0L : Math.max(0L, metadata.getLong(key));
     }
     private static final class MetadataSnapshot {
-        static final MetadataSnapshot EMPTY = new MetadataSnapshot("", "", "", 0L, false);
+        static final MetadataSnapshot EMPTY = new MetadataSnapshot("", "", "", "", 0L, false, false);
         final String identity;
         final String title;
         final String artist;
+        final String album;
         final long durationMs;
         final boolean driftedSameTrack;
+        final boolean sameTrackRecovery;
 
         MetadataSnapshot(
                 String identity,
                 String title,
                 String artist,
+                String album,
                 long durationMs,
-                boolean driftedSameTrack) {
+                boolean driftedSameTrack,
+                boolean sameTrackRecovery) {
             this.identity = identity == null ? "" : identity;
             this.title = title == null ? "" : title;
             this.artist = artist == null ? "" : artist;
+            this.album = album == null ? "" : album;
             this.durationMs = durationMs;
             this.driftedSameTrack = driftedSameTrack;
+            this.sameTrackRecovery = sameTrackRecovery;
         }
     }
     private static boolean sameSession(MediaController first, MediaController second) {
@@ -906,32 +1076,62 @@ final class LyricBackgroundHost {
         return false;
     }
 
-    private static String extractPlaybackRoute(Object config) {
+    static String extractPlaybackRoute(Object config) {
+        if (config == null) return "";
+        java.util.TreeSet<Integer> ids = new java.util.TreeSet<>();
         Method devicesMethod = resolveNoArgMethod(config.getClass(), "getAudioDeviceInfos");
-        if (devicesMethod == null) devicesMethod = resolveNoArgMethod(config.getClass(), "getAudioDeviceInfo");
-        if (devicesMethod == null) return "";
-        try {
-            Object devices = devicesMethod.invoke(config);
-            java.util.TreeSet<Integer> ids = new java.util.TreeSet<>();
-            if (devices instanceof AudioDeviceInfo single) {
-                if (single.getType() != AudioDeviceInfo.TYPE_REMOTE_SUBMIX) ids.add(single.getId());
-            } else if (devices instanceof AudioDeviceInfo[] array) {
-                for (AudioDeviceInfo device : array) {
-                    if (device != null && device.getType() != AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
-                        ids.add(device.getId());
-                    }
+        if (devicesMethod != null) {
+            try {
+                collectPlaybackDeviceIds(devicesMethod.invoke(config), ids);
+            } catch (ReflectiveOperationException ignored) { }
+        }
+        if (ids.isEmpty()) {
+            Method singleMethod = resolveNoArgMethod(config.getClass(), "getAudioDeviceInfo");
+            if (singleMethod != null) {
+                try {
+                    collectPlaybackDeviceIds(singleMethod.invoke(config), ids);
+                } catch (ReflectiveOperationException ignored) { }
+            }
+        }
+        return formatRouteIds(ids);
+    }
+
+    private static void collectPlaybackDeviceIds(Object devices, java.util.Set<Integer> ids) {
+        if (devices instanceof AudioDeviceInfo single) {
+            if (single.getType() != AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
+                ids.add(single.getId());
+            }
+        } else if (devices instanceof AudioDeviceInfo[] array) {
+            for (AudioDeviceInfo device : array) {
+                if (device != null && device.getType() != AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
+                    ids.add(device.getId());
                 }
             }
-            if (ids.isEmpty()) return "";
-            StringBuilder route = new StringBuilder();
-            for (int id : ids) {
-                if (route.length() > 0) route.append(',');
-                route.append(id);
+        } else if (devices instanceof Iterable<?> iterable) {
+            for (Object entry : iterable) {
+                if (entry instanceof AudioDeviceInfo device
+                        && device.getType() != AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
+                    ids.add(device.getId());
+                }
             }
-            return route.toString();
-        } catch (ReflectiveOperationException ignored) {
-            return "";
         }
+    }
+
+    static String formatRouteIds(Iterable<Integer> ids) {
+        if (ids == null) return "";
+        java.util.TreeSet<Integer> sorted = new java.util.TreeSet<>();
+        for (Integer id : ids) {
+            if (id != null) {
+                sorted.add(id);
+            }
+        }
+        if (sorted.isEmpty()) return "";
+        StringBuilder route = new StringBuilder();
+        for (int id : sorted) {
+            if (route.length() > 0) route.append(',');
+            route.append(id);
+        }
+        return route.toString();
     }
 
     private void readAudioSession(Context context, MediaFrame frame) {
@@ -1193,7 +1393,7 @@ final class LyricBackgroundHost {
         float handoffFraction() {
             if (handoffStarted == 0L) return 0f;
             LyricAppearanceSettings currentOptions = options;
-            if (!backgroundRunning(target) || currentOptions == null || !currentOptions.backgroundAnimation
+            if (!backgroundRunning(target) || currentOptions == null
                     || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
                 return 1f;
             }
@@ -1233,7 +1433,7 @@ final class LyricBackgroundHost {
                     lastCardLuminance = cardLum;
                     syncBackdropContrast();
                 });
-                content.setOptions(options.backgroundAnimation, options.backgroundAnimation);
+                content.setOptions(true, options.backgroundAnimation);
                 playback();
                 Log.i(TAG, "advanced background ready");
                 return true;

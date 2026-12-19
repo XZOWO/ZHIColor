@@ -1,13 +1,20 @@
 package com.naivety.zhicolor.bridge;
 
+import android.animation.ValueAnimator;
 import android.graphics.drawable.Drawable;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.animation.PathInterpolator;
 import android.widget.AdapterView;
+
+import com.naivety.zhicolor.bridge.render.LyricColorCrossfadeController;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -20,6 +27,8 @@ import java.util.WeakHashMap;
  */
 public final class MediaControlGlowSynchronizer {
     static final String NOTIFICATION_CARD_NAME = "MP_Notification";
+    private static final long GLOW_TRANSITION_DURATION_MS = 380L;
+    private static final PathInterpolator GLOW_INTERPOLATOR = new PathInterpolator(0.4f, 0f, 0.2f, 1f);
     private static final Object MISSING = new Object();
 
     private final WeakHashMap<Object, CardLightRecord> lightDrawables = new WeakHashMap<>();
@@ -35,9 +44,18 @@ public final class MediaControlGlowSynchronizer {
     private final ThreadLocal<Integer> applyingDepth = ThreadLocal.withInitial(() -> 0);
 
     private int activeGlowColor;
+    private int displayedGlowColor;
+    private ValueAnimator glowColorAnimator;
 
     public int activeGlowColor() {
         return activeGlowColor;
+    }
+
+    private int effectiveGlowColor() {
+        if (activeGlowColor == 0) {
+            return 0;
+        }
+        return displayedGlowColor != 0 ? displayedGlowColor : activeGlowColor;
     }
 
     public boolean isReapplying() {
@@ -50,11 +68,69 @@ public final class MediaControlGlowSynchronizer {
      * glow colors on currently active layers).
      */
     public void sync(int glowColor) {
-        if (activeGlowColor == glowColor) {
+        if (activeGlowColor == glowColor && (glowColor == 0 || displayedGlowColor == glowColor)) {
             return;
         }
+        int previousTarget = activeGlowColor;
         activeGlowColor = glowColor;
-        reapplyAll();
+        if (glowColor == 0) {
+            cancelGlowAnimator();
+            displayedGlowColor = 0;
+            reapplyAll();
+            return;
+        }
+        int startColor = displayedGlowColor != 0 ? displayedGlowColor : previousTarget;
+        if (startColor == 0 || startColor == glowColor || !canAnimateGlow()) {
+            cancelGlowAnimator();
+            displayedGlowColor = glowColor;
+            reapplyAll();
+            return;
+        }
+        startGlowTransition(startColor, glowColor);
+    }
+
+    private static boolean canAnimateGlow() {
+        try {
+            Looper mainLooper = Looper.getMainLooper();
+            return mainLooper != null
+                    && Looper.myLooper() == mainLooper
+                    && ValueAnimator.areAnimatorsEnabled();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void cancelGlowAnimator() {
+        ValueAnimator animator = glowColorAnimator;
+        glowColorAnimator = null;
+        if (animator != null) {
+            animator.cancel();
+        }
+    }
+
+    private void startGlowTransition(int startColor, int targetColor) {
+        cancelGlowAnimator();
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(GLOW_TRANSITION_DURATION_MS);
+        animator.setInterpolator(GLOW_INTERPOLATOR);
+        animator.addUpdateListener(anim -> {
+            if (glowColorAnimator != anim || activeGlowColor != targetColor) {
+                return;
+            }
+            float fraction = (Float) anim.getAnimatedValue();
+            int nextColor = fraction >= 0.999f
+                    ? targetColor
+                    : LyricColorCrossfadeController.lerpArgb(startColor, targetColor, fraction);
+            if (displayedGlowColor != nextColor) {
+                displayedGlowColor = nextColor;
+                reapplyAll();
+            }
+            if (fraction >= 0.999f) {
+                glowColorAnimator = null;
+            }
+        });
+        glowColorAnimator = animator;
+        animator.start();
     }
 
     /**
@@ -72,8 +148,9 @@ public final class MediaControlGlowSynchronizer {
         } else if (simpleName.contains("DirectionAwareSeekBar") || seekBars.containsKey(view)) {
             SeekBarRecord record = seekBars.get(view);
             if (record != null && record.hasNative && isEligibleSeekBar(view)) {
-                int targetColor = (activeGlowColor != 0 && isCardVisible(view))
-                        ? activeGlowColor
+                int glow = effectiveGlowColor();
+                int targetColor = (glow != 0 && isCardVisible(view))
+                        ? glow
                         : record.nativeColor;
                 invokeConicLightColor(view, targetColor);
             }
@@ -104,8 +181,9 @@ public final class MediaControlGlowSynchronizer {
                 light.name = name;
             }
             if (NOTIFICATION_CARD_NAME.equals(light.effectiveName())) {
-                if (activeGlowColor != 0 && isCardVisible(bgView)) {
-                    applyColorToLight(drawable, light, activeGlowColor);
+                int glow = effectiveGlowColor();
+                if (glow != 0 && isCardVisible(bgView)) {
+                    applyColorToLight(drawable, light, glow);
                 } else if (activeGlowColor == 0) {
                     restoreNativeLight(drawable, light);
                 }
@@ -150,6 +228,9 @@ public final class MediaControlGlowSynchronizer {
         if (type != 1 && type != 2) {
             return;
         }
+        if ((fallbackType == 1 || fallbackType == 2) && type != fallbackType) {
+            return;
+        }
 
         try {
             int nativeColor = fields.colorField.getInt(model);
@@ -166,13 +247,14 @@ public final class MediaControlGlowSynchronizer {
                 return;
             }
             Object ownerView = record.ownerViewRef != null ? record.ownerViewRef.get() : null;
-            if (activeGlowColor != 0 && (ownerView == null || isCardVisible(ownerView))) {
+            int glow = effectiveGlowColor();
+            if (glow != 0 && (ownerView == null || isCardVisible(ownerView))) {
                 boolean applied = applyLayerShaderColors(
                         drawable,
                         type == 1,
                         snapshot,
-                        activeGlowColor,
-                        snapshot.nativeSubColor != null ? Integer.valueOf(activeGlowColor) : null);
+                        glow,
+                        snapshot.nativeSubColor != null ? Integer.valueOf(glow) : null);
                 if (applied) {
                     invalidateDrawable(drawable);
                 }
@@ -198,8 +280,9 @@ public final class MediaControlGlowSynchronizer {
         record.nativeColor = nativeColor;
         record.hasNative = true;
 
-        if (activeGlowColor != 0 && isEligibleSeekBar(seekBar) && isCardVisible(seekBar)) {
-            return activeGlowColor;
+        int glow = effectiveGlowColor();
+        if (glow != 0 && isEligibleSeekBar(seekBar) && isCardVisible(seekBar)) {
+            return glow;
         }
         return nativeColor;
     }
@@ -221,7 +304,9 @@ public final class MediaControlGlowSynchronizer {
     }
 
     public void reset() {
+        cancelGlowAnimator();
         activeGlowColor = 0;
+        displayedGlowColor = 0;
         lightDrawables.clear();
         backgroundViews.clear();
         seekBars.clear();
@@ -248,9 +333,10 @@ public final class MediaControlGlowSynchronizer {
                 continue;
             }
             Object ownerView = record.ownerViewRef != null ? record.ownerViewRef.get() : null;
-            if (activeGlowColor != 0) {
+            int glow = effectiveGlowColor();
+            if (glow != 0) {
                 if (ownerView == null || isCardVisible(ownerView)) {
-                    applyColorToLight(drawable, record, activeGlowColor);
+                    applyColorToLight(drawable, record, glow);
                 }
             } else {
                 restoreNativeLight(drawable, record);
@@ -258,6 +344,7 @@ public final class MediaControlGlowSynchronizer {
         }
 
         Iterator<Map.Entry<Object, SeekBarRecord>> seekIt = seekBars.entrySet().iterator();
+        int glow = effectiveGlowColor();
         while (seekIt.hasNext()) {
             Map.Entry<Object, SeekBarRecord> entry = seekIt.next();
             Object seekBar = entry.getKey();
@@ -268,8 +355,8 @@ public final class MediaControlGlowSynchronizer {
             if (!isEligibleSeekBar(seekBar)) {
                 continue;
             }
-            int targetColor = (activeGlowColor != 0 && isCardVisible(seekBar))
-                    ? activeGlowColor
+            int targetColor = (glow != 0 && isCardVisible(seekBar))
+                    ? glow
                     : record.nativeColor;
             invokeConicLightColor(seekBar, targetColor);
         }
@@ -590,17 +677,18 @@ public final class MediaControlGlowSynchronizer {
         if (cached instanceof ModelFields) {
             return (ModelFields) cached;
         }
-        Field typeField = findField(modelClass, "b", null);
-        Field colorField = findField(modelClass, "c", null);
-        Field subColorField = findField(modelClass, "d", null);
+        Field typeField = MediaLightDrawableContract.findInstanceField(modelClass, "b");
+        Field colorField = MediaLightDrawableContract.findInstanceField(modelClass, "c");
+        Field subColorField = MediaLightDrawableContract.findInstanceField(modelClass, "d");
         if (typeField == null || typeField.getType() != int.class
-                || colorField == null || colorField.getType() != int.class) {
+                || colorField == null || colorField.getType() != int.class
+                || subColorField == null || subColorField.getType() != Integer.class) {
             modelFieldsCache.put(modelClass, MISSING);
             return null;
         }
-        if (subColorField != null && subColorField.getType() != Integer.class) {
-            subColorField = null;
-        }
+        typeField.setAccessible(true);
+        colorField.setAccessible(true);
+        subColorField.setAccessible(true);
         ModelFields resolved = new ModelFields(typeField, colorField, subColorField);
         modelFieldsCache.put(modelClass, resolved);
         return resolved;
@@ -709,6 +797,14 @@ public final class MediaControlGlowSynchronizer {
             }
             return name;
         }
+    }
+
+    boolean hasTrackedViews() {
+        return !backgroundViews.isEmpty() || !seekBars.isEmpty();
+    }
+
+    boolean tracksView(Object view) {
+        return view != null && (backgroundViews.containsKey(view) || seekBars.containsKey(view));
     }
 
     private static final class BackgroundViewRecord {

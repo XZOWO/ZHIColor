@@ -18,6 +18,56 @@ import com.naivety.zhicolor.bridge.render.WordLyricModel;
  */
 public final class NativeLyricModelAssemblerTest {
     @Test
+    public void legacyPronunciationAliasNeverEnablesTranslation() throws Exception {
+        String raw = "[00:01.000]原文\n";
+        org.json.JSONObject row = new org.json.JSONObject().put("begin", 1000L).put("text", "原文")
+                .put("translation", "yuan wen").put("translationText", "").put("romanization", "yuan wen");
+        WordLyricModel model = assembler().assemble(raw, true, raw, true,
+                "[00:01.000]yuan wen\n", new org.json.JSONArray().put(row).toString()).model;
+        WordLine line = model.lines.get(0);
+        assertEquals("", line.translation);
+        assertEquals("yuan wen", line.romanization);
+        assertEquals(0, model.translationCount());
+        assertEquals(1, model.romanizationCount());
+    }
+
+    @Test
+    public void structuredTranslationTextAndRomanizationHaveIndependentClocks() throws Exception {
+        String raw = "[00:01.000]原文\n";
+        org.json.JSONObject row = new org.json.JSONObject().put("begin", 1000L).put("text", "原文")
+                .put("translationText", "original text").put("romanization", "yuan wen")
+                .put("translationWords", timedWords(1200L, "original ", "text"))
+                .put("romanizationWords", timedWords(1400L, "yuan ", "wen"));
+        WordLyricModel model = assembler().assemble(raw, true, raw, true, "",
+                new org.json.JSONArray().put(row).toString()).model;
+        WordLine line = model.lines.get(0);
+        assertEquals("original text", line.translation);
+        assertEquals("yuan wen", line.romanization);
+        assertEquals(1200L, line.translationLine.firstProgressStartMillis());
+        assertEquals(1400L, line.romanizationLine.firstProgressStartMillis());
+        assertEquals(1, model.translationCount());
+        assertEquals(1, model.romanizationCount());
+    }
+
+    @Test
+    public void sameTimestampPronunciationRemainsAvailableWithAndWithoutTranslation() {
+        String original = "[00:30.436]こんな私の未熟なうたを\n";
+        String phonetic = "ko n na wa ta shi no mi ju ku na u ta wo";
+        String pair = original + "[00:30.436]" + phonetic + "\n";
+        WordLyricModel model = assembler().assemble(pair, true, pair, true, "").model;
+        assertEquals(phonetic, model.lines.get(0).romanization);
+        assertEquals(1, model.romanizationCount());
+        assertEquals(0, model.translationCount());
+
+        String triple = pair + "[00:30.436]感谢你愿意聆听\n";
+        model = assembler().assemble(triple, true, triple, true, "").model;
+        assertEquals(phonetic, model.lines.get(0).romanization);
+        assertEquals("感谢你愿意聆听", model.lines.get(0).translation);
+        assertEquals(1, model.romanizationCount());
+        assertEquals(1, model.translationCount());
+    }
+
+    @Test
     public void asynchronousVocalTranslationReplacesOnlyItsOwnLane() throws Exception {
         String raw = "[00:01.000]lead\n";
         org.json.JSONObject vocal = new org.json.JSONObject().put("text", "echo")

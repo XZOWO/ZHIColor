@@ -20,7 +20,9 @@ require(signingEnvironment.values.all { it.isNullOrBlank() } || signingEnvironme
 
 android {
     namespace = "com.naivety.zhicolor"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     defaultConfig {
         applicationId = "com.naivety.zhicolor"
         minSdk = 31
@@ -63,13 +65,10 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
-    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.0")
-    implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.0")
-    implementation("dev.chrisbanes.haze:haze-android:1.7.2")
-    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.0")
+    implementation("com.github.itoseo.coui-kit:coui:17.0.1-alpha1")
+    implementation("com.github.itoseo.coui-kit:coui-icons:17.0.1-alpha1")
     implementation("io.github.kyant0:backdrop:1.0.6")
     implementation("io.github.kyant0:shapes:1.2.0")
     debugImplementation("androidx.compose.ui:ui-tooling")

@@ -17,6 +17,7 @@ public final class ArtworkTransitionRegistry {
     private final WeakHashMap<Object, Entry> entries = new WeakHashMap<>();
     private final ArrayDeque<Draw> draws = new ArrayDeque<>();
     private long sequence;
+    private volatile boolean nonEmpty;
 
     private Entry entry(Object owner) {
         Entry existing = entries.get(owner);
@@ -24,19 +25,32 @@ public final class ArtworkTransitionRegistry {
         if (entries.size() >= MAX_STATES) {
             var iterator = entries.entrySet().iterator();
             while (iterator.hasNext()) {
-                if (!iterator.next().getValue().claimed) { iterator.remove(); break; }
+                if (!iterator.next().getValue().claimed) {
+                    iterator.remove();
+                    nonEmpty = !entries.isEmpty();
+                    break;
+                }
             }
             if (entries.size() >= MAX_STATES) return null;
         }
         Entry created = new Entry(++sequence);
         entries.put(owner, created);
+        nonEmpty = true;
         return created;
     }
 
     public void start(Object owner) { Entry value = entry(owner); if (value != null) value.state.start(); }
     public void reverseOrReset(Object owner) { Entry value = entry(owner); if (value != null) value.state.reverseOrReset(); }
-    public void invalidate(Object owner) { Entry value = entries.get(owner); if (value != null) value.state.invalidate(); }
-    public void release(Object owner) { Entry value = entries.get(owner); if (value != null) value.claimed = false; }
+    public void invalidate(Object owner) {
+        Entry value = entries.get(owner);
+        nonEmpty = !entries.isEmpty();
+        if (value != null) value.state.invalidate();
+    }
+    public void release(Object owner) {
+        Entry value = entries.get(owner);
+        nonEmpty = !entries.isEmpty();
+        if (value != null) value.claimed = false;
+    }
 
     public void beginDraw(Object owner) {
         Entry value = entry(owner);
@@ -46,6 +60,7 @@ public final class ArtworkTransitionRegistry {
         draws.push(new Draw(owner, value, value.state.beginDraw()));
     }
     public void endDraw(Object owner) {
+        nonEmpty = !entries.isEmpty();
         if (draws.isEmpty() || draws.peek().owner() != owner) return;
         Draw draw = draws.pop();
         draw.entry().state.endDraw(draw.revision());
@@ -59,6 +74,7 @@ public final class ArtworkTransitionRegistry {
         return value == null ? "drawableRef=0 observed=false complete=false" : "drawableRef=" + value.reference
                 + " observed=true claimed=" + value.claimed + " " + value.state.diagnostic();
     }
+    public boolean hasEntries() { return nonEmpty; }
     public int size() { return entries.size(); }
-    public void clear() { entries.clear(); draws.clear(); }
+    public void clear() { entries.clear(); draws.clear(); nonEmpty = false; }
 }

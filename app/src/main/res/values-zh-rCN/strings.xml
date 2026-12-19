@@ -10,4 +10,14 @@
     <string name="tool_hide_fluid_cloud_music_app">隐藏流体云图标</string>
     <string name="tool_replace_fluid_cloud_music_app_audio">流体云卡片音频动画</string>
     <string name="tool_enhance_fluid_cloud_audio_animation">音频动画增强</string>
+    <string name="tool_hide_lockscreen_face_unlock_icon">隐藏面部解锁标志</string>
+    <string name="tool_hide_lockscreen_face_unlock_icon_only_after_unlock">仅识别成功后隐藏</string>
+    <string name="tool_realtime_contour_highlight">实时流光轮廓</string>
+    <string name="tool_realtime_contour_highlight_style">流光样式</string>
+    <string name="tool_contour_style_dynamic">动态流光</string>
+    <string name="tool_contour_style_ios">iOS 流光</string>
+    <string name="tool_realtime_contour_disable_in_power_save">省电模式时关闭</string>
+    <string name="tool_group_media_controls">音乐控件</string>
+    <string name="tool_group_lockscreen">锁屏</string>
+    <string name="tool_group_contour_glow">轮廓光效</string>
 </resources>

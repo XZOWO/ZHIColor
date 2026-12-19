@@ -78,22 +78,44 @@ public final class SystemUiMetadataPublisher {
         });
     }
 
+    /** Force-republishes metadata for controllers matching {@code packageName} even if payload is unchanged. */
+    public static void forceRepublishPackage(String packageName) {
+        Runnable task = () -> publishControllers(true, packageName);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            main.post(task);
+        }
+    }
+
     static void publishPending() {
+        publishControllers(false, null);
+    }
+
+    private static void publishControllers(boolean force, String targetPackage) {
         ArrayList<MediaController> targets;
         synchronized (controllers) { targets = new ArrayList<>(controllers.keySet()); }
         for (MediaController controller : targets) {
+            if (controller == null) continue;
+            String controllerPackage = controller.getPackageName();
+            if (targetPackage != null
+                    && !targetPackage.isEmpty()
+                    && !targetPackage.equals(controllerPackage)) {
+                continue;
+            }
             MetadataDeliveryState state = controllers.get(controller);
             if (state == null) continue;
             try {
                 // Read the session NOW, never replay metadata saved for the previous song.
                 MediaMetadata metadata = controller.getMetadata();
                 if (metadata == null) continue;
-                String payload = ZhiBridgeRuntime.decorate(metadata, controller.getPackageName());
-                if (!state.needsDelivery(payload)) continue;
+                String payload = ZhiBridgeRuntime.decorate(metadata, controllerPackage);
+                if (!force && !state.needsDelivery(payload)) continue;
                 dispatchMethod().invoke(controller, metadataMessage, metadata, null);
                 state.delivered(payload);
-                Log.i(TAG, "metadata dispatched package=" + controller.getPackageName()
-                        + " lyrics=" + (payload != null));
+                Log.i(TAG, "metadata dispatched package=" + controllerPackage
+                        + " lyrics=" + (payload != null)
+                        + (force ? " forced=true" : ""));
             } catch (Throwable error) {
                 // Keep the previous state so the next source/config event can retry.
                 Log.w(TAG, "metadata dispatch failed", error);

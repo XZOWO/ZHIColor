@@ -63,12 +63,13 @@ public final class LyricLineExitPolicy {
                 // Backward scrub: re-activate target cleanly or extinguish unplayed lines below/at thumb.
                 scrubFinishSweep = false;
                 if (nextActive) {
-                    float current = exiting ? exitHighlight(now) : 0f;
+                    boolean wasExiting = exiting;
+                    float current = wasExiting ? exitHighlight(now) : 0f;
                     exiting = false;
                     if (!active) {
                         entrance.reset(current);
                         entrance.retarget(1f, now, Math.min(highlightFadeMillis, 180L), true);
-                        liftEntrance.reset(exiting ? exitFromLift : current);
+                        liftEntrance.reset(wasExiting ? exitFromLift : current);
                         liftEntrance.retarget(1f, now, Math.min(highlightFadeMillis, 180L), true);
                     }
                 } else if (position < completeAtPosition) {

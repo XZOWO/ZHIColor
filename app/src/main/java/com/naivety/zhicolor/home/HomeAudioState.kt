@@ -70,6 +70,7 @@ internal fun rememberHomeAudio(
     mediaKey: String = "",
     playerPackage: String = "",
     needsBands: Boolean = false,
+    captureEnabled: Boolean = true,
 ): HomeAudioState {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -99,7 +100,7 @@ internal fun rememberHomeAudio(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val visible = foreground
-    val requested = visible && playing && audioSessionId > 0
+    val requested = captureEnabled && visible && playing && audioSessionId > 0
     LaunchedEffect(controller, requested, permissionGranted, audioSessionId, audioRouteKey, mediaKey, playerPackage, needsBands) {
         if (requested && permissionGranted) {
             controller.start(audioSessionId, audioRouteKey, mediaKey, playerPackage, needsBands = needsBands)

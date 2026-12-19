@@ -260,11 +260,21 @@ public final class LyricTrackEntryTransition {
         }
         if (mode == MODE_LOADING_CENTER) {
             long elapsed = Math.max(0L, nowMs - modeStartMs);
-            if (!renderedLoadingFrame && elapsed < MIN_VISIBLE_LOADING_FOR_HANDOFF_MS) {
+            if (!renderedLoadingFrame
+                    && !originToCenterActive
+                    && (liveOrigin == null || !liveOrigin.valid)
+                    && elapsed < MIN_VISIBLE_LOADING_FOR_HANDOFF_MS) {
                 reset();
                 return;
             }
-            snapshotLoadingToStart(nowMs);
+            if (!renderedLoadingFrame
+                    && !originToCenterActive
+                    && liveOrigin != null
+                    && liveOrigin.valid) {
+                applyOriginToStart(liveOrigin);
+            } else {
+                snapshotLoadingToStart(nowMs);
+            }
             originToCenterActive = false;
             if (activeIntroDotsRowIndex >= 0) {
                 mode = MODE_MORPH_TO_INTRO_ROW;

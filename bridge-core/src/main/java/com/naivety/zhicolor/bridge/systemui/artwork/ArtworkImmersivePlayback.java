@@ -167,7 +167,7 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
      * Clears idle retry suppression without interrupting an active or in-flight playback.
      */
     public void retryIdleAttempt() {
-        if (closed || resolvingResource || (renderer != null && renderer.isPlaying())) return;
+        if (closed || resolvingResource || (renderer != null && (renderer.isPlaying() || renderer.isFrozenPaused()))) return;
         wakeup.cancel();
         attempted = null;
         attemptedImage = null;
@@ -180,7 +180,9 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
     /** {@link ArtworkScreenAwake#PLAYING} only while the motion cover is visibly playing on the large cover. */
     private String keepAwakeState() {
         if (closed) return "closed";
-        if (renderer == null || !renderer.isShowing()) return "no_video";
+        if (renderer == null) return "no_video";
+        if (renderer.isFrozenPaused()) return "paused";
+        if (!renderer.isShowing()) return "no_video";
         if (renderCandidate == null || renderCandidate.surface() != ArtworkPlaybackPolicy.Surface.IMMERSIVE) return "card_surface";
         if (!ArtworkScreenAwake.coverSurface(true, renderCandidate.background(),
                 renderCandidate.c17() != null && renderCandidate.c17().coverMode())) return "lyric_background_or_unknown";
@@ -229,6 +231,31 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
                     + " alpha=" + candidates.get(0).image().getAlpha() + " scaleX=" + candidates.get(0).image().getScaleX()));
         if (selected == null) {
             if (holdSurface()) return;
+            Candidate paused = pausedRenderCandidate();
+            if (paused != null && renderer != null && mount != null) {
+                if (renderer.isFrozenPaused()) {
+                    renderCandidate = paused;
+                    try { mount.sync(); }
+                    catch (Exception error) { stop(); }
+                    return;
+                }
+                if (renderer.isShowing()) {
+                    ArtworkRenderGuard guard = new ArtworkRenderGuard(
+                            stamp(paused, clientEpoch),
+                            () -> {
+                                Candidate live = pausedRenderCandidate();
+                                return live == null ? null : stamp(live, clientEpoch);
+                            },
+                            () -> pausedRenderCandidate() != null);
+                    if (renderer.freezePaused(guard)) {
+                        renderCandidate = paused;
+                        try { mount.sync(); }
+                        catch (Exception error) { stop(); return; }
+                        trace.state("ARTWORK_PAUSED_FROZEN", () -> "surface=" + paused.surface());
+                        return;
+                    }
+                }
+            }
             // An issued download is not tied to the current display state: it finishes and reaches the
             // cache, and is shown again once the surface returns. Only a gone surface or song abandons it.
             if (resolvingResource) {
@@ -251,11 +278,25 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
                 wakeup.cancel(); awaitingNetwork = false; networkRecoveryPending = false; attempted = null; attemptedImage = null;
             }
             trace.state("ARTWORK_RETRY_CONTEXT", () -> "retained=" + retain + " candidateCount=" + candidates.size());
-            stop(pausedRenderCandidate() != null); return;
+            stop(); return;
         }
         if (networkRecoveryPending && awaitingNetwork) {
             trace.state("ARTWORK_NETWORK_RECOVERED", () -> "retryCurrent=true phase=eligible_again");
             wakeup.cancel(); attempted = null; attemptedImage = null; retryAt = Long.MAX_VALUE; networkRecoveryPending = false;
+        }
+        if (renderer != null && renderer.isFrozenPaused() && mount != null
+                && renderCandidate != null && selected.image() == renderCandidate.image()
+                && ArtworkResolveLifetime.sameSong(selected.binding().stamp(), attempted)) {
+            Candidate target = selected;
+            if (renderer.resumePaused(displayGuard(target))) {
+                renderCandidate = target;
+                attempted = target.binding().stamp();
+                attemptedImage = target.image();
+                try { mount.sync(); mount.show(true); }
+                catch (Exception error) { failure("geometry_changed"); return; }
+                trace.state("ARTWORK_PAUSED_RESUMED", () -> "surface=" + target.surface());
+                return;
+            }
         }
         if (surfaceHoldSince >= 0 && renderer != null && renderer.isPlaying() && mount != null
                 && renderCandidate != null && selected.image() == renderCandidate.image()
@@ -496,7 +537,8 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
                 keepAwake.update();
                 return;
             }
-            if (!reason.equals("preparing") && !reason.equals("waiting_first_frame") && !reason.equals("playing")) failure(reason);
+            if (!reason.equals("preparing") && !reason.equals("waiting_first_frame")
+                    && !reason.equals("playing") && !reason.equals("paused")) failure(reason);
             if (reason.equals("playing")) { outcome("played"); failureRetry.played(); }
             keepAwake.update();
         }, mount.fitXY());
@@ -621,7 +663,7 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
         if (!contextEligible() || renderCandidate == null || mount == null || surfaceHoldSince >= 0) return null;
         for (Candidate candidate : latestCandidates) {
             if (candidate.image() == renderCandidate.image() && candidate.binding() != null
-                    && ArtworkSurfaceHandover.mayFadeToStatic(renderCandidate.binding().stamp(), candidate.binding().stamp(),
+                    && ArtworkSurfaceHandover.mayFreezePaused(renderCandidate.binding().stamp(), candidate.binding().stamp(),
                         eligibilityReason(candidate), eligibilityReason(candidate, false).equals("eligible"))) return candidate;
         }
         return null;
@@ -721,6 +763,7 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
     public String status() {
         if (closed) return "off";
         if (renderer != null && renderer.isShowing()) return "playing";
+        if (renderer != null && renderer.isFrozenPaused()) return "paused";
         if (resolvingResource) return "resolving";
         return outcome;
     }
@@ -799,11 +842,6 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
     }
 
     private void stop() {
-        stop(false);
-    }
-    private void stop(boolean fadeToStatic) {
-        // Pre-draw selection runs throughout the fade. A repeated paused state must not restart it.
-        if (fadeToStatic && renderer != null && renderer.isFadingToStatic()) return;
         resolvingResource = false;
         main.removeCallbacks(resolveStall);
         boolean pending = resolvingCandidate != null;
@@ -811,18 +849,6 @@ public final class ArtworkImmersivePlayback implements AutoCloseable {
         if (renderer == null && mount == null && !pending) return;
         ++clientEpoch;
         client.close();
-        Candidate paused = fadeToStatic ? pausedRenderCandidate() : null;
-        if (paused != null && renderer != null) {
-            DynamicArtworkRenderer fading = renderer;
-            ArtworkRenderGuard guard = new ArtworkRenderGuard(stamp(paused, clientEpoch), () -> {
-                Candidate live = pausedRenderCandidate();
-                return live == null ? null : stamp(live, clientEpoch);
-            }, () -> pausedRenderCandidate() != null);
-            if (fading.fadeToStatic(guard, () -> { if (renderer == fading) suspendVisual(); })) {
-                keepAwake.update();
-                return;
-            }
-        }
         suspendVisual();
     }
 

@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -456,9 +457,7 @@ object LockscreenMusicAppHook {
         record.audioOverlayAttached &&
             record.nativeVisibility == View.VISIBLE &&
             view.visibility == View.VISIBLE &&
-            view.isAttachedToWindow &&
-            view.isShown &&
-            view.windowVisibility == View.VISIBLE
+            FluidCloudAudioEngine.isViewEffectivelyVisible(view)
 
     private fun updateSettings(snapshot: Bundle?, persist: Boolean = false, fromCache: Boolean = false) {
         if (snapshot == null || !snapshot.containsKey(ToolsSettings.HIDE_LOCKSCREEN_MUSIC_APP)) return
@@ -491,6 +490,12 @@ object LockscreenMusicAppHook {
     }
 
     private class CardAudioBarsDrawable(private val viewRef: WeakReference<View>) : Drawable() {
+        private var cachedTextViewRef: WeakReference<TextView>? = null
+        private var cachedRawTextColor: Int = Color.TRANSPARENT
+        private var cachedBarColor: Int = Color.WHITE
+        private var hasCachedBarColor = false
+        private var lastLookupMs = 0L
+
         override fun draw(canvas: Canvas) {
             val view = viewRef.get() ?: return
             val w = view.width
@@ -519,33 +524,62 @@ object LockscreenMusicAppHook {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
         private fun resolveCardBarColor(view: View): Int {
-            var ancestor = view.parent as? ViewGroup
-            for (depth in 0 until 2) {
-                val group = ancestor ?: break
-                val textColor = findVisibleCardTextColor(group)
-                if (textColor != null) {
-                    return LockscreenMusicAppPolicy.resolveBarColorFromLuminance(textColor)
+            val cachedTv = cachedTextViewRef?.get()
+            if (cachedTv != null &&
+                cachedTv.isAttachedToWindow &&
+                cachedTv.visibility == View.VISIBLE &&
+                !cachedTv.text.isNullOrBlank()
+            ) {
+                val rawColor = cachedTv.currentTextColor
+                if (!hasCachedBarColor || rawColor != cachedRawTextColor) {
+                    cachedRawTextColor = rawColor
+                    cachedBarColor = LockscreenMusicAppPolicy.resolveBarColorFromLuminance(rawColor)
+                    hasCachedBarColor = true
                 }
-                ancestor = group.parent as? ViewGroup
+                return cachedBarColor
             }
-            val imageTint = (view as? ImageView)?.imageTintList
-            if (imageTint != null) {
-                return LockscreenMusicAppPolicy.resolveBarColorFromLuminance(
-                    imageTint.getColorForState(view.drawableState, Color.WHITE),
-                )
+            val nowMs = SystemClock.uptimeMillis()
+            if (!hasCachedBarColor || nowMs - lastLookupMs >= 250L) {
+                lastLookupMs = nowMs
+                var ancestor = view.parent as? ViewGroup
+                for (depth in 0 until 2) {
+                    val group = ancestor ?: break
+                    val tv = findVisibleCardTextView(group)
+                    if (tv != null) {
+                        cachedTextViewRef = WeakReference(tv)
+                        val rawColor = tv.currentTextColor
+                        cachedRawTextColor = rawColor
+                        cachedBarColor = LockscreenMusicAppPolicy.resolveBarColorFromLuminance(rawColor)
+                        hasCachedBarColor = true
+                        return cachedBarColor
+                    }
+                    ancestor = group.parent as? ViewGroup
+                }
+                cachedTextViewRef = null
+                val imageTint = (view as? ImageView)?.imageTintList
+                if (imageTint != null) {
+                    val rawColor = imageTint.getColorForState(view.drawableState, Color.WHITE)
+                    cachedRawTextColor = rawColor
+                    cachedBarColor = LockscreenMusicAppPolicy.resolveBarColorFromLuminance(rawColor)
+                    hasCachedBarColor = true
+                    return cachedBarColor
+                }
+                cachedRawTextColor = Color.WHITE
+                cachedBarColor = Color.WHITE
+                hasCachedBarColor = true
             }
-            return Color.WHITE
+            return cachedBarColor
         }
 
-        private fun findVisibleCardTextColor(root: ViewGroup): Int? {
+        private fun findVisibleCardTextView(root: ViewGroup): TextView? {
             for (i in 0 until root.childCount) {
                 val child = root.getChildAt(i)
                 if (child.visibility != View.VISIBLE) continue
                 if (child is TextView && !child.text.isNullOrBlank()) {
-                    return child.currentTextColor
+                    return child
                 }
                 if (child is ViewGroup) {
-                    val nested = findVisibleCardTextColor(child)
+                    val nested = findVisibleCardTextView(child)
                     if (nested != null) return nested
                 }
             }
@@ -702,7 +736,14 @@ internal object LockscreenMusicAppPolicy {
         val g = ((textArgb ushr 8) and 0xFF) / 255f
         val b = (textArgb and 0xFF) / 255f
         val luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b
-        return if (luminance >= 0.45f) Color.WHITE else 0xE61C1C1E.toInt()
+        val t = ((luminance - 0.15f) / 0.70f).coerceIn(0f, 1f)
+        if (t <= 0f) return 0xE61C1C1E.toInt()
+        if (t >= 1f) return Color.WHITE
+        val a = Math.round(0xE6 + (0xFF - 0xE6) * t).coerceIn(0, 255)
+        val outR = Math.round(0x1C + (0xFF - 0x1C) * t).coerceIn(0, 255)
+        val outG = Math.round(0x1C + (0xFF - 0x1C) * t).coerceIn(0, 255)
+        val outB = Math.round(0x1E + (0xFF - 0x1E) * t).coerceIn(0, 255)
+        return (a shl 24) or (outR shl 16) or (outG shl 8) or outB
     }
 
     fun acceptRevision(current: Long, incoming: Long): Boolean = incoming >= 0L && incoming > current

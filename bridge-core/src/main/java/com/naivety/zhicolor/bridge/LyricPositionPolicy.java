@@ -33,6 +33,29 @@ final class LyricPositionPolicy {
         return Math.max(safeOriginal, targetBottom);
     }
 
+    /**
+     * Computes the last lyric item's bottom margin so {@code LinearLayoutManager} keeps end-of-song
+     * lines anchored at the top/center without end-gap reflow when immersive controls expand the
+     * RecyclerView height by up to {@code maxImmersiveExpandPx}.
+     */
+    static int lastItemBottomMarginPx(
+            boolean applePosition,
+            int recyclerHeightPx,
+            int anchorBaseHeightPx,
+            int maxImmersiveExpandPx,
+            int topInsetPx,
+            int minLastRowHeightPx) {
+        int safeExpand = Math.max(0, maxImmersiveExpandPx);
+        if (!applePosition) {
+            return safeExpand;
+        }
+        int baseHeight = anchorBaseHeightPx > 0 ? anchorBaseHeightPx : recyclerHeightPx;
+        int effectiveMaxHeight = Math.max(
+                Math.max(0, recyclerHeightPx),
+                Math.max(0, baseHeight) + safeExpand);
+        return appleBottomInsetPx(effectiveMaxHeight, topInsetPx, minLastRowHeightPx, 0);
+    }
+
     static int desiredCenterPx(
             boolean applePosition,
             int recyclerHeightPx,

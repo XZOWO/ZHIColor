@@ -26,6 +26,9 @@ internal class BackgroundLoudnessCalibrator {
     private var rebaseSeconds = 0.0
     private var activeSignalSeconds = 0.0
     private var quietSeconds = 0.0
+    private var prevMeasuredRms = 0.0
+    private var prevMeasuredPeak = 0.0
+    private var lowFractionEma = 0.0
     private var initialized = false
 
     fun reset() {
@@ -38,6 +41,9 @@ internal class BackgroundLoudnessCalibrator {
         rebaseSeconds = 0.0
         activeSignalSeconds = 0.0
         quietSeconds = 0.0
+        prevMeasuredRms = 0.0
+        prevMeasuredPeak = 0.0
+        lowFractionEma = 0.0
         initialized = false
     }
 
@@ -69,6 +75,9 @@ internal class BackgroundLoudnessCalibrator {
                 // Preserve any learned downward HAL trim (< 1.0) across short gaps on the same route/volume.
                 adaptiveBoost = min(adaptiveBoost, 1.0)
                 activeSignalSeconds = 0.0
+                prevMeasuredRms = 0.0
+                prevMeasuredPeak = 0.0
+                lowFractionEma = 0.0
                 initialized = false
             }
             return BackgroundAudioFrame.SILENT.copy(timestampNanos = capturedAtNanos)
@@ -84,6 +93,9 @@ internal class BackgroundLoudnessCalibrator {
             history.clear()
             gainCeiling = Double.POSITIVE_INFINITY
             adaptiveBoost = 1.0
+            prevMeasuredRms = 0.0
+            prevMeasuredPeak = 0.0
+            lowFractionEma = 0.0
         }
 
         val validStreamDb = streamVolumeDb?.takeIf { it.isFinite() && it <= 0f && it >= -96f }
@@ -93,6 +105,7 @@ internal class BackgroundLoudnessCalibrator {
             1.0
         }
         val measuredPeak = rawPeak?.takeIf { it.isFinite() && it >= measuredRms } ?: measuredRms
+        val prevVolGain = min(baseVolGain, gainCeiling)
         // Physical headroom invariant for the current route/volume: truePeak <= 1.0, so any
         // observed rawPeak proves 1/G_sw <= 1/rawPeak until outputVolume changes or reset().
         if (measuredPeak * baseVolGain > 0.92) {
@@ -100,6 +113,15 @@ internal class BackgroundLoudnessCalibrator {
         }
 
         val volGain = min(baseVolGain, gainCeiling)
+        if (prevVolGain > 0.0 && volGain < prevVolGain && initialized && !volumeChanged) {
+            val gainScale = volGain / prevVolGain
+            for (i in history.indices) {
+                val obs = history[i]
+                history[i] = Observation(obs.time, obs.compensatedRms * gainScale)
+            }
+            rollingRef *= gainScale
+            adaptiveBoost = (adaptiveBoost / gainScale).coerceAtMost(1.0)
+        }
         val compRms = measuredRms.toDouble() * volGain
 
         quietSeconds = 0.0
@@ -147,6 +169,31 @@ internal class BackgroundLoudnessCalibrator {
         }
         rebaseSeconds = max(0.0, rebaseSeconds - dt)
 
+        // Android's MeasurementPeakRms averages ~25 mixer buffers (~500ms), smearing kick transients.
+        // Recover crisp low-band kick attacks from instantaneous peak jumps and waveform low fraction.
+        val lowFrac = if (rawFrame.low.isFinite()) rawFrame.low.toDouble().coerceIn(0.0, 1.0) else 0.0
+        val transientBoost = if (firstActiveFrame || volumeChanged || prevMeasuredRms <= 0.0) {
+            lowFractionEma = lowFrac
+            1.0
+        } else {
+            val allowTransient = rebaseSeconds <= 0.0 && measuredRms.toDouble() >= prevMeasuredRms * 0.5
+            val boost = if (allowTransient) {
+                val peakJump = if (prevMeasuredPeak > 1e-6 && measuredPeak > prevMeasuredPeak * 1.12) {
+                    ((measuredPeak / prevMeasuredPeak) - 1.12).coerceIn(0.0, 1.5)
+                } else {
+                    0.0
+                }
+                val lowJump = (lowFrac - lowFractionEma - 0.08).coerceIn(0.0, 0.75)
+                1.0 + (0.45 * peakJump + 0.65 * lowJump).coerceIn(0.0, 0.85)
+            } else {
+                1.0
+            }
+            lowFractionEma += (lowFrac - lowFractionEma) * (1.0 - exp(-dt / 0.45))
+            boost
+        }
+        prevMeasuredRms = measuredRms.toDouble()
+        prevMeasuredPeak = measuredPeak.toDouble()
+
         val peakLimitedGain = if (measuredPeak > 0f) {
             min(volGain * adaptiveBoost, 0.95 / measuredPeak.toDouble())
         } else {
@@ -155,7 +202,7 @@ internal class BackgroundLoudnessCalibrator {
         // Match iOS 27 _MPCAudioSpectrumAnalyzerStorage pure-RMS power (T = 2*N^2*RMS^2);
         // mixing measuredPeak into RMS algebraically cancels gainCeiling = 0.92/measuredPeak
         // into a constant spike on sharp transients or post-wake frames.
-        val estimatedRms = (measuredRms.toDouble() * peakLimitedGain).coerceIn(0.0, MAX_ESTIMATED_RMS)
+        val estimatedRms = (measuredRms.toDouble() * peakLimitedGain * transientBoost).coerceIn(0.0, MAX_ESTIMATED_RMS)
         val denom = max(capturedRms.toDouble(), 0.02)
         val ratio = estimatedRms / denom
         // Scale Visualizer's captureSize FFT power into iOS 27's 2048-sample FFT reference domain.

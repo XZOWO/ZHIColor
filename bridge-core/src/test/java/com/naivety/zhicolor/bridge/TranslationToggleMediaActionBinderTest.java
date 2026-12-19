@@ -70,6 +70,7 @@ public class TranslationToggleMediaActionBinderTest {
 
     public static final class FakeMediaActionEx {
         Object icon;
+        Object iconForAod;
     }
 
     public static final class FakeMediaButtonEx {
@@ -120,6 +121,11 @@ public class TranslationToggleMediaActionBinderTest {
         @Override
         public boolean isLyricInfoTranslationEnabled(String packageName) {
             return translationEnabled.getOrDefault(packageName, Boolean.TRUE);
+        }
+
+        @Override
+        public String actionDescription(String packageName) {
+            return TranslationActionPresentationPolicy.contentDescription(isLyricInfoTranslationEnabled(packageName));
         }
 
         @Override
@@ -254,7 +260,8 @@ public class TranslationToggleMediaActionBinderTest {
         assertNotNull(action.action);
         action.action.run();
         assertEquals(1, host.toggleClicks);
-        assertEquals("翻译：开启", action.contentDescription.toString());
+        assertEquals(TranslationActionPresentationPolicy.contentDescription(true),
+                action.contentDescription.toString());
     }
 
     @Test
@@ -329,7 +336,8 @@ public class TranslationToggleMediaActionBinderTest {
         assertSame(shuffle, button.ex.rule0CustomActions.get(0));
         assertNull(shuffle.action);
         assertNotNull(heart.action);
-        assertEquals("翻译：开启", heart.contentDescription.toString());
+        assertEquals(TranslationActionPresentationPolicy.contentDescription(true),
+                heart.contentDescription.toString());
         heart.action.run();
         assertEquals(1, host.toggleClicks);
     }
@@ -522,7 +530,8 @@ public class TranslationToggleMediaActionBinderTest {
         Runnable original = favorite.action;
         button.ex.rule0CustomActions.add(favorite);
         binder.applyTranslationToggle(pkg, button, replace, true, pkg, -1, 16);
-        assertEquals("翻译：关闭", favorite.contentDescription.toString());
+        assertEquals(TranslationActionPresentationPolicy.contentDescription(false),
+                favorite.contentDescription.toString());
         favorite.action.run();
         assertEquals(1, host.toggleClicks);
         binder.applyTranslationToggle(pkg, button, replace, false, pkg, -1, 16);
@@ -546,7 +555,8 @@ public class TranslationToggleMediaActionBinderTest {
             binder.applyTranslationToggle(pkg, button, true, true, pkg, 12, 120);
             assertEquals(List.of(heart), button.ex.rule0CustomActions);
             assertTrue(button.ex.hasCustomAction);
-            assertEquals("翻译：关闭", heart.contentDescription.toString());
+            assertEquals(TranslationActionPresentationPolicy.contentDescription(false),
+                heart.contentDescription.toString());
             heart.action.run();
 
             binder.applyTranslationToggle(pkg, button, true, false, pkg, 12, 120);
@@ -586,7 +596,8 @@ public class TranslationToggleMediaActionBinderTest {
         nativeBinder(new FakeHost()).applyTranslationToggle(pkg, button, true, true, pkg, 0, 24);
 
         assertEquals(List.of(translation), button.ex.rule0CustomActions);
-        assertEquals("翻译：开启", translation.contentDescription.toString());
+        assertEquals(TranslationActionPresentationPolicy.contentDescription(true),
+                translation.contentDescription.toString());
     }
 
     @Test
@@ -621,7 +632,8 @@ public class TranslationToggleMediaActionBinderTest {
                     PlayerSystemUiPolicy.APPLE_MUSIC, 5, 120);
             assertEquals(List.of(heart), button.ex.rule0CustomActions);
             assertTrue(button.ex.hasCustomAction);
-            assertEquals("翻译：开启", heart.contentDescription);
+            assertEquals(TranslationActionPresentationPolicy.contentDescription(true),
+                heart.contentDescription);
         }
         binder.restoreAll();
         for (int i = 0; i < 2; i++) {
@@ -705,7 +717,7 @@ public class TranslationToggleMediaActionBinderTest {
         FakeOplusMediaActionEx7 legacy = (FakeOplusMediaActionEx7)
                 TranslationToggleMediaActionBinder.instantiateOplusMediaActionEx(
                         FakeOplusMediaActionEx7.class, null);
-        assertFalse(legacy.enabled);
+        assertTrue(legacy.enabled);
         assertNull(legacy.icon);
         assertNull(legacy.uri);
         assertFalse(legacy.activityAction);
@@ -716,7 +728,7 @@ public class TranslationToggleMediaActionBinderTest {
         FakeOplusMediaActionEx8 updated = (FakeOplusMediaActionEx8)
                 TranslationToggleMediaActionBinder.instantiateOplusMediaActionEx(
                         FakeOplusMediaActionEx8.class, null);
-        assertFalse(updated.enabled);
+        assertTrue(updated.enabled);
         assertNull(updated.icon);
         assertNull(updated.iconForAod);
         assertNull(updated.uri);
@@ -724,6 +736,65 @@ public class TranslationToggleMediaActionBinderTest {
         assertNull(updated.hasHeartFromRating);
         assertFalse(updated.standardAction);
         assertNull(updated.intentUriKey);
+    }
+
+    @Test
+    public void actionExConstructorPrefersC17EightArgumentLayout() throws Exception {
+        assertEquals(8, TranslationToggleMediaActionBinder
+                .resolveActionExConstructor(FakeOplusMediaActionEx8.class)
+                .getParameterCount());
+        assertEquals(7, TranslationToggleMediaActionBinder
+                .resolveActionExConstructor(FakeOplusMediaActionEx7.class)
+                .getParameterCount());
+    }
+
+    @Test
+    public void unknownActionExLayoutFailsClosed() {
+        try {
+            TranslationToggleMediaActionBinder.resolveActionExConstructor(Object.class);
+            throw new AssertionError("expected NoSuchMethodException");
+        } catch (NoSuchMethodException expected) {
+            // No constructor means the synthetic action stays unavailable; the card is untouched.
+        }
+    }
+
+    @Test
+    public void syntheticActionIsEnabledAndLeavesAodFallbackNull() throws Exception {
+        Object c17 = TranslationToggleMediaActionBinder.createSyntheticActionEx(
+                FakeOplusMediaActionEx8.class, null);
+        assertTrue(((FakeOplusMediaActionEx8) c17).enabled);
+        assertNull(((FakeOplusMediaActionEx8) c17).iconForAod);
+
+        Object c16 = TranslationToggleMediaActionBinder.createSyntheticActionEx(
+                FakeOplusMediaActionEx7.class, null);
+        assertTrue(((FakeOplusMediaActionEx7) c16).enabled);
+    }
+
+    @Test
+    public void replacingFavoriteClearsAodArtAndRestoresItOnDisable() {
+        FakeMediaButton button = new FakeMediaButton();
+        FakeMediaAction action = new FakeMediaAction();
+        Object originalIcon = new Object();
+        Object originalAod = new Object();
+        action.ex.icon = originalIcon;
+        action.ex.iconForAod = originalAod;
+        button.ex.rule0CustomActions.add(action);
+        TranslationToggleMediaActionBinder binder = binder(new FakeHost());
+
+        binder.applyTranslationToggle("example", button, true, true, "example", 5, 120);
+        assertNull(action.ex.iconForAod);
+        Object appliedIcon = action.ex.icon;
+        assertNotNull(appliedIcon);
+
+        binder.applyTranslationToggle("example", button, false, false, "example", 5, 120);
+        assertSame(originalIcon, action.ex.icon);
+        assertSame(originalAod, action.ex.iconForAod);
+
+        binder.applyTranslationToggle("example", button, true, true, "example", 5, 120);
+        assertNull(action.ex.iconForAod);
+        binder.restoreAll();
+        assertSame(originalIcon, action.ex.icon);
+        assertSame(originalAod, action.ex.iconForAod);
     }
 
     @Test

@@ -86,4 +86,59 @@ class ScopeRestarterTest {
         assertTrue(result.requiresDeviceRestart)
         assertTrue(result.message().contains("重启设备"))
     }
+    @Test fun selectiveRestartOnlyRestartsChosenActiveScopes() {
+        val session = Session()
+        val result = ScopeRestarter(RootSessionFactory { session }, {
+            listOf("system", "com.android.systemui", "com.android.launcher", "com.coloros.smartsidebar")
+        }).restart(listOf("com.coloros.smartsidebar"))
+        assertEquals(RestartKind.FINISHED, result.kind)
+        assertEquals(1, result.restarted)
+        assertEquals(0, result.failed)
+        assertFalse(result.requiresDeviceRestart)
+        assertEquals(2, session.calls.size)
+        assertTrue(session.calls[1].contains("com.coloros.smartsidebar:edgepanel"))
+        assertFalse(session.calls[1].contains("com.android.systemui"))
+    }
+    @Test fun selectiveRestartIgnoresUnscopedPackages() {
+        val session = Session()
+        val result = ScopeRestarter(RootSessionFactory { session }, {
+            listOf("com.android.systemui", "com.coloros.assistantscreen")
+        }).restart(listOf("com.example.arbitrary"))
+        assertEquals(RestartKind.EMPTY, result.kind)
+        assertEquals(listOf("id -u"), session.calls)
+    }
+    @Test fun smartSideBarUsesPidofKillWithForceStopFallback() {
+        val plan = ScopeRestartPolicy.plan(listOf("com.coloros.smartsidebar"), "com.naivety.zhicolor")
+        assertEquals(1, plan.commands.size)
+        val cmd = plan.commands.single().command
+        assertTrue(cmd.contains("pidof com.coloros.smartsidebar com.coloros.smartsidebar:edgepanel com.coloros.smartsidebar:ui com.coloros.smartsidebar:setting"))
+        assertTrue(cmd.contains("kill -TERM"))
+        assertTrue(cmd.contains("am force-stop --user current 'com.coloros.smartsidebar'"))
+        assertFalse(plan.requiresDeviceRestart)
+    }
+    @Test fun selectionPolicyDefaultsToAllWhenUnconfigured() {
+        val available = listOf("com.android.systemui", "com.coloros.smartsidebar")
+        val selected = ScopeRestartSelectionPolicy.resolveInitialSelection(
+            available = available,
+            configured = false,
+            savedSelected = emptySet(),
+        )
+        assertEquals(available.toSet(), selected)
+    }
+    @Test fun selectionPolicyRestoresSavedIntersectionAndFallsBackWhenEmpty() {
+        val available = listOf("com.android.systemui", "com.coloros.smartsidebar", "com.android.launcher")
+        val restored = ScopeRestartSelectionPolicy.resolveInitialSelection(
+            available = available,
+            configured = true,
+            savedSelected = setOf("com.coloros.smartsidebar", "com.removed.app"),
+        )
+        assertEquals(setOf("com.coloros.smartsidebar"), restored)
+
+        val fallback = ScopeRestartSelectionPolicy.resolveInitialSelection(
+            available = available,
+            configured = true,
+            savedSelected = setOf("com.removed.app"),
+        )
+        assertEquals(available.toSet(), fallback)
+    }
 }

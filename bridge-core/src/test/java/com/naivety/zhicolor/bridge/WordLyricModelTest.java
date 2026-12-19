@@ -230,6 +230,26 @@ public class WordLyricModelTest {
     }
 
     @Test
+    public void countsSeparateLegacyPronunciationAliasesFromActualTranslations() {
+        WordLyricModel model = new WordLyricModel();
+        WordLine legacy = line(1000L, "原文");
+        legacy.translation = legacy.romanization = "yuan wen";
+        model.lines.add(legacy);
+        assertEquals(0, model.translationCount());
+        assertEquals(1, model.romanizationCount());
+
+        WordLine lead = line(2000L, "main");
+        lead.advancedTranslationProvided = true;
+        lead.advancedTranslation = "主句";
+        lead.romanization = "main";
+        lead.secondaryLine = line(2000L, "echo");
+        lead.secondaryLine.romanization = "eko";
+        model.lines.add(lead);
+        assertEquals(1, model.translationCount());
+        assertEquals(2, model.romanizationCount());
+    }
+
+    @Test
     public void translationCountIncludesRowsWithOnlyBackgroundVocalTranslation() {
         WordLyricModel model = new WordLyricModel();
         WordLine backgroundOnly = line(1000L, "main");

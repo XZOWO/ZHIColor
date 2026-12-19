@@ -69,12 +69,7 @@ internal fun CardFluidCloudVoiceprint(
         }
     }
 
-    LaunchedEffect(animator, wakeChannel, visible) {
-        if (!visible) {
-            animator.resetImmediate()
-            drawTick++
-            return@LaunchedEffect
-        }
+    LaunchedEffect(animator, wakeChannel) {
         for (@Suppress("UNUSED_VARIABLE") signal in wakeChannel) {
             var lastNanos = 0L
             while (isActive) {
@@ -91,6 +86,14 @@ internal fun CardFluidCloudVoiceprint(
                 }
                 if (!keepGoing) break
             }
+        }
+    }
+
+    val fadedOut = !visible && animatedAlpha <= 0.01f
+    LaunchedEffect(fadedOut) {
+        if (fadedOut) {
+            animator.resetImmediate()
+            drawTick++
         }
     }
 

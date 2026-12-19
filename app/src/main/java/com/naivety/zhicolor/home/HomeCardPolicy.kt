@@ -445,15 +445,16 @@ internal object HomeCardPolicy {
      * conveyor state machine: `progress=0` and `progress=1` render identical resting pairs.
      */
     fun computeSkipRelayState(progress: Float): SkipRelayState {
-        val t = progress.coerceIn(0f, 1f)
-        val advOffset = -0.24f + 0.48f * t
-        val exitOffset = 0.24f + 0.44f * t
+        val rawT = if (progress.isFinite()) progress.coerceIn(-0.35f, 1.35f) else 0f
+        val t = rawT.coerceIn(0f, 1f)
+        val advOffset = -0.24f + 0.48f * rawT
+        val exitOffset = 0.24f + 0.44f * rawT
         val exitPhase = (t / 0.48f).coerceIn(0f, 1f)
         val exitEase = 1f - (1f - exitPhase) * (1f - exitPhase)
         val exitScale = (1f - exitEase).coerceIn(0f, 1f)
         val exitAlpha = (1f - exitPhase).coerceIn(0f, 1f)
 
-        val enterOffset = -0.68f + 0.44f * t
+        val enterOffset = -0.68f + 0.44f * rawT
         val enterScalePhase = (t / 0.75f).coerceIn(0f, 1f)
         val enterScale = 1f - (1f - enterScalePhase) * (1f - enterScalePhase) * (1f - enterScalePhase)
         val enterAlpha = (t / 0.55f).coerceIn(0f, 1f)

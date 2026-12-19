@@ -224,9 +224,6 @@ final class NativeLyricModelAssembler {
                 if (target == null) continue;
                 claimed.put(target, Boolean.TRUE);
                 applyAdvancedMetadata(target, row);
-                if (row.has("translation")) {
-                    applyStructuredTranslation(target, row);
-                }
                 int alignment = row.optInt("alignment", 1);
                 boolean provided = row.optBoolean("alignmentProvided", false);
                 if (alignment >= 0 && alignment <= 2) {
@@ -304,7 +301,6 @@ final class NativeLyricModelAssembler {
             result.sourceAlignment = owner.sourceAlignment;
             result.sourceAlignmentProvided = owner.sourceAlignmentProvided;
             result.explicitEndTimeProvided = true;
-            applyStructuredTranslation(result, source);
             applyAdvancedMetadata(result, source);
             return result;
         }
@@ -317,7 +313,6 @@ final class NativeLyricModelAssembler {
         result.sourceAlignment = owner.sourceAlignment;
         result.sourceAlignmentProvided = owner.sourceAlignmentProvided;
         result.explicitEndTimeProvided = end > begin;
-        applyStructuredTranslation(result, source);
         applyAdvancedMetadata(result, source);
         return result;
     }
@@ -331,16 +326,29 @@ final class NativeLyricModelAssembler {
         target.vocalAgent = source.optString("agent", "");
         target.vocalGroup = source.optString("group", "");
         target.backgroundPosition = source.optString("backgroundPosition", "unknown");
-        target.romanization = TimedLyricTextMapper.clean(source.optString("romanization", ""));
+        if (source.has("romanization")) {
+            target.romanization = TimedLyricTextMapper.clean(source.optString("romanization", "")).trim();
+        }
         target.advancedTranslationProvided = source.has("translationText");
-        target.advancedTranslation = TimedLyricTextMapper.clean(source.optString("translationText", ""));
+        if (target.advancedTranslationProvided || source.has("translation")
+                || source.has("translationWords")) {
+            applyStructuredTranslation(target, source);
+        }
+        // Older payloads put the pronunciation in the translation fallback field.
+        if (!isEmpty(target.romanization) && target.romanization.equals(target.translation)
+                && !target.advancedTranslationProvided) {
+            target.translation = "";
+            target.translationLine = null;
+        }
+        target.advancedTranslation = target.advancedTranslationProvided ? target.translation : "";
         JSONArray words = source.optJSONArray("romanizationWords");
         target.romanizationLine = null;
-        if (!isEmpty(target.romanization) && words != null && words.length() > 0) {
+        if (words != null && words.length() > 0) {
             try {
                 JSONObject roman = new JSONObject().put("text", target.romanization).put("words", words);
                 WordLine timed = parseSecondaryMetadata(roman, target);
                 if (timed != null && timed.timingMode == LyricTimingMode.WORD_TIMED) {
+                    target.romanization = timed.text;
                     target.romanizationLine = timed;
                 }
             } catch (Exception ignored) { }
@@ -359,7 +367,8 @@ final class NativeLyricModelAssembler {
     }
 
     private static void applyStructuredTranslation(WordLine target, JSONObject source) {
-        String text = TimedLyricTextMapper.clean(source.optString("translation", ""));
+        String text = TimedLyricTextMapper.clean(source.optString(
+                target.advancedTranslationProvided ? "translationText" : "translation", "")).trim();
         JSONArray words = source.optJSONArray("translationWords");
         target.translationLine = null;
         if (words != null && words.length() > 0) {
@@ -542,14 +551,7 @@ final class NativeLyricModelAssembler {
             }
             if (group.texts.isEmpty()) {
                 if (group.waitingDotsPlaceholder) {
-                    long endMillis = group.timeMillis + OplusLyricNormalizer.TAIL_SPACER_DELAY_MS;
-                    for (int nextIndex = groupIndex + 1; nextIndex < groups.size(); nextIndex++) {
-                        TimedLyricGroup nextGroup = groups.get(nextIndex);
-                        if (nextGroup != null && nextGroup.timeMillis > group.timeMillis) {
-                            endMillis = nextGroup.timeMillis;
-                            break;
-                        }
-                    }
+                    long endMillis = resolveWaitingDotsEndMillis(model, groups, groupIndex);
                     WordLine dotsLine = WordLine.waitingDots(group.timeMillis, endMillis);
                     int officialIndex = model.officialLines.size();
                     model.officialLines.add(dotsLine);
@@ -646,6 +648,9 @@ final class NativeLyricModelAssembler {
             } else if (usableTranslationAlias) {
                 wordLine.translation = displayText;
             }
+            if (isEmpty(wordLine.romanization)) {
+                wordLine.romanization = lanes.firstRomanization();
+            }
             for (int i = 0; i < group.texts.size(); i++) {
                 if (i == primaryIndex || !isEmpty(wordLine.translation)) {
                     continue;
@@ -661,6 +666,53 @@ final class NativeLyricModelAssembler {
             }
         }
         return new AliasResult(applied, firstAlias);
+    }
+
+    private static long resolveWaitingDotsEndMillis(
+            WordLyricModel model,
+            ArrayList<TimedLyricGroup> groups,
+            int groupIndex) {
+        TimedLyricGroup group = groups.get(groupIndex);
+        long endMillis = group.timeMillis + OplusLyricNormalizer.TAIL_SPACER_DELAY_MS;
+        boolean foundSingableGroup = false;
+        for (int nextIndex = groupIndex + 1; nextIndex < groups.size(); nextIndex++) {
+            TimedLyricGroup nextGroup = groups.get(nextIndex);
+            if (nextGroup == null
+                    || nextGroup.timeMillis <= group.timeMillis
+                    || nextGroup.texts.isEmpty()) {
+                continue;
+            }
+            int primaryIdx = LyricLaneClassifier.findPrimaryTextIndex(
+                    nextGroup.texts, nextGroup.timeMillis);
+            String primaryText = cleanPlainLyricText(nextGroup.texts.get(primaryIdx));
+            if (isEmpty(primaryText)
+                    || LyricMetadataFilter.isNonLyricInfoLine(primaryText, nextGroup.timeMillis)) {
+                continue;
+            }
+            endMillis = nextGroup.timeMillis;
+            foundSingableGroup = true;
+            break;
+        }
+        if (model != null && !model.lines.isEmpty()) {
+            for (int i = 0; i < model.lines.size(); i++) {
+                WordLine candidate = model.lines.get(i);
+                if (candidate == null
+                        || candidate.isWaitingDots
+                        || !LyricWaitingDotsPolicy.isSingableLine(candidate)) {
+                    continue;
+                }
+                long candidateBegin = LyricWaitingDotsPolicy.beginMillis(candidate);
+                if (candidateBegin > group.timeMillis
+                        && (!foundSingableGroup
+                                || Math.abs(candidate.timeMillis - endMillis) <= 1_500L)) {
+                    endMillis = foundSingableGroup
+                            ? Math.max(endMillis, candidateBegin)
+                            : candidateBegin;
+                    break;
+                }
+            }
+        }
+        return endMillis;
     }
 
     private static ArrayList<WordLine> findStructuredSimultaneousMains(
@@ -692,8 +744,14 @@ final class NativeLyricModelAssembler {
             WordLine wordLine,
             boolean displayMatchesMainText,
             boolean usableTranslationAlias) {
+        boolean openingSlot = officialIndex == 0
+                || (officialIndex == 1
+                        && model != null
+                        && !model.officialLines.isEmpty()
+                        && model.officialLines.get(0) != null
+                        && model.officialLines.get(0).isWaitingDots);
         return model != null
-                && officialIndex == 0
+                && openingSlot
                 && wordLine != null
                 && model.indexOfLine(wordLine) > officialIndex
                 && !displayMatchesMainText
@@ -787,9 +845,10 @@ final class NativeLyricModelAssembler {
     }
 
     private static ArrayList<TimedLyricGroup> parseTimedTextGroups(ArrayList<String> splitLines) {
-        LinkedHashMap<Long, TimedLyricGroup> groups = new LinkedHashMap<>();
+        ArrayList<TimedLyricGroup> orderedGroups = new ArrayList<>();
+        LinkedHashMap<Long, TimedLyricGroup> textGroupsByTime = new LinkedHashMap<>();
         if (splitLines == null) {
-            return new ArrayList<>();
+            return orderedGroups;
         }
         for (String rawLine : splitLines) {
             String line = rawLine == null ? "" : rawLine.trim();
@@ -808,22 +867,22 @@ final class NativeLyricModelAssembler {
             boolean waitingDotsPlaceholder = LyricTextSanitizer.isWaitingDotsMarker(rawText);
             boolean blankPlaceholder = !waitingDotsPlaceholder && isIgnorableOnlyPlaceholder(rawText);
             String text = cleanPlainLyricText(rawText);
-            if (!isEmpty(text) || blankPlaceholder || waitingDotsPlaceholder) {
-                TimedLyricGroup group = groups.get(timeMillis);
+            if (!isEmpty(text)) {
+                TimedLyricGroup group = textGroupsByTime.get(timeMillis);
                 if (group == null) {
                     group = new TimedLyricGroup(timeMillis);
-                    groups.put(timeMillis, group);
+                    textGroupsByTime.put(timeMillis, group);
+                    orderedGroups.add(group);
                 }
-                if (!isEmpty(text)) {
-                    group.texts.add(text);
-                } else if (waitingDotsPlaceholder) {
-                    group.waitingDotsPlaceholder = true;
-                } else {
-                    group.blankPlaceholder = true;
-                }
+                group.texts.add(text);
+            } else if (waitingDotsPlaceholder || blankPlaceholder) {
+                TimedLyricGroup placeholder = new TimedLyricGroup(timeMillis);
+                placeholder.waitingDotsPlaceholder = waitingDotsPlaceholder;
+                placeholder.blankPlaceholder = blankPlaceholder;
+                orderedGroups.add(placeholder);
             }
         }
-        return new ArrayList<>(groups.values());
+        return orderedGroups;
     }
 
     private static boolean isIgnorableOnlyPlaceholder(String value) {
@@ -889,9 +948,9 @@ final class NativeLyricModelAssembler {
                 WordLine existing = uniqueLines.get(key);
                 if (existing == null) {
                     uniqueLines.put(key, line);
-                } else if (isEmpty(existing.translation)
-                        && !isEmpty(line.translation)) {
-                    existing.translation = line.translation;
+                } else {
+                    if (isEmpty(existing.translation)) existing.translation = line.translation;
+                    if (isEmpty(existing.romanization)) existing.romanization = line.romanization;
                 }
             }
             model.lines.addAll(uniqueLines.values());
@@ -1038,6 +1097,7 @@ final class NativeLyricModelAssembler {
                             ? LyricTimingMode.WORD_TIMED
                             : LyricTimingMode.LINE_TIMED);
             wordLine.explicitEndTimeProvided = primary.explicitEndTimeProvided;
+            wordLine.romanization = lanes.firstRomanization();
             for (int candidateIndex = 0; candidateIndex < group.size(); candidateIndex++) {
                 InlineTimedLyricLine candidate = group.get(candidateIndex);
                 if (candidate == null || candidateIndex == primaryIndex) {
@@ -1544,6 +1604,7 @@ final class NativeLyricModelAssembler {
                     LyricLaneClassifier.classify(groupTexts, first.timeMillis);
             int primaryIndex = indexOfWordLine(group, primary);
             primary = restoreSharedTrailingLatinToken(primary, group);
+            if (isEmpty(primary.romanization)) primary.romanization = lanes.firstRomanization();
             for (int candidateIndex = 0; candidateIndex < group.size(); candidateIndex++) {
                 WordLine candidate = group.get(candidateIndex);
                 if (candidate == null || candidateIndex == primaryIndex) {
@@ -1669,6 +1730,8 @@ final class NativeLyricModelAssembler {
                 primary.timingMode);
         restored.translation = primary.translation;
         restored.translationLine = primary.translationLine;
+        restored.romanization = primary.romanization;
+        restored.romanizationLine = primary.romanizationLine;
         restored.explicitEndTimeProvided = primary.explicitEndTimeProvided;
         restored.secondaryLine = primary.secondaryLine;
         restored.sourceAlignment = primary.sourceAlignment;
@@ -1777,9 +1840,11 @@ final class NativeLyricModelAssembler {
                         ? LyricTimingMode.WORD_TIMED
                         : LyricTimingMode.LINE_TIMED);
         String translation = cleanPlainLyricText(parsedLine.translation);
+        line.romanization = cleanPlainLyricText(parsedLine.romanization);
         line.translation = LockscreenIntegrationPolicy.sameLyricVariant(
                 normalized.text,
                 translation)
+                || translation.equals(line.romanization)
                 ? ""
                 : translation;
         line.sourceAlignment = parsedLine.sourceAlignment;

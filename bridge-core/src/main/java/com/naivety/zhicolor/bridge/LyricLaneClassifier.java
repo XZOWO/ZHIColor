@@ -132,8 +132,16 @@ final class LyricLaneClassifier {
         }
 
         String firstTranslation() {
+            return firstText(Lane.TRANSLATION);
+        }
+
+        String firstRomanization() {
+            return firstText(Lane.ROMANIZATION);
+        }
+
+        private String firstText(Lane lane) {
             for (int index = 0; index < lanes.size(); index++) {
-                if (lanes.get(index) == Lane.TRANSLATION) {
+                if (lanes.get(index) == lane) {
                     return texts.get(index);
                 }
             }

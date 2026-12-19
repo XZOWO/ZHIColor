@@ -5,15 +5,50 @@ internal data class ScopePlan(val commands: List<ScopeCommand>, val requiresDevi
 
 internal object ScopeRestartPolicy {
     private val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+    private val systemFrameworkScopes = setOf("android", "system", "system_server")
+
+    fun isValidPackageName(name: String): Boolean = packageName.matches(name)
+
+    fun restartablePackages(scopes: List<String>, ownPackage: String): List<String> =
+        scopes.distinct().filter { it != ownPackage && isValidPackageName(it) }
+
+    fun hasSystemFrameworkScope(scopes: List<String>): Boolean =
+        scopes.any { it in systemFrameworkScopes }
+
     fun plan(scopes: List<String>, ownPackage: String): ScopePlan {
-        val commands = scopes.distinct().filter { it != ownPackage && packageName.matches(it) }.map { pkg ->
-            ScopeCommand(pkg, if (pkg == "com.android.systemui") {
-                "(pids=\"$(pidof com.android.systemui)\"; [ -n \"\$pids\" ] || exit 3; for p in \$pids; do kill -TERM \"\$p\" || exit 1; done)"
-            } else {
-                "am force-stop --user current '$pkg'"
-            })
+        val commands = restartablePackages(scopes, ownPackage).map { pkg ->
+            val command = when (pkg) {
+                "com.android.systemui" ->
+                    "(pids=\"$(pidof com.android.systemui)\"; [ -n \"\$pids\" ] || exit 3; for p in \$pids; do kill -TERM \"\$p\" || exit 1; done)"
+                "com.coloros.smartsidebar" ->
+                    "(pids=\"$(pidof com.coloros.smartsidebar com.coloros.smartsidebar:edgepanel com.coloros.smartsidebar:ui com.coloros.smartsidebar:setting)\"; if [ -n \"\$pids\" ]; then for p in \$pids; do kill -TERM \"\$p\" || exit 1; done; else am force-stop --user current 'com.coloros.smartsidebar'; fi)"
+                else -> "am force-stop --user current '$pkg'"
+            }
+            ScopeCommand(pkg, command)
         }
-        return ScopePlan(commands, scopes.any { it in setOf("android", "system", "system_server") })
+        return ScopePlan(commands, hasSystemFrameworkScope(scopes))
+    }
+}
+
+internal object ScopeRestartSelectionPolicy {
+    fun resolveInitialSelection(
+        available: List<String>,
+        configured: Boolean,
+        savedSelected: Set<String>,
+    ): Set<String> {
+        val availableSet = available.toSet()
+        if (!configured) return availableSet
+        val matched = savedSelected.intersect(availableSet)
+        return if (matched.isNotEmpty()) matched else availableSet
+    }
+
+    fun filterSelectedScopes(
+        activeScopes: List<String>,
+        targetPackages: Collection<String>?,
+    ): List<String> {
+        if (targetPackages == null) return activeScopes
+        val targets = targetPackages.toSet()
+        return activeScopes.filter { it in targets }
     }
 }
 
@@ -42,14 +77,15 @@ internal class ScopeRestarter(
     private val ownPackage: String = "com.naivety.zhicolor",
 ) {
     /** Every click opens a new su session and retries authorization. Never called at startup. */
-    fun restart(): RestartOutcome {
+    fun restart(targetPackages: Collection<String>? = null): RestartOutcome {
         val session = try { sessions.open() } catch (_: Exception) { return RestartOutcome(RestartKind.ROOT_REQUIRED) }
         session.use {
             val authorization = try { it.run("id -u") } catch (_: Exception) { CommandResult(-1, "") }
             if (authorization.exitCode != 0 || authorization.output.lineSequence().filter(String::isNotBlank).lastOrNull()?.trim() != "0") {
                 return RestartOutcome(RestartKind.ROOT_REQUIRED)
             }
-            val selected = runCatching { scope() }.getOrNull() ?: return RestartOutcome(RestartKind.FRAMEWORK_REQUIRED)
+            val activeScopes = runCatching { scope() }.getOrNull() ?: return RestartOutcome(RestartKind.FRAMEWORK_REQUIRED)
+            val selected = ScopeRestartSelectionPolicy.filterSelectedScopes(activeScopes, targetPackages)
             val plan = ScopeRestartPolicy.plan(selected, ownPackage)
             if (plan.commands.isEmpty() && !plan.requiresDeviceRestart) return RestartOutcome(RestartKind.EMPTY)
             var ok = 0

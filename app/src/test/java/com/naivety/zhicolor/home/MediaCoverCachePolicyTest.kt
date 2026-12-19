@@ -84,5 +84,18 @@ class MediaCoverCachePolicyTest {
         )
         assertSame(next, replaced.cover)
         assertEquals(MediaCoverCachePolicy.hashBytes(next), replaced.coverHash)
+
+        // Foreground resume onto a new track without incoming cover clears Song A's stale cover.
+        val clearedOnTrackChange = MediaCoverCachePolicy.resolveIncomingCover(
+            previous = first,
+            previousHash = firstHash,
+            incomingBytes = null,
+            incomingHash = 0L,
+            coverUnchanged = false,
+            presence = policy,
+            clearStaleOnTrackChange = true,
+        )
+        assertNull(clearedOnTrackChange.cover)
+        assertEquals(0L, clearedOnTrackChange.coverHash)
     }
 }

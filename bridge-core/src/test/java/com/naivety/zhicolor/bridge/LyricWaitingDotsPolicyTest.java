@@ -356,6 +356,173 @@ public class LyricWaitingDotsPolicyTest {
         assertTrue(curveMid > 0.5f && curveMid <= 1f);
     }
 
+    public static final class SyntheticOfficialModel {
+        final List<?> a;
+        final int b;
+
+        SyntheticOfficialModel(List<?> a, int b) {
+            this.a = a;
+            this.b = b;
+        }
+    }
+
+    @Test
+    public void placesIntroWaitingDotsBeforeOpeningProductionCreditsAndHoldsIntroFocus()
+            throws Exception {
+        // Case A: Word-timed or line-timed LRC where credits are present in model.lines & officialLines
+        String rawWordWithCredits =
+                "[00:00.000]<00:00.000>作词 : 林夕<00:01.000>\n"
+                        + "[00:01.000]<00:01.000>作曲 : 陈辉阳<00:02.000>\n"
+                        + "[00:02.000]<00:02.000>编曲 : 陈辉阳<00:03.000>\n"
+                        + "[00:18.000]<00:18.000>第一句歌词<00:22.000>\n"
+                        + "[00:32.000]<00:32.000>第二句歌词<00:36.000>";
+        String displayWithCredits =
+                "[00:00.000]作词 : 林夕\n"
+                        + "[00:01.000]作曲 : 陈辉阳\n"
+                        + "[00:02.000]编曲 : 陈辉阳\n"
+                        + "[00:18.000]第一句歌词\n"
+                        + "[00:32.000]第二句歌词";
+        String jsonA = new org.json.JSONObject()
+                .put(LyricInfoContract.JSON_LYRIC, displayWithCredits)
+                .put(LyricInfoContract.JSON_RAW_LYRIC, rawWordWithCredits)
+                .toString();
+
+        LyricInfoContract.NormalizedPayload preA = LyricInfoContract.parseLyricInfo(jsonA);
+        LyricInfoContract.NormalizedPayload normA =
+                LyricInfoContract.normalizeOfficialLyricInfo(preA.lyricInfo);
+        LyricInfoContract.NormalizedPayload injectedA =
+                LyricWaitingDotsPolicy.injectOfficialWaitingDotsRows(preA.payload, normA);
+
+        String[] linesA = injectedA.payload.lyric.split("\n");
+        assertTrue(linesA[0].startsWith("[00:00.000]" + LyricTextSanitizer.WAITING_DOTS_MARKER));
+        assertTrue(linesA[1].endsWith("作词 : 林夕"));
+        assertEquals("[00:01.000]作曲 : 陈辉阳", linesA[2]);
+        assertEquals("[00:02.000]编曲 : 陈辉阳", linesA[3]);
+
+        WordLyricModel modelA = new NativeLyricModelAssembler(null).assemble(
+                injectedA.payload.rawLyric,
+                true,
+                injectedA.payload.lyric,
+                true,
+                "",
+                injectedA.payload.lineMetadata).model;
+        assertEquals(7, modelA.lines.size());
+        assertEquals(7, modelA.officialLines.size());
+        assertTrue(modelA.lines.get(0).isWaitingDots);
+        assertSame(modelA.lines.get(0), modelA.officialLines.get(0));
+        assertEquals(0L, modelA.lines.get(0).timeMillis);
+        assertEquals(18_000L, modelA.lines.get(0).endTimeMillis);
+        assertEquals("作词 : 林夕", modelA.lines.get(1).text);
+        assertEquals("作曲 : 陈辉阳", modelA.lines.get(2).text);
+        assertEquals("编曲 : 陈辉阳", modelA.lines.get(3).text);
+        assertEquals("第一句歌词", modelA.lines.get(4).text);
+        assertTrue(modelA.lines.get(5).isWaitingDots);
+        assertEquals("第二句歌词", modelA.lines.get(6).text);
+
+        // During the whole intro window [0, 18s), waiting dots at row 0 stay active past credit timestamps
+        assertSame(modelA.lines.get(0), LyricWaitingDotsPolicy.activeWaitingDotsLine(modelA, 500L));
+        assertSame(modelA.lines.get(0), LyricWaitingDotsPolicy.activeWaitingDotsLine(modelA, 1_500L));
+        assertSame(modelA.lines.get(0), LyricWaitingDotsPolicy.activeWaitingDotsLine(modelA, 15_000L));
+        assertNull(LyricWaitingDotsPolicy.activeWaitingDotsLine(modelA, 18_000L));
+
+        // Adapter guard holds focus on row 0 rather than advancing onto credit rows
+        List<Object> fakeNativeLines = java.util.Arrays.asList(
+                new Object(), new Object(), new Object(), new Object(),
+                new Object(), new Object(), new Object());
+        SyntheticOfficialModel creditTarget1 = new SyntheticOfficialModel(fakeNativeLines, 1);
+        assertEquals(0, ((SyntheticOfficialModel)
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        creditTarget1, modelA, 1_500L)).b);
+
+        SyntheticOfficialModel creditTarget2 = new SyntheticOfficialModel(fakeNativeLines, 2);
+        assertEquals(0, ((SyntheticOfficialModel)
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        creditTarget2, modelA, 2_500L)).b);
+
+        // Must never block the real first singable row under minor clock skew or at exact begin time
+        SyntheticOfficialModel vocalTarget = new SyntheticOfficialModel(fakeNativeLines, 4);
+        assertSame(
+                vocalTarget,
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        vocalTarget, modelA, 17_970L));
+        assertSame(
+                vocalTarget,
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        vocalTarget, modelA, 18_000L));
+
+        // Case B: Mixed enhanced-LRC where opening credits are untagged (officialLines[1..3] are null)
+        String rawMixedWithUntaggedCredits =
+                "[00:00.000]作词 : 林夕\n"
+                        + "[00:01.000]作曲 : 陈辉阳\n"
+                        + "[00:02.000]编曲 : 陈辉阳\n"
+                        + "[00:18.000]<00:18.000>第一句歌词<00:22.000>\n"
+                        + "[00:23.000]<00:23.000>第二句歌词<00:26.000>";
+        String displayMixed =
+                "[00:00.000]作词 : 林夕\n"
+                        + "[00:01.000]作曲 : 陈辉阳\n"
+                        + "[00:02.000]编曲 : 陈辉阳\n"
+                        + "[00:18.000]第一句歌词\n"
+                        + "[00:23.000]第二句歌词";
+        String jsonB = new org.json.JSONObject()
+                .put(LyricInfoContract.JSON_LYRIC, displayMixed)
+                .put(LyricInfoContract.JSON_RAW_LYRIC, rawMixedWithUntaggedCredits)
+                .toString();
+        LyricInfoContract.NormalizedPayload preB = LyricInfoContract.parseLyricInfo(jsonB);
+        LyricInfoContract.NormalizedPayload normB =
+                LyricInfoContract.normalizeOfficialLyricInfo(preB.lyricInfo);
+        LyricInfoContract.NormalizedPayload injectedB =
+                LyricWaitingDotsPolicy.injectOfficialWaitingDotsRows(preB.payload, normB);
+        WordLyricModel modelB = new NativeLyricModelAssembler(null).assemble(
+                injectedB.payload.rawLyric,
+                true,
+                injectedB.payload.lyric,
+                true,
+                "",
+                injectedB.payload.lineMetadata).model;
+        assertEquals(6, modelB.officialLines.size());
+        assertTrue(modelB.officialLines.get(0).isWaitingDots);
+        assertEquals(0L, modelB.officialLines.get(0).timeMillis);
+        assertEquals(18_000L, modelB.officialLines.get(0).endTimeMillis);
+        assertEquals("第一句歌词", modelB.officialLines.get(4).text);
+        List<Object> fakeMixedLines = java.util.Arrays.asList(
+                new Object(), new Object(), new Object(),
+                new Object(), new Object(), new Object());
+        assertEquals(0, ((SyntheticOfficialModel)
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        new SyntheticOfficialModel(fakeMixedLines, 1), modelB, 1_500L)).b);
+        assertEquals(0, ((SyntheticOfficialModel)
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        new SyntheticOfficialModel(fakeMixedLines, 3), modelB, 3_000L)).b);
+        SyntheticOfficialModel mixedVocalTarget = new SyntheticOfficialModel(fakeMixedLines, 4);
+        assertSame(
+                mixedVocalTarget,
+                OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        mixedVocalTarget, modelB, 17_970L));
+
+        // Case C: Pre-rolled (>1.5s) opening credit restores its timestamp while dots stay first at 00:00.000
+        String preRolledCreditDisplay =
+                "[00:02.000]作词 : 林夕\n[00:18.000]第一句歌词";
+        String preRolledCreditRaw =
+                "[00:02.000]<00:02.000>作词 : 林夕<00:04.000>\n"
+                        + "[00:18.000]<00:18.000>第一句歌词<00:22.000>";
+        String preRolledJson = new org.json.JSONObject()
+                .put(LyricInfoContract.JSON_LYRIC, preRolledCreditDisplay)
+                .put(LyricInfoContract.JSON_RAW_LYRIC, preRolledCreditRaw)
+                .toString();
+        LyricInfoContract.NormalizedPayload preRolledPre =
+                LyricInfoContract.parseLyricInfo(preRolledJson);
+        LyricInfoContract.NormalizedPayload preRolledNorm =
+                LyricInfoContract.normalizeOfficialLyricInfo(preRolledPre.lyricInfo);
+        LyricInfoContract.NormalizedPayload preRolledInjected =
+                LyricWaitingDotsPolicy.injectOfficialWaitingDotsRows(
+                        preRolledPre.payload, preRolledNorm);
+        assertEquals(
+                "[00:00.000]" + LyricTextSanitizer.WAITING_DOTS_MARKER + "\n"
+                        + "[00:02.000]作词 : 林夕\n"
+                        + "[00:18.000]第一句歌词",
+                preRolledInjected.payload.lyric);
+    }
+
     @Test
     public void overallThreeDotGroupTransformScalesPositionsAndRadiiTogetherWithoutEdgeClipping() {
         float textSize = 36f;

@@ -90,6 +90,14 @@ final class OfficialLyricDrawCoordinator {
         void fadeInLateCustomLyricTakeover(TextView textView);
 
         void onCustomDrawError(TextView textView, WordLyricModel model, Throwable failure);
+
+        default boolean shouldSuppressHiddenOrOwnedLyricsRecycler() {
+            return false;
+        }
+
+        default boolean hasActivePayloadAwaitingModel() {
+            return false;
+        }
     }
 
     private final Host host;
@@ -116,6 +124,22 @@ final class OfficialLyricDrawCoordinator {
                 && !recyclerFadeInProgress;
     }
 
+    static boolean shouldSuppressHiddenOfficialLyricDraw(boolean ownedOrPending) {
+        return ownedOrPending;
+    }
+
+    static boolean shouldSuppressModelNullDraw(
+            boolean suppressingTrackHandoff,
+            boolean recyclerFadeInProgress,
+            boolean hasActivePayload,
+            boolean parseFailedForPayload,
+            boolean pendingOwnership) {
+        return suppressingTrackHandoff
+                || recyclerFadeInProgress
+                || pendingOwnership
+                || (hasActivePayload && !parseFailedForPayload);
+    }
+
     Object draw(TextView textView, Canvas canvas, Proceed proceed) throws Throwable {
         boolean inspectLyricTextView = host.shouldInspectLyricTextViewHooks();
         if (!inspectLyricTextView && !host.lyricSurfaceReactivationPending()) {
@@ -125,13 +149,30 @@ final class OfficialLyricDrawCoordinator {
         View lyricsRecycler = null;
         if (!inspectLyricTextView) {
             lyricsRecycler = host.findContainingLyricsRecyclerView(textView);
-            if (lyricsRecycler == null || lyricsRecycler.getVisibility() != View.VISIBLE) {
+            if (lyricsRecycler == null) {
+                return proceed.proceed();
+            }
+            if (lyricsRecycler.getVisibility() != View.VISIBLE) {
+                if (shouldSuppressHiddenOfficialLyricDraw(
+                        host.shouldSuppressHiddenOrOwnedLyricsRecycler())) {
+                    host.forgetRecentOfficialDrawFrame(textView);
+                    return null;
+                }
                 return proceed.proceed();
             }
             if (!host.activateSystemUiLyricModeFromPendingDraw(
                     textView,
                     lyricsRecycler,
                     "visible lyric draw after surface transition")) {
+                if (shouldSuppressModelNullDraw(
+                        false,
+                        false,
+                        host.hasActivePayloadAwaitingModel(),
+                        false,
+                        host.shouldSuppressHiddenOrOwnedLyricsRecycler())) {
+                    host.forgetRecentOfficialDrawFrame(textView);
+                    return null;
+                }
                 host.officialRendererFallback(
                         "hook-inactive",
                         textView,
@@ -141,6 +182,11 @@ final class OfficialLyricDrawCoordinator {
             }
             inspectLyricTextView = host.shouldInspectLyricTextViewHooks();
             if (!inspectLyricTextView) {
+                if (shouldSuppressHiddenOfficialLyricDraw(
+                        host.shouldSuppressHiddenOrOwnedLyricsRecycler())) {
+                    host.forgetRecentOfficialDrawFrame(textView);
+                    return null;
+                }
                 return proceed.proceed();
             }
         }
@@ -163,6 +209,19 @@ final class OfficialLyricDrawCoordinator {
                 lyricsRecycler = host.findContainingLyricsRecyclerView(textView);
             }
             if (lyricsRecycler != null) {
+                if (shouldSuppressModelNullDraw(
+                        false,
+                        false,
+                        host.hasActivePayloadAwaitingModel(),
+                        false,
+                        host.shouldSuppressHiddenOrOwnedLyricsRecycler())) {
+                    host.officialRendererFallback(
+                            "model-null-suppressed",
+                            textView,
+                            null,
+                            "handoff=false, owned=true");
+                    return null;
+                }
                 host.officialRendererFallback(
                         "model-null",
                         textView,

@@ -4,57 +4,70 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.runtime.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.itos.coui.icons.CouiIcons
+import com.itos.coui.sheet.CouiSheetButton
+import com.itos.coui.theme.CouiTheme
 import com.naivety.zhicolor.BuildConfig
 import com.naivety.zhicolor.R
 import com.naivety.zhicolor.bridge.BridgeSettings
 import com.naivety.zhicolor.localization.AppLanguage
-import com.naivety.zhicolor.ui.components.ActionPreference
-import com.naivety.zhicolor.ui.components.AppDialog
 import com.naivety.zhicolor.ui.components.AppLinearProgressBar
-import com.naivety.zhicolor.ui.components.AppSwitchPreference
-import com.naivety.zhicolor.ui.components.AppVerticalScrollbar
-import com.naivety.zhicolor.ui.components.DialogAction
-import com.naivety.zhicolor.ui.components.DialogActions
-import com.naivety.zhicolor.ui.components.DialogBody
-import com.naivety.zhicolor.ui.components.GlassCard
-import com.naivety.zhicolor.ui.components.GlassMenuItem
-import com.naivety.zhicolor.ui.components.GlassSectionTitle
 import com.naivety.zhicolor.ui.components.Interactive3DGlassCard
 import com.naivety.zhicolor.ui.components.ScopeRestartActionButton
+import com.naivety.zhicolor.ui.components.coui.GlassGroup
+import com.naivety.zhicolor.ui.components.coui.GroupItemPosition
+import com.naivety.zhicolor.ui.components.coui.ZhiBottomSheet
+import com.naivety.zhicolor.ui.components.coui.ZhiChoiceItem
+import com.naivety.zhicolor.ui.components.coui.ZhiChoiceOption
+import com.naivety.zhicolor.ui.components.coui.ZhiCouiScrollPage
+import com.naivety.zhicolor.ui.components.coui.ZhiDialog
+import com.naivety.zhicolor.ui.components.coui.ZhiDivider
+import com.naivety.zhicolor.ui.components.coui.ZhiIcon
+import com.naivety.zhicolor.ui.components.coui.ZhiInfoItem
+import com.naivety.zhicolor.ui.components.coui.ZhiNavItem
+import com.naivety.zhicolor.ui.components.coui.ZhiSwitchItem
+import com.naivety.zhicolor.ui.components.coui.resolveGroupPosition
 import com.naivety.zhicolor.ui.components.motion.PredictiveBackPage
 import com.naivety.zhicolor.ui.theme.LocalDarkFraction
-import com.naivety.zhicolor.ui.theme.headerBlur
-import com.naivety.zhicolor.ui.theme.headerBlurSource
-import com.naivety.zhicolor.ui.theme.rememberHeaderBlurState
-import com.naivety.zhicolor.ui.theme.rememberHeaderBlurStyle
 import com.naivety.zhicolor.ui.theme.rememberHeaderForegroundColor
 import com.naivety.zhicolor.update.UpdateCheckStatus
 import com.naivety.zhicolor.update.UpdateTaskPhase
@@ -63,15 +76,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private enum class AboutPage { LANGUAGE, LICENSES, CREDITS, GPL, APACHE, LGPL, NOTICES }
+private enum class AboutPage { LICENSES, CREDITS, GPL, APACHE, LGPL, MPL, NOTICES }
 
 private const val URL_GITHUB = "https://github.com/XZOWO/ZHIColor"
 private const val URL_AFDIAN = "https://www.ifdian.net/a/XZOWO"
@@ -89,8 +95,8 @@ fun AboutScreen(
     val uriHandler = LocalUriHandler.current
     val coroutine = rememberCoroutineScope()
     var subPage by rememberSaveable { mutableStateOf("root") }
-    var dialogPage by rememberSaveable { mutableStateOf(AboutPage.LANGUAGE) }
-    var dialogVisible by rememberSaveable { mutableStateOf(false) }
+    var sheetPage by rememberSaveable { mutableStateOf(AboutPage.LICENSES) }
+    var sheetVisible by rememberSaveable { mutableStateOf(false) }
     var resetDialogVisible by remember { mutableStateOf(false) }
     val language = AppLanguage.current(context)
     val languageLabels = listOf(stringResource(R.string.about_language_system), "简体中文", "English")
@@ -133,9 +139,9 @@ fun AboutScreen(
         }
     }
 
-    fun showDialog(value: AboutPage) {
-        dialogPage = value
-        dialogVisible = true
+    fun showSheet(value: AboutPage) {
+        sheetPage = value
+        sheetVisible = true
     }
 
     fun visit(url: String) {
@@ -156,7 +162,7 @@ fun AboutScreen(
                 bottomInnerPadding = bottomInnerPadding,
                 updates = updates,
                 onBack = { subPage = "root" },
-                onShowDialog = ::showDialog,
+                onShowSheet = ::showSheet,
                 onVisitUrl = ::visit,
             )
             "logs" -> AboutLogsPage(
@@ -166,9 +172,10 @@ fun AboutScreen(
             else -> AboutRootPage(
                 bottomInnerPadding = bottomInnerPadding,
                 updates = updates,
-                languageLabel = languageLabels[language.ordinal],
+                language = language,
+                languageLabels = languageLabels,
+                onSelectLanguage = { AppLanguage.set(context, it) },
                 onOpenUpdates = { subPage = "update" },
-                onShowDialog = ::showDialog,
                 onVisitUrl = ::visit,
                 onImportSettings = { importSettings.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
                 onExportSettings = { exportSettings.launch("ZHIColor-settings.txt") },
@@ -178,80 +185,150 @@ fun AboutScreen(
         }
     }
 
-    AppDialog(
-        show = resetDialogVisible,
-        title = stringResource(R.string.scr_reset),
+    ZhiDialog(
+        visible = resetDialogVisible,
         onDismissRequest = { resetDialogVisible = false },
-    ) {
-        Text(stringResource(R.string.scr_reset_summary), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        DialogActions {
-            DialogAction(text = stringResource(R.string.scr_cancel), onClick = { resetDialogVisible = false })
-            DialogAction(
-                text = stringResource(R.string.scr_confirm),
-                destructive = true,
-                onClick = {
-                    runCatching {
-                        BridgeSettings.reset(context)
-                        resetDialogVisible = false
-                    }.onFailure {
-                        Toast.makeText(context, resources.getString(R.string.scr_reset_failed), Toast.LENGTH_SHORT).show()
-                    }
-                },
-            )
-        }
-    }
+        title = stringResource(R.string.scr_reset),
+        message = stringResource(R.string.scr_reset_summary),
+        confirmText = stringResource(R.string.scr_confirm),
+        destructiveConfirm = true,
+        dismissText = stringResource(R.string.scr_cancel),
+        onConfirm = {
+            runCatching {
+                BridgeSettings.reset(context)
+                resetDialogVisible = false
+            }.onFailure {
+                Toast.makeText(context, resources.getString(R.string.scr_reset_failed), Toast.LENGTH_SHORT).show()
+            }
+        },
+    )
 
-    val title = when (dialogPage) {
-        AboutPage.LANGUAGE -> stringResource(R.string.about_language)
+    val sheetTitle = when (sheetPage) {
         AboutPage.LICENSES -> stringResource(R.string.about_licenses)
         AboutPage.CREDITS -> stringResource(R.string.about_credits)
         AboutPage.GPL -> "GNU GPL-3.0"
         AboutPage.APACHE -> "Apache License 2.0"
         AboutPage.LGPL -> "GNU LGPL-3.0"
+        AboutPage.MPL -> "Mozilla Public License 2.0"
         AboutPage.NOTICES -> stringResource(R.string.about_notices)
     }
-    AppDialog(show = dialogVisible, title = title, onDismissRequest = { dialogVisible = false }) {
-        key(dialogPage) {
-            when (dialogPage) {
-                AboutPage.LANGUAGE -> DialogBody(modifier = Modifier.selectableGroup(), verticalSpacing = 0.dp) {
-                    AppLanguage.entries.forEachIndexed { index, value ->
-                        GlassMenuItem(title = languageLabels[index], selected = language == value, onClick = {
-                            dialogVisible = false
-                            AppLanguage.set(context, value)
-                        })
-                    }
+    val backLabel = stringResource(R.string.scr_back)
+    val scheme = CouiTheme.colorScheme
+    val leadingSheetButton = if (
+        sheetPage in setOf(AboutPage.GPL, AboutPage.APACHE, AboutPage.LGPL, AboutPage.MPL, AboutPage.NOTICES)
+    ) {
+        CouiSheetButton(
+            onClick = { sheetPage = AboutPage.LICENSES },
+            icon = {
+                ZhiIcon(
+                    imageVector = CouiIcons.Outlined.Back,
+                    contentDescription = backLabel,
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+        )
+    } else {
+        null
+    }
+
+    ZhiBottomSheet(
+        visible = sheetVisible,
+        onDismissRequest = { sheetVisible = false },
+        title = sheetTitle,
+        leadingButton = leadingSheetButton,
+        onPredictiveBack = if (sheetPage in setOf(AboutPage.GPL, AboutPage.APACHE, AboutPage.LGPL, AboutPage.MPL, AboutPage.NOTICES)) {
+            { sheetPage = AboutPage.LICENSES }
+        } else {
+            { sheetVisible = false }
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
+        ) {
+            when (sheetPage) {
+                AboutPage.LICENSES -> GlassGroup(insideSheet = true) {
+                    ZhiNavItem(
+                        title = "GNU GPL-3.0",
+                        summary = "ZHIColor",
+                        position = GroupItemPosition.First,
+                        onClick = { sheetPage = AboutPage.GPL },
+                    )
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = "Apache License 2.0",
+                        summary = "ColorOS Live Lyrics Bridge",
+                        position = GroupItemPosition.Middle,
+                        onClick = { sheetPage = AboutPage.APACHE },
+                    )
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = "GNU LGPL-3.0",
+                        summary = "DexKit",
+                        position = GroupItemPosition.Middle,
+                        onClick = { sheetPage = AboutPage.LGPL },
+                    )
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = "Mozilla Public License 2.0",
+                        summary = "COUI-Kit",
+                        position = GroupItemPosition.Middle,
+                        onClick = { sheetPage = AboutPage.MPL },
+                    )
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = stringResource(R.string.about_notices),
+                        position = GroupItemPosition.Last,
+                        onClick = { sheetPage = AboutPage.NOTICES },
+                    )
                 }
-                AboutPage.LICENSES -> DialogBody(verticalSpacing = 0.dp) {
-                    ActionPreference("GNU GPL-3.0", summary = "ZHIColor", onClick = { dialogPage = AboutPage.GPL })
-                    ActionPreference("Apache License 2.0", summary = "ColorOS Live Lyrics Bridge", onClick = { dialogPage = AboutPage.APACHE })
-                    ActionPreference("GNU LGPL-3.0", summary = "DexKit", onClick = { dialogPage = AboutPage.LGPL })
-                    ActionPreference(stringResource(R.string.about_notices), onClick = { dialogPage = AboutPage.NOTICES })
-                }
-                AboutPage.CREDITS -> DialogBody(verticalSpacing = 0.dp) {
-                    ActionPreference(
-                        "ZHITool",
+                AboutPage.CREDITS -> GlassGroup(insideSheet = true) {
+                    ZhiNavItem(
+                        title = "ZHITool",
                         summary = stringResource(R.string.about_credit_zhitool),
+                        position = GroupItemPosition.First,
                         onClick = { visit("https://github.com/XZOWO/ZHITool") },
                     )
-                    ActionPreference(
-                        "ColorOS Live Lyrics Bridge",
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = "ColorOS Live Lyrics Bridge",
                         summary = stringResource(R.string.about_credit_bridge),
+                        position = GroupItemPosition.Middle,
                         onClick = { visit("https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge") },
                     )
-                    ActionPreference(
-                        "Lyricon",
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = "Lyricon",
                         summary = stringResource(R.string.about_credit_lyricon),
+                        position = GroupItemPosition.Middle,
                         onClick = { visit("https://github.com/tomakino/lyricon") },
                     )
-                    BasicComponent(title = "AndroidX / Jetpack Compose", summary = stringResource(R.string.about_credit_androidx))
-                    BasicComponent(title = "Miuix", summary = stringResource(R.string.about_credit_miuix))
-                    BasicComponent(title = "Kyant Backdrop", summary = stringResource(R.string.about_credit_kyant))
+                    ZhiDivider()
+                    ZhiInfoItem(
+                        title = "AndroidX / Jetpack Compose",
+                        summary = stringResource(R.string.about_credit_androidx),
+                        position = GroupItemPosition.Middle,
+                    )
+                    ZhiDivider()
+                    ZhiNavItem(
+                        title = "COUI-Kit",
+                        summary = stringResource(R.string.about_credit_coui),
+                        position = GroupItemPosition.Middle,
+                        onClick = { visit("https://github.com/ItosEO/COUI-Kit") },
+                    )
+                    ZhiDivider()
+                    ZhiInfoItem(
+                        title = "Kyant Backdrop",
+                        summary = stringResource(R.string.about_credit_kyant),
+                        position = GroupItemPosition.Last,
+                    )
                 }
                 else -> LicenseDocument(
-                    when (dialogPage) {
+                    when (sheetPage) {
                         AboutPage.GPL -> "licenses/gpl-3.0.txt"
                         AboutPage.APACHE -> "licenses/apache-2.0.txt"
                         AboutPage.LGPL -> "licenses/lgpl-3.0.txt"
+                        AboutPage.MPL -> "licenses/mpl-2.0.txt"
                         else -> "licenses/THIRD_PARTY_NOTICES.txt"
                     },
                 )
@@ -264,38 +341,40 @@ fun AboutScreen(
 private fun AboutRootPage(
     bottomInnerPadding: Dp,
     updates: UpdateViewModel,
-    languageLabel: String,
+    language: AppLanguage,
+    languageLabels: List<String>,
+    onSelectLanguage: (AppLanguage) -> Unit,
     onOpenUpdates: () -> Unit,
-    onShowDialog: (AboutPage) -> Unit,
     onVisitUrl: (String) -> Unit,
     onImportSettings: () -> Unit,
     onExportSettings: () -> Unit,
     onResetSettings: () -> Unit,
     onOpenLogs: () -> Unit,
 ) {
-    val density = LocalDensity.current
     val darkFraction = LocalDarkFraction.current
     val latestBadgeColor = lerp(Color(0xFFD48806), Color(0xFFFFD54F), darkFraction)
-    val blur = rememberHeaderBlurState()
-    val blurStyle = rememberHeaderBlurStyle()
-    val headerScroll = MiuixScrollBehavior()
-    var headerHeight by remember { mutableStateOf(0.dp) }
     val availableRelease = updates.state.availableRelease
+    val headerFg = rememberHeaderForegroundColor()
+    val scheme = CouiTheme.colorScheme
+    val languageOptions = remember(languageLabels) {
+        AppLanguage.entries.mapIndexed { index, entry ->
+            ZhiChoiceOption(value = entry, label = languageLabels[index])
+        }
+    }
 
-    val scrollState = rememberScrollState()
-    Box(Modifier.fillMaxSize()) {
+    ZhiCouiScrollPage(
+        title = stringResource(R.string.about_navigation),
+        largeTitle = true,
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        bottomInnerPadding = bottomInnerPadding,
+    ) {
         Column(
-            Modifier.fillMaxSize().headerBlurSource(blur)
-                .nestedScroll(headerScroll.nestedScrollConnection)
-                .verticalScroll(scrollState)
-                .padding(top = headerHeight + 8.dp, bottom = bottomInnerPadding + 20.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                Modifier.widthIn(max = 680.dp).fillMaxWidth(),
-            ) {
+            Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
                 Interactive3DGlassCard(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth(),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(),
                     cornerRadius = 24.dp,
                     maxTiltDeg = 9.5f,
                     blockHorizontalPagerSwipe = true,
@@ -323,108 +402,107 @@ private fun AboutRootPage(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            Text(
-                                "ZHIColor",
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.onSurface,
+                            BasicText(
+                                text = "ZHIColor",
+                                style = TextStyle(
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                ),
                             )
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                stringResource(R.string.about_version_format, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
-                                fontSize = 14.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            BasicText(
+                                text = stringResource(R.string.about_version_format, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                                style = TextStyle(
+                                    fontSize = 14.sp,
+                                    color = scheme.onSurfaceVariant,
+                                ),
                             )
                         }
                         Spacer(Modifier.width(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (availableRelease != null) {
-                                Text(
+                                BasicText(
                                     text = stringResource(R.string.about_latest_version, availableRelease.versionName),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = latestBadgeColor,
+                                    style = TextStyle(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = latestBadgeColor,
+                                    ),
                                 )
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
+                            ZhiIcon(
+                                imageVector = CouiIcons.Outlined.Next,
                                 contentDescription = null,
-                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.size(20.dp),
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                 }
 
-                GlassSectionTitle(stringResource(R.string.about_project))
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    ActionPreference(
+                GlassGroup(title = stringResource(R.string.about_project)) {
+                    ZhiNavItem(
                         title = stringResource(R.string.about_afdian),
                         summary = stringResource(R.string.about_afdian_summary),
+                        position = GroupItemPosition.First,
                         onClick = { onVisitUrl(URL_AFDIAN) },
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.about_qq_group),
                         summary = stringResource(R.string.about_qq_group_summary),
+                        position = GroupItemPosition.Middle,
                         onClick = { onVisitUrl(URL_QQ_GROUP) },
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.about_coolapk),
                         summary = stringResource(R.string.about_coolapk_summary),
+                        position = GroupItemPosition.Last,
                         onClick = { onVisitUrl(URL_COOLAPK) },
                     )
                 }
 
-                GlassSectionTitle(stringResource(R.string.about_preferences))
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    ActionPreference(
+                GlassGroup(title = stringResource(R.string.about_preferences)) {
+                    ZhiChoiceItem(
                         title = stringResource(R.string.about_language),
-                        summary = languageLabel,
-                        onClick = { onShowDialog(AboutPage.LANGUAGE) },
+                        selectedValue = language,
+                        options = languageOptions,
+                        valueLabel = languageLabels[language.ordinal],
+                        position = GroupItemPosition.Single,
+                        onSelect = onSelectLanguage,
                     )
                 }
 
-                GlassSectionTitle(stringResource(R.string.scr_more))
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    ActionPreference(
+                GlassGroup(title = stringResource(R.string.scr_more)) {
+                    ZhiNavItem(
                         title = stringResource(R.string.scr_import),
+                        position = GroupItemPosition.First,
                         onClick = onImportSettings,
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.scr_export),
+                        position = GroupItemPosition.Middle,
                         onClick = onExportSettings,
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.scr_reset),
+                        position = GroupItemPosition.Middle,
                         onClick = onResetSettings,
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.scr_logs),
+                        position = GroupItemPosition.Last,
                         onClick = onOpenLogs,
                     )
                 }
             }
         }
-        AppVerticalScrollbar(
-            state = scrollState,
-            topPadding = headerHeight + 8.dp,
-            bottomPadding = bottomInnerPadding + 12.dp,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-        val headerFg = rememberHeaderForegroundColor()
-        TopAppBar(
-            title = stringResource(R.string.about_navigation),
-            actions = { ScopeRestartActionButton(iconTint = headerFg) },
-            scrollBehavior = headerScroll,
-            color = Color.Transparent,
-            titleColor = headerFg,
-            largeTitleColor = headerFg,
-            subtitleColor = headerFg.copy(alpha = 0.72f),
-            modifier = Modifier.align(Alignment.TopCenter).headerBlur(blur, blurStyle).onSizeChanged {
-                headerHeight = with(density) { it.height.toDp() }
-            },
-        )
     }
 }
 
@@ -433,18 +511,12 @@ private fun AboutUpdatePage(
     bottomInnerPadding: Dp,
     updates: UpdateViewModel,
     onBack: () -> Unit,
-    onShowDialog: (AboutPage) -> Unit,
+    onShowSheet: (AboutPage) -> Unit,
     onVisitUrl: (String) -> Unit,
 ) {
     LaunchedEffect(Unit) { updates.checkIfIdle() }
-    val density = LocalDensity.current
     val darkFraction = LocalDarkFraction.current
     val latestBadgeColor = lerp(Color(0xFFD48806), Color(0xFFFFD54F), darkFraction)
-    val blur = rememberHeaderBlurState()
-    val blurStyle = rememberHeaderBlurStyle()
-    val headerScroll = MiuixScrollBehavior()
-    var headerHeight by remember { mutableStateOf(0.dp) }
-    val scrollState = rememberScrollState()
     val state = updates.state
     val availableRelease = state.availableRelease
     val task = state.task
@@ -453,35 +525,35 @@ private fun AboutUpdatePage(
         UpdateTaskPhase.INSTALLING,
         UpdateTaskPhase.SCHEDULED,
     )
+    val headerFg = rememberHeaderForegroundColor()
+    val scheme = CouiTheme.colorScheme
 
-    Box(Modifier.fillMaxSize()) {
+    ZhiCouiScrollPage(
+        title = "ZHIColor",
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        bottomInnerPadding = bottomInnerPadding,
+    ) {
         Column(
-            Modifier.fillMaxSize().headerBlurSource(blur)
-                .nestedScroll(headerScroll.nestedScrollConnection)
-                .verticalScroll(scrollState)
-                .padding(top = headerHeight + 8.dp, bottom = bottomInnerPadding + 20.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
-                GlassCard(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    BasicComponent(
+                GlassGroup {
+                    ZhiInfoItem(
                         title = stringResource(R.string.update_current_version),
                         summary = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        endActions = {
-                            if (availableRelease != null) {
-                                Text(
-                                    text = stringResource(R.string.about_latest_version, availableRelease.versionName),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = latestBadgeColor,
-                                )
-                            }
-                        },
+                        value = availableRelease?.let { stringResource(R.string.about_latest_version, it.versionName) },
+                        valueColor = latestBadgeColor,
+                        position = GroupItemPosition.First,
                     )
-                    InfoRow(
+                    ZhiDivider()
+                    ZhiInfoItem(
                         title = stringResource(R.string.about_application_id),
-                        summary = BuildConfig.APPLICATION_ID,
+                        value = BuildConfig.APPLICATION_ID,
+                        position = GroupItemPosition.Middle,
                     )
                     val checkSummary = when {
                         state.checking -> stringResource(R.string.update_checking)
@@ -491,35 +563,42 @@ private fun AboutUpdatePage(
                             stringResource(R.string.update_check_failed)
                         else -> null
                     }
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.update_check),
                         summary = checkSummary,
                         enabled = !state.checking && !taskBusy,
+                        position = GroupItemPosition.Last,
                         onClick = updates::checkManually,
                     )
                 }
 
                 if (availableRelease != null) {
-                    GlassSectionTitle(availableRelease.versionName)
-                    GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                        if (availableRelease.changelog.isNotBlank()) {
-                            Text(
+                    GlassGroup(title = availableRelease.versionName) {
+                        val hasChangelog = availableRelease.changelog.isNotBlank()
+                        if (hasChangelog) {
+                            BasicText(
                                 text = availableRelease.changelog,
-                                fontSize = 14.5.sp,
-                                lineHeight = 22.sp,
-                                color = MiuixTheme.colorScheme.onSurface,
+                                style = TextStyle(
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 22.sp,
+                                    color = scheme.onSurface,
+                                ),
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                             )
+                            ZhiDivider()
                         }
                         task?.let { currentTask ->
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
+                                BasicText(
                                     text = stringResource(currentTask.messageRes),
-                                    fontSize = 14.sp,
-                                    color = MiuixTheme.colorScheme.onSurface,
+                                    style = TextStyle(
+                                        fontSize = 14.sp,
+                                        color = scheme.onSurface,
+                                    ),
                                 )
                                 if (currentTask.phase == UpdateTaskPhase.DOWNLOADING) {
                                     val percent = currentTask.progressPercent
@@ -528,90 +607,79 @@ private fun AboutUpdatePage(
                                         height = 5.dp,
                                     )
                                     if (percent != null) {
-                                        Text(
+                                        BasicText(
                                             text = stringResource(R.string.update_progress_percent, percent),
-                                            fontSize = 12.sp,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            style = TextStyle(
+                                                fontSize = 12.sp,
+                                                color = scheme.onSurfaceVariant,
+                                            ),
                                         )
                                     }
                                 }
                             }
+                            ZhiDivider()
+                        }
+                        val firstActionPos = if (hasChangelog || task != null) {
+                            GroupItemPosition.Middle
+                        } else {
+                            GroupItemPosition.First
                         }
                         if (task?.phase == UpdateTaskPhase.DOWNLOADING) {
-                            ActionPreference(
+                            ZhiNavItem(
                                 title = stringResource(R.string.update_cancel),
+                                position = firstActionPos,
                                 onClick = updates::cancelDownload,
                             )
                         } else {
-                            ActionPreference(
+                            ZhiNavItem(
                                 title = stringResource(R.string.update_download),
                                 enabled = !taskBusy,
+                                position = firstActionPos,
                                 onClick = updates::downloadAndInstall,
                             )
                         }
-                        ActionPreference(
+                        ZhiDivider()
+                        ZhiNavItem(
                             title = stringResource(R.string.update_github),
+                            position = GroupItemPosition.Last,
                             onClick = { onVisitUrl(availableRelease.githubUrl) },
                         )
                     }
                 } else if (task != null) {
-                    GlassCard(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text(
+                    GlassGroup {
+                        BasicText(
                             text = stringResource(task.messageRes),
-                            fontSize = 14.5.sp,
-                            color = MiuixTheme.colorScheme.onSurface,
+                            style = TextStyle(
+                                fontSize = 14.5.sp,
+                                color = scheme.onSurface,
+                            ),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         )
                     }
                 }
 
-                GlassSectionTitle(stringResource(R.string.about_source_code))
-                GlassCard(Modifier.padding(horizontal = 12.dp)) {
-                    ActionPreference(
+                GlassGroup(title = stringResource(R.string.about_source_code)) {
+                    ZhiNavItem(
                         title = stringResource(R.string.about_github),
                         summary = stringResource(R.string.about_github_summary),
+                        position = GroupItemPosition.First,
                         onClick = { onVisitUrl(URL_GITHUB) },
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.about_licenses),
-                        onClick = { onShowDialog(AboutPage.LICENSES) },
+                        position = GroupItemPosition.Middle,
+                        onClick = { onShowSheet(AboutPage.LICENSES) },
                     )
-                    ActionPreference(
+                    ZhiDivider()
+                    ZhiNavItem(
                         title = stringResource(R.string.about_credits),
-                        onClick = { onShowDialog(AboutPage.CREDITS) },
+                        position = GroupItemPosition.Last,
+                        onClick = { onShowSheet(AboutPage.CREDITS) },
                     )
                 }
             }
         }
-        AppVerticalScrollbar(
-            state = scrollState,
-            topPadding = headerHeight + 8.dp,
-            bottomPadding = bottomInnerPadding + 12.dp,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-        val headerFg = rememberHeaderForegroundColor()
-        TopAppBar(
-            title = "ZHIColor",
-            actions = { ScopeRestartActionButton(iconTint = headerFg) },
-            scrollBehavior = headerScroll,
-            color = Color.Transparent,
-            titleColor = headerFg,
-            largeTitleColor = headerFg,
-            subtitleColor = headerFg.copy(alpha = 0.72f),
-            navigationIcon = {
-                IconButton(onClick = onBack, minHeight = 48.dp, minWidth = 48.dp) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = stringResource(R.string.scr_back),
-                        tint = headerFg,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-            },
-            modifier = Modifier.align(Alignment.TopCenter).headerBlur(blur, blurStyle).onSizeChanged {
-                headerHeight = with(density) { it.height.toDp() }
-            },
-        )
     }
 }
 
@@ -622,12 +690,6 @@ private fun AboutLogsPage(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val density = LocalDensity.current
-    val blur = rememberHeaderBlurState()
-    val blurStyle = rememberHeaderBlurStyle()
-    val headerScroll = MiuixScrollBehavior()
-    var headerHeight by remember { mutableStateOf(0.dp) }
-    val scrollState = rememberScrollState()
     val revision = rememberSettingsRevision()
     val values = remember(revision) { BridgeSettings.debug(context) }
     val labels = listOf(
@@ -667,7 +729,12 @@ private fun AboutLogsPage(
         }
     }
 
-    DisposableEffect(Unit) { onDispose { generation++; pending = false } }
+    DisposableEffect(Unit) {
+        onDispose {
+            generation++
+            pending = false
+        }
+    }
     LaunchedEffect(revision) { requestStatus() }
     LaunchedEffect(generation, pending) {
         if (pending) {
@@ -682,31 +749,40 @@ private fun AboutLogsPage(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val headerFg = rememberHeaderForegroundColor()
+    ZhiCouiScrollPage(
+        title = stringResource(R.string.scr_logs),
+        largeTitle = true,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.scr_back),
+        actions = { ScopeRestartActionButton(iconTint = headerFg) },
+        bottomInnerPadding = bottomInnerPadding,
+    ) {
         Column(
-            Modifier.fillMaxSize().headerBlurSource(blur)
-                .nestedScroll(headerScroll.nestedScrollConnection)
-                .verticalScroll(scrollState)
-                .padding(top = headerHeight + 8.dp, bottom = bottomInnerPadding + 20.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
-                GlassCard(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    ActionPreference(
+                GlassGroup {
+                    val total = 1 + labels.size
+                    ZhiNavItem(
                         title = stringResource(R.string.scr_status),
-                        summary = when {
+                        value = when {
                             pending -> stringResource(R.string.scr_loading)
                             timedOut -> stringResource(R.string.scr_request_timeout)
                             connected -> stringResource(R.string.scr_connected)
                             else -> stringResource(R.string.scr_disconnected)
                         },
                         enabled = !pending,
+                        position = resolveGroupPosition(0, total),
                         onClick = { requestStatus() },
                     )
                     BridgeSettings.debugKeys().forEachIndexed { index, key ->
-                        AppSwitchPreference(
+                        ZhiDivider()
+                        ZhiSwitchItem(
                             title = labels[index],
                             checked = values[key] == true,
+                            position = resolveGroupPosition(1 + index, total),
                             onCheckedChange = { enabled ->
                                 runCatching { BridgeSettings.setDebug(context, key, enabled) }.onFailure {
                                     Toast.makeText(context, resources.getString(R.string.scr_save_failed), Toast.LENGTH_SHORT).show()
@@ -717,35 +793,6 @@ private fun AboutLogsPage(
                 }
             }
         }
-        AppVerticalScrollbar(
-            state = scrollState,
-            topPadding = headerHeight + 8.dp,
-            bottomPadding = bottomInnerPadding + 12.dp,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-        val headerFg = rememberHeaderForegroundColor()
-        TopAppBar(
-            title = stringResource(R.string.scr_logs),
-            actions = { ScopeRestartActionButton(iconTint = headerFg) },
-            scrollBehavior = headerScroll,
-            color = Color.Transparent,
-            titleColor = headerFg,
-            largeTitleColor = headerFg,
-            subtitleColor = headerFg.copy(alpha = 0.72f),
-            navigationIcon = {
-                IconButton(onClick = onBack, minHeight = 48.dp, minWidth = 48.dp) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = stringResource(R.string.scr_back),
-                        tint = headerFg,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-            },
-            modifier = Modifier.align(Alignment.TopCenter).headerBlur(blur, blurStyle).onSizeChanged {
-                headerHeight = with(density) { it.height.toDp() }
-            },
-        )
     }
 }
 
@@ -762,15 +809,6 @@ private fun readAboutBackupBytes(input: java.io.InputStream): ByteArray {
 }
 
 @Composable
-private fun InfoRow(title: String, summary: String) {
-    BasicComponent(
-        title = title,
-        summary = summary,
-        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-    )
-}
-
-@Composable
 private fun LicenseDocument(path: String) {
     val context = LocalContext.current
     val unavailable = stringResource(R.string.about_document_unavailable)
@@ -780,7 +818,14 @@ private fun LicenseDocument(path: String) {
                 .getOrElse { unavailable }
         }
     }
-    DialogBody(verticalSpacing = 0.dp) {
-        Text(text.orEmpty(), fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.fillMaxWidth())
-    }
+    val scheme = CouiTheme.colorScheme
+    BasicText(
+        text = text.orEmpty(),
+        style = TextStyle(
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            color = scheme.onSurface,
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+    )
 }

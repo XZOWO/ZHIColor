@@ -75,6 +75,9 @@ final class LyricUiSettings {
     private static final String TRANSLATION_DEFAULT_KEY = "lyric_info_translation_default";
     private static final String TRANSLATION_BUTTON_KEY = "lyric_info_translation_button";
     static final String KEY_DEFAULT_TRANSLATION_BUTTON = "lyric_info_translation_button_default";
+    static final String KEY_PER_APP_ALIGNMENT_ENABLED = "lyric_per_app_alignment_enabled";
+    private static final String ALIGNMENT_PLAYER_KEY = "lyric_alignment";
+    static final int ALIGNMENT_FOLLOW_GLOBAL = -1;
     static final int MAX_PLAYER_TRANSLATION_PACKAGES = 256;
     static final String EXTRA_SCROLL_SCALE_ENABLED = "scroll_scale_enabled";
     static final String EXTRA_INACTIVE_BLUR_ENABLED = "inactive_blur_enabled";
@@ -153,6 +156,45 @@ final class LyricUiSettings {
             return true;
         }
         return preferences.getBoolean(KEY_DEFAULT_TRANSLATION_BUTTON, true);
+    }
+
+    static String alignmentKeyForPackage(String packageName) {
+        return ALIGNMENT_PLAYER_KEY + "." + packageName;
+    }
+
+    static boolean isPlayerAlignmentKey(String key) {
+        return key != null && key.startsWith(ALIGNMENT_PLAYER_KEY + ".");
+    }
+
+    static boolean perAppAlignmentEnabled(android.content.SharedPreferences preferences) {
+        return preferences != null && preferences.getBoolean(KEY_PER_APP_ALIGNMENT_ENABLED, false);
+    }
+
+    static int playerAlignmentOverride(
+            android.content.SharedPreferences preferences,
+            String packageName) {
+        if (preferences == null || packageName == null || packageName.isEmpty()) {
+            return ALIGNMENT_FOLLOW_GLOBAL;
+        }
+        String key = alignmentKeyForPackage(packageName);
+        if (!preferences.contains(key)) {
+            return ALIGNMENT_FOLLOW_GLOBAL;
+        }
+        int value = preferences.getInt(key, ALIGNMENT_FOLLOW_GLOBAL);
+        return value >= LyricUiConfig.ALIGN_START && value <= LyricUiConfig.ALIGN_DEFAULT
+                ? value
+                : ALIGNMENT_FOLLOW_GLOBAL;
+    }
+
+    static int resolveAlignmentForPackage(
+            android.content.SharedPreferences preferences,
+            int globalAlignment,
+            String packageName) {
+        if (!perAppAlignmentEnabled(preferences)) {
+            return globalAlignment;
+        }
+        int override = playerAlignmentOverride(preferences, packageName);
+        return override == ALIGNMENT_FOLLOW_GLOBAL ? globalAlignment : override;
     }
 
     static LyricUiConfig withGlobalTranslationDefault(

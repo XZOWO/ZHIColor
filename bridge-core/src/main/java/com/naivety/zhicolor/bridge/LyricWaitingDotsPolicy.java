@@ -387,7 +387,7 @@ public final class LyricWaitingDotsPolicy {
         for (int w = 0; w < windows.size(); w++) {
             BreakWindow window = windows.get(w);
             if (window.intro) {
-                if (insertIntroDotsRow(rows, window.endMillis)) {
+                if (insertIntroDotsRow(rows, window.endMillis, previewModel)) {
                     modified = true;
                 }
             } else {
@@ -403,7 +403,10 @@ public final class LyricWaitingDotsPolicy {
         return LyricInfoContract.withOfficialLyric(normalized, updatedLyric);
     }
 
-    private static boolean insertIntroDotsRow(List<OfficialLrcRow> rows, long introEndMillis) {
+    private static boolean insertIntroDotsRow(
+            List<OfficialLrcRow> rows,
+            long introEndMillis,
+            WordLyricModel previewModel) {
         if (rows.isEmpty() || introEndMillis <= MIN_GAP_MILLIS) {
             return false;
         }
@@ -424,24 +427,34 @@ public final class LyricWaitingDotsPolicy {
                 break;
             }
         }
-        int insertIndex = 0;
-        long dotsTimeMillis = 0L;
+        long restoredZeroCreditTime = -1L;
+        if (previewModel != null && !previewModel.lines.isEmpty()) {
+            WordLine firstPreview = previewModel.lines.get(0);
+            if (firstPreview != null
+                    && firstPreview.timeMillis > 0L
+                    && firstPreview.timeMillis < introEndMillis
+                    && LyricMetadataFilter.isNonLyricInfoLine(
+                            firstPreview.text, firstPreview.timeMillis)) {
+                restoredZeroCreditTime = firstPreview.timeMillis;
+            }
+        }
+        long shiftedZeroCreditMillis = Math.min(introEndMillis - 1L, 10L);
         for (int i = 0; i < rows.size(); i++) {
             OfficialLrcRow row = rows.get(i);
             if (row.timeMillis >= introEndMillis) {
                 break;
             }
-            if (LyricMetadataFilter.isNonLyricInfoLine(row.text, row.timeMillis)) {
-                insertIndex = i + 1;
-                dotsTimeMillis = Math.max(dotsTimeMillis, row.timeMillis + 1L);
-            } else if (row.timeMillis == 0L && !LyricTextSanitizer.isPlaceholderOnly(row.text)) {
-                row.timeMillis = nonMetadataZeroRestore;
+            if (row.timeMillis == 0L && !LyricTextSanitizer.isPlaceholderOnly(row.text)) {
+                if (LyricMetadataFilter.isNonLyricInfoLine(row.text, row.timeMillis)) {
+                    row.timeMillis = i == 0 && restoredZeroCreditTime > 0L
+                            ? restoredZeroCreditTime
+                            : shiftedZeroCreditMillis;
+                } else {
+                    row.timeMillis = nonMetadataZeroRestore;
+                }
             }
         }
-        if (dotsTimeMillis >= introEndMillis) {
-            return false;
-        }
-        rows.add(insertIndex, new OfficialLrcRow(dotsTimeMillis, LyricTextSanitizer.WAITING_DOTS_MARKER));
+        rows.add(0, new OfficialLrcRow(0L, LyricTextSanitizer.WAITING_DOTS_MARKER));
         return true;
     }
 

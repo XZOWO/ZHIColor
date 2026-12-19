@@ -5,6 +5,7 @@
 
 package com.naivety.zhicolor.ui.components.navigation.kyant.components
 
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
@@ -28,6 +29,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -47,6 +49,9 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.naivety.zhicolor.ui.components.contour.AppContourOverlayRenderer
+import com.naivety.zhicolor.ui.components.contour.LocalAppContourHighlight
+import com.naivety.zhicolor.ui.components.navigation.AppNavigationPolicy
 import com.naivety.zhicolor.ui.components.navigation.kyant.utils.DampedDragAnimation
 import com.naivety.zhicolor.ui.components.navigation.kyant.utils.InteractiveHighlight
 import com.kyant.backdrop.drawBackdrop
@@ -69,8 +74,9 @@ fun LiquidBottomTabs(
     backdrop: Backdrop,
     tabsCount: Int,
     modifier: Modifier = Modifier,
-    accentColor: Color = if (!isSystemInDarkTheme()) Color(0xFF0088FF) else Color(0xFF0091FF),
-    containerColor: Color = if (!isSystemInDarkTheme()) Color(0xFFFAFAFA).copy(0.4f) else Color(0xFF121212).copy(0.4f),
+    dark: Boolean = isSystemInDarkTheme(),
+    accentColor: Color = if (!dark) Color(0xFF0088FF) else Color(0xFF0091FF),
+    containerColor: Color = if (!dark) Color(0xFFFAFAFA).copy(0.4f) else Color(0xFF121212).copy(0.4f),
     shadowVisibilityProgress: Float = 1f,
     contentHeight: Dp = 64.dp,
     content: @Composable RowScope.() -> Unit
@@ -80,6 +86,27 @@ fun LiquidBottomTabs(
     val indicatorSurfaceColor = lerp(Color.White.copy(0.1f), Color.Black.copy(0.1f), indicatorLightWeight)
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
     val indicatorHeight = (contentHeight - 8.dp).coerceAtLeast(1.dp)
+    val contourState = LocalAppContourHighlight.current
+    val barContourRenderer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember { AppContourOverlayRenderer() }
+    } else {
+        null
+    }
+    val tabsBackdropContourRenderer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember { AppContourOverlayRenderer() }
+    } else {
+        null
+    }
+    val indicatorContourRenderer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember { AppContourOverlayRenderer() }
+    } else {
+        null
+    }
+    val contourActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        contourState?.active == true &&
+        barContourRenderer != null &&
+        tabsBackdropContourRenderer != null &&
+        indicatorContourRenderer != null
 
     val tabsBackdrop = rememberLayerBackdrop()
 
@@ -176,6 +203,9 @@ fun LiquidBottomTabs(
                         blur(8f.dp.toPx())
                         lens(24f.dp.toPx(), 24f.dp.toPx())
                     },
+                    highlight = {
+                        if (contourActive) Highlight.Default.copy(alpha = 0f) else Highlight.Default
+                    },
                     shadow = { Shadow.Default.copy(alpha = 0.6f * shadowVisibilityProgress.coerceIn(0f, 1f)) },
                     layerBlock = {
                         val progress = dampedDragAnimation.pressProgress
@@ -184,6 +214,26 @@ fun LiquidBottomTabs(
                         scaleY = scale
                     },
                     onDrawSurface = { drawRect(containerColor) }
+                )
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        contourState?.active == true &&
+                        barContourRenderer != null
+                    ) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            barContourRenderer.drawCapsuleGlow(
+                                scope = this,
+                                params = contourState.params,
+                                style = contourState.style,
+                                lineAlpha = if (dark) 0.56f else 0.85f,
+                                innerGlowAlpha = if (dark) 0.24f else 0.36f,
+                                lineWidthDp = 1.25f,
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
                 )
                 .then(interactiveHighlight.modifier)
                 .height(contentHeight)
@@ -220,9 +270,36 @@ fun LiquidBottomTabs(
                         },
                         highlight = {
                             val progress = dampedDragAnimation.pressProgress
-                            Highlight.Default.copy(alpha = progress)
+                            Highlight.Default.copy(alpha = if (contourActive) 0f else progress)
                         },
                         onDrawSurface = { drawRect(containerColor) }
+                    )
+                    .then(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            contourState?.active == true &&
+                            tabsBackdropContourRenderer != null
+                        ) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                val glowAlpha = AppNavigationPolicy.computeLiquidTabContourAlpha(
+                                    pressProgress = dampedDragAnimation.pressProgress,
+                                    active = true,
+                                )
+                                if (glowAlpha > 0f) {
+                                    tabsBackdropContourRenderer.drawCapsuleGlow(
+                                        scope = this,
+                                        params = contourState.params,
+                                        style = contourState.style,
+                                        lineAlpha = if (dark) 0.56f else 0.85f,
+                                        innerGlowAlpha = if (dark) 0.24f else 0.36f,
+                                        lineWidthDp = 1.25f,
+                                        overallAlpha = glowAlpha,
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
                     )
                     .then(interactiveHighlight.modifier)
                     .height(indicatorHeight)
@@ -257,7 +334,7 @@ fun LiquidBottomTabs(
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress
-                        Highlight.Default.copy(alpha = progress)
+                        Highlight.Default.copy(alpha = if (contourActive) 0f else progress)
                     },
                     shadow = {
                         val progress = dampedDragAnimation.pressProgress
@@ -271,11 +348,13 @@ fun LiquidBottomTabs(
                         )
                     },
                     layerBlock = {
-                        scaleX = dampedDragAnimation.scaleX
-                        scaleY = dampedDragAnimation.scaleY
-                        val velocity = dampedDragAnimation.velocity / 10f
-                        scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                        scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                        val (dragScaleX, dragScaleY) = AppNavigationPolicy.computeLiquidTabDragScale(
+                            baseScaleX = dampedDragAnimation.scaleX,
+                            baseScaleY = dampedDragAnimation.scaleY,
+                            velocity = dampedDragAnimation.velocity,
+                        )
+                        scaleX = dragScaleX
+                        scaleY = dragScaleY
                     },
                     onDrawSurface = {
                         val progress = dampedDragAnimation.pressProgress
@@ -285,6 +364,33 @@ fun LiquidBottomTabs(
                         )
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))
                     }
+                )
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        contourState?.active == true &&
+                        indicatorContourRenderer != null
+                    ) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val glowAlpha = AppNavigationPolicy.computeLiquidTabContourAlpha(
+                                pressProgress = dampedDragAnimation.pressProgress,
+                                active = true,
+                            )
+                            if (glowAlpha > 0f) {
+                                indicatorContourRenderer.drawCapsuleGlow(
+                                    scope = this,
+                                    params = contourState.params,
+                                    style = contourState.style,
+                                    lineAlpha = if (dark) 0.58f else 0.86f,
+                                    innerGlowAlpha = if (dark) 0.22f else 0.34f,
+                                    lineWidthDp = 1.25f,
+                                    overallAlpha = glowAlpha,
+                                )
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
                 )
                 .height(indicatorHeight)
                 .fillMaxWidth(1f / tabsCount)

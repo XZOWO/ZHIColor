@@ -103,6 +103,14 @@ internal object HomeTrackMetadataResolver {
                     rawTitle,
                     rawArtist,
                 )
+            val weakLiveLyricMatchesPrevious = durationCompatible &&
+                coverUnchanged &&
+                HomeCardLyricBridge.isWeakLiveLyricInTitleForSong(
+                    prevTitle,
+                    prevArtist,
+                    rawTitle,
+                    rawArtist,
+                )
             val blankTitleSameTrack = rawTitleBlank && (
                 compositeMatchesPrevious ||
                     (durationCompatible && titleCarriedInArtist) ||
@@ -110,7 +118,7 @@ internal object HomeTrackMetadataResolver {
                         sameNormalized(rawArtist, prevArtist)))
                 )
             val lyricMutationOnSameComposite = compositeMatchesPrevious && !sameNormalized(rawTitle, prevTitle)
-            if (blankTitleSameTrack || lyricMutationOnSameComposite || liveLyricMutationMatchesPrevious) {
+            if (blankTitleSameTrack || lyricMutationOnSameComposite || liveLyricMutationMatchesPrevious || weakLiveLyricMatchesPrevious) {
                 return ResolvedSnapshotTrack(
                     matchedSong = null,
                     title = prevTitle,
@@ -218,11 +226,15 @@ internal object HomeTrackMetadataResolver {
         val normCandidate = normalizeCompact(candidateText)
         if (normCandidate.isEmpty()) return false
         if (normCandidate == normalizedQuery) return true
-        // Handle players that truncate long lyric lines or concatenate translation/secondary text.
-        if (normalizedQuery.length >= 4 && normCandidate.length >= 4) {
-            return normCandidate.contains(normalizedQuery) || normalizedQuery.contains(normCandidate)
+        val queryLen = normalizedQuery.length
+        val lineLen = normCandidate.length
+        if (normCandidate.startsWith(normalizedQuery) &&
+            queryLen >= 6 &&
+            (queryLen >= 10 || queryLen * 2 >= lineLen)
+        ) {
+            return true
         }
-        return false
+        return normalizedQuery.startsWith(normCandidate) && lineLen >= 6
     }
 
     private fun sameNormalized(a: String?, b: String?): Boolean {

@@ -75,6 +75,17 @@ public final class LockscreenHeaderTranslationButtonControllerTest {
                 true, 132, 132, 0.0f));
         assertFalse(LockscreenHeaderTranslationButtonController.albumArtBlocksTopLeft(
                 true, 132, 132, 0.35f));
+
+        assertEquals(1f, LockscreenHeaderTranslationButtonController.computeRevealFactor(
+                false, 132, 132, 1.0f), 0.0001f);
+        assertEquals(1f, LockscreenHeaderTranslationButtonController.computeRevealFactor(
+                true, 0, 0, 1.0f), 0.0001f);
+        assertEquals(1f, LockscreenHeaderTranslationButtonController.computeRevealFactor(
+                true, 132, 132, 0.0f), 0.0001f);
+        assertEquals(0f, LockscreenHeaderTranslationButtonController.computeRevealFactor(
+                true, 132, 132, 0.35f), 0.0001f);
+        assertEquals(0.5f, LockscreenHeaderTranslationButtonController.computeRevealFactor(
+                true, 132, 132, 0.175f), 0.001f);
     }
 
     @Test

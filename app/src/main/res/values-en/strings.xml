@@ -10,4 +10,14 @@
     <string name="tool_hide_fluid_cloud_music_app">Hide Fluid Cloud icon</string>
     <string name="tool_replace_fluid_cloud_music_app_audio">Fluid Cloud card audio animation</string>
     <string name="tool_enhance_fluid_cloud_audio_animation">Audio animation enhancement</string>
+    <string name="tool_hide_lockscreen_face_unlock_icon">Hide face unlock icon</string>
+    <string name="tool_hide_lockscreen_face_unlock_icon_only_after_unlock">Hide only after unlocked</string>
+    <string name="tool_realtime_contour_highlight">Live contour highlights</string>
+    <string name="tool_realtime_contour_highlight_style">Highlight style</string>
+    <string name="tool_contour_style_dynamic">Dynamic glow</string>
+    <string name="tool_contour_style_ios">iOS highlight</string>
+    <string name="tool_realtime_contour_disable_in_power_save">Turn off in power saver</string>
+    <string name="tool_group_media_controls">Media Controls</string>
+    <string name="tool_group_lockscreen">Lock Screen</string>
+    <string name="tool_group_contour_glow">Contour Glow</string>
 </resources>

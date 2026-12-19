@@ -129,7 +129,16 @@ public final class BridgeArchitectureGuardTest {
                 .collect(Collectors.toList());
         assertFalse(settings.contains("external-lyric-protocol"));
         assertFalse(appGradle.contains("external-lyric-protocol"));
-        assertEquals(Arrays.asList("system", "com.android.systemui"), scope);
+        assertEquals(
+                Arrays.asList(
+                        "system",
+                        "com.android.systemui",
+                        "com.android.launcher",
+                        "com.android.settings",
+                        "com.oplus.uxdesign",
+                        "com.coloros.assistantscreen",
+                        "com.coloros.smartsidebar"),
+                scope);
     }
 
     @Test

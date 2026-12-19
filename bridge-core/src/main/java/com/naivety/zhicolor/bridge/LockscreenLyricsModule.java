@@ -16,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
@@ -43,6 +44,7 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.text.TextPaint;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -67,6 +69,7 @@ import com.naivety.zhicolor.bridge.render.LyricDrawLine;
 import com.naivety.zhicolor.bridge.render.LyricDrawLayoutEngine;
 import com.naivety.zhicolor.bridge.render.LyricSecondaryWindowPolicy;
 import com.naivety.zhicolor.bridge.render.LyricTimingMode;
+import com.naivety.zhicolor.bridge.render.LyricTrackEntryTransition;
 import com.naivety.zhicolor.bridge.render.LyricTranslationMarqueeMotion;
 import com.naivety.zhicolor.bridge.render.LyricOverlapHandoffPolicy;
 import com.naivety.zhicolor.bridge.render.LyricRevealFeatherPolicy;
@@ -212,11 +215,6 @@ public final class LockscreenLyricsModule extends XposedModule {
     private static final String TRANSLATION_TOGGLE_ACTION =
             LyricInfoContract.ACTION_TOGGLE_TRANSLATION;
     private static final String TRANSLATION_PREFERENCES_NAME = LyricUiSettings.PREFERENCES_NAME;
-    private static final String TRANSLATION_PREFERENCE_KEY =
-            LyricUiSettings.TRANSLATION_PREFERENCE_KEY;
-    private static final String TRANSLATION_ACTION_DESCRIPTION_PREFIX =
-            "\u7ffb\u8bd1\uff1a";
-    private static final String TRANSLATION_ACTION_NAME = "\u7ffb\u8bd1";
     private static final int TRANSLATION_ICON_FINGERPRINT_SIZE = 48;
     private static final int OPLUS_LYRIC_ENTRANCE_ALL = 52;
     private static final long SCREEN_TIMEOUT_USER_ACTIVITY_INTERVAL_MS =
@@ -336,8 +334,13 @@ public final class LockscreenLyricsModule extends XposedModule {
             new ConcurrentHashMap<>();
     private volatile long lastActiveRefreshLogAt;
     private volatile long lastSeedlingPlaybackStateLogAt;
+    private final Object playbackClockLock = new Object();
     private volatile long lastComputedPositionMs = -1L;
     private volatile long lastComputedPositionElapsedMs = -1L;
+    /** Correction (signed ms) still being slewed into the playing clock from its anchor. */
+    private volatile long clockSlewMs;
+    /** The anchor was invented by a track reset, not read from the player. */
+    private volatile boolean clockAnchorSynthetic;
     private volatile long currentTrackDurationMs = -1L;
     private final LyricScrubSyncPolicy lyricScrubSyncPolicy = new LyricScrubSyncPolicy();
     private final LyricScrubMotionController.TrackingBlurTransition scrubTrackingBlurTransition =
@@ -366,6 +369,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile boolean lastSystemUiPackageSupported;
     private volatile String currentLyricProviderPackage = "";
     private volatile LyricInfoContract.Payload currentLyricProviderPayload;
+    private volatile LyricInfoContract.Payload currentLyricOriginalPayload;
     private volatile String currentLyricObservedTrackKey = "";
     private final SystemUiLyricPublicationGate systemUiLyricPublicationGate =
             new SystemUiLyricPublicationGate();
@@ -377,6 +381,8 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile String lastSystemUiSongName = "";
     private volatile String lastSystemUiArtistName = "";
     private volatile String lastSystemUiAlbumName = "";
+    // Media id/duration of the last SystemUI metadata load and the live-lyric title rules.
+    private final SystemUiLiveLyricIdentity systemUiMediaIdentity = new SystemUiLiveLyricIdentity();
     private volatile boolean systemUiHasOfficialLyric;
     private volatile SystemUiDexKitAdapter.Targets systemUiDexKitTargets;
     private final Object officialLyricsRecyclerCompatibilityLock = new Object();
@@ -405,6 +411,20 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile boolean oplusHistoryWhitelistHookInstalled;
     private volatile boolean oplusMediaBlacklistHookInstalled;
     private volatile boolean aodMediaSupportHookInstalled;
+    private final LockscreenImmersiveControlsController immersiveControlsController =
+            new LockscreenImmersiveControlsController();
+    private final LockscreenNotificationCapsuleController notificationCapsuleController =
+            new LockscreenNotificationCapsuleController();
+    private volatile boolean lockscreenImmersiveControlsHooksInstalled;
+    private volatile boolean lockscreenNotificationCapsuleHooksInstalled;
+    private Paint curtainBottomFadePaint;
+    private LinearGradient curtainBottomFadeShader;
+    private final Matrix curtainBottomFadeMatrix = new Matrix();
+    private WeakReference<View> standaloneImmersiveRecyclerRef = new WeakReference<>(null);
+    private volatile int backgroundFallbackPlaybackState;
+    private static final long IMMERSIVE_TRACK_TRANSITION_GRACE_MS = 2_500L;
+    private final Runnable immersiveTrackTransitionRecheckRunnable =
+            this::notifyImmersivePlaybackStateChanged;
     private final Set<String> loggedOplusHistoryIntegrationPackages =
             ConcurrentHashMap.newKeySet();
     private final Set<String> loggedOplusHistoryManifestFailures =
@@ -449,7 +469,12 @@ public final class LockscreenLyricsModule extends XposedModule {
 
                 @Override
                 public boolean isLyricInfoTranslationEnabled(String packageName) {
-                    return LockscreenLyricsModule.this.isLyricInfoTranslationEnabled(packageName);
+                    return selectedAuxiliary(packageName) != LyricAuxiliaryMode.OFF;
+                }
+
+                @Override
+                public String actionDescription(String packageName) {
+                    return auxiliaryActionDescription(packageName);
                 }
 
                 @Override
@@ -492,7 +517,12 @@ public final class LockscreenLyricsModule extends XposedModule {
 
                         @Override
                         public boolean isTranslationEnabled(String packageName) {
-                            return isLyricInfoTranslationEnabled(packageName);
+                            return selectedAuxiliary(packageName) != LyricAuxiliaryMode.OFF;
+                        }
+
+                        @Override
+                        public String actionDescription(String packageName) {
+                            return auxiliaryActionDescription(packageName);
                         }
 
                         @Override
@@ -510,17 +540,33 @@ public final class LockscreenLyricsModule extends XposedModule {
                         public float currentCardDarkInkFraction() {
                             return backgroundHost.cardContrastSynchronizer().currentDarkInkFraction();
                         }
+
+                        @Override
+                        public void onHeaderButtonInteraction() {
+                            immersiveControlsController.onUserInteraction();
+                        }
+
+                        @Override
+                        public float currentCardRevealButtonAlpha() {
+                            return 1f;
+                        }
+
+                        @Override
+                        public boolean isCardHiddenByImmersiveControls(ViewGroup cardRoot) {
+                            return immersiveControlsController.isCardHiddenByImmersiveControls(cardRoot);
+                        }
                     });
 
     private boolean useHeaderTopLeftTranslationButton(Context context) {
         Context target = context != null ? context : currentApplicationContext();
         return headerTranslationButtonController.supportsHeaderTopLeftSlot(target);
     }
-    private final Set<String> loadedTranslationPreferencePackages =
-            ConcurrentHashMap.newKeySet();
-    private final Map<String, Boolean> lyricInfoTranslationEnabledByPackage =
-            new ConcurrentHashMap<>();
+    private final Map<String, LyricAuxiliaryMode.Choices> auxiliaryChoices = new ConcurrentHashMap<>();
+    private volatile LyricAuxiliaryMode availableAuxiliary = LyricAuxiliaryMode.OFF;
     private volatile boolean screenTimeoutReceiverRegistered;
+    private volatile boolean statusBarDozing;
+    private WeakReference<Object> statusBarStateControllerRef = new WeakReference<>(null);
+    private volatile Method statusBarIsDozingMethod;
     private volatile boolean systemUiLyricModeKeepAwakeActive;
     private volatile boolean lyricUiScrollScaleEnabled = LyricUiConfig.defaults().scaleEnabled;
     private volatile boolean lyricUiInactiveBlurEnabled = LyricUiConfig.defaults().blurEnabled;
@@ -533,6 +579,8 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile int screenTimeoutCustomSeconds =
             LyricUiSettings.DEFAULT_SCREEN_TIMEOUT_SECONDS;
     private volatile LyricUiConfig lyricUiConfig = LyricUiConfig.defaults();
+    private volatile boolean perAppAlignmentEnabled;
+    private final Map<String, Integer> playerAlignmentByPackage = new ConcurrentHashMap<>();
     private volatile LyricContentCleanupConfig lyricContentCleanupConfig =
             LyricContentCleanupConfig.defaults();
     private volatile String currentCleanupSnapshotTrackKey = "";
@@ -541,6 +589,9 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile String currentCleanupSnapshotTitle = "";
     private volatile String currentCleanupSnapshotArtist = "";
     private volatile long lyricUiStyleSettingsLoadedAtElapsedMs = -1L;
+    private long lastAppliedZhiConfigRevision = -1L;
+    private Boolean lastRefreshZhiEnabled;
+    private Boolean lastRefreshZhiActive;
     private boolean bridgeDebugConfigAnnounced;
     private volatile int lyricModeRebindGeneration;
     private Runnable lyricModeRebindRunnable;
@@ -564,9 +615,59 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile long officialLyricHandoffStartedAtElapsedMs;
     private volatile int officialLyricHandoffReleaseRetryGeneration = -1;
     private volatile int officialLyricHandoffGeneration;
+    private final LockscreenTrackLoadingPolicy lockscreenTrackLoadingPolicy =
+            new LockscreenTrackLoadingPolicy();
+    private final LyricTrackEntryTransition lockscreenEntryTransition =
+            new LyricTrackEntryTransition();
+    private final LyricTrackEntryTransition.DotSnapshot lockscreenLoadingOriginScratch =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private final LyricTrackEntryTransition.DotSnapshot lockscreenTargetDotsScratch =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private final LyricTrackEntryTransition.DotSnapshot lockscreenHandoffOriginScratch =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private final LyricTrackEntryTransition.DotSnapshot lastRenderedSlotDotsDrawScratch =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private final Object lastRenderedSlotDotsLock = new Object();
+    private final LyricTrackEntryTransition.DotSnapshot lastRenderedSlotDotsSnapshot =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private WeakReference<WordLyricModel> lastRenderedSlotDotsModelRef =
+            new WeakReference<>(null);
+    private long lastRenderedSlotDotsAtElapsedMs = -1L;
+    private final Object pendingTrackSwitchDotOriginLock = new Object();
+    private final LyricTrackEntryTransition.DotSnapshot pendingTrackSwitchDotOrigin =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private long pendingTrackSwitchDotOriginAtElapsedMs = -1L;
+    private long lockscreenMorphTargetMissingSinceMs = -1L;
+    private boolean lockscreenMorphHasCachedTarget;
+    private final LyricTrackEntryTransition.DotSnapshot lockscreenMorphLastTarget =
+            new LyricTrackEntryTransition.DotSnapshot();
+    private boolean lockscreenMorphHasLastDrawnSample;
+    private final LyricTrackEntryTransition.DotsSample lockscreenMorphLastDrawnSample =
+            new LyricTrackEntryTransition.DotsSample();
+    private boolean wasLockscreenDotsMorphing;
+    private int lastSuppressedDotsRowIndex = -1;
+    private int lockscreenEntryDotsHiddenRetryCount;
+    private Runnable lockscreenEntryDotsHiddenRetryRunnable;
+    private final WeakHashMap<View, WordLyricModel> lastTrackChangeEntryArmedModels =
+            new WeakHashMap<>();
+    private final WeakHashMap<View, Integer> scheduledSettledBlurFallbackGen =
+            new WeakHashMap<>();
+    private final LyricTrackEntryTransition.DotsSample lockscreenEntryDotsSampleScratch =
+            new LyricTrackEntryTransition.DotsSample();
+    private final float[] lockscreenTargetDotOpacitiesScratch =
+            new float[LyricWaitingDotsPolicy.DOT_COUNT];
+    private final Map<View, LockscreenEntryDotsDrawable> lockscreenEntryDotsOverlays =
+            new WeakHashMap<>();
+    private volatile LockscreenLyricCard lockscreenLyricCard;
+    private volatile WordLyricModel pendingEntryDotsHandoffModel;
+    private volatile boolean lockscreenEntryDotsTickPosted;
+    private volatile Runnable lockscreenTrackLoadingTimeoutRunnable;
+    private volatile Runnable lockscreenEntryDotsFallbackRunnable;
+    private final Runnable lockscreenEntryDotsTickRunnable = this::tickLockscreenEntryDotsOverlays;
     private volatile int lyricRecyclerForceAlignGeneration;
     private volatile long lastTransientLyricSurfaceMissLogAt;
     private volatile boolean lyricModelReplacementInProgress;
+    private volatile boolean systemUiLyricParseFailedForCurrentPayload;
     private final Object brightLyricGeometryCommitLock = new Object();
     private volatile WordLyricModel pendingBrightLyricGeometryModel;
     private String pendingBrightLyricGeometryPackage = "";
@@ -663,7 +764,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     private final WeakHashMap<View, Boolean> translationActionViews = new WeakHashMap<>();
     private final WeakHashMap<View, NativeTranslationActionDefaults> nativeTranslationActionDefaults =
             new WeakHashMap<>();
-    private final WeakHashMap<ImageView, Boolean> translationActionPresentationStates =
+    private final WeakHashMap<ImageView, String> translationActionPresentationStates =
             new WeakHashMap<>();
     private final WeakHashMap<ImageView, Boolean> translationActionPresentationInFlight =
             new WeakHashMap<>();
@@ -713,6 +814,9 @@ public final class LockscreenLyricsModule extends XposedModule {
 
                 @Override
                 public void onCoreParseFailure(boolean primarySource, Throwable failure) {
+                    if (primarySource) {
+                        systemUiLyricParseFailedForCurrentPayload = true;
+                    }
                     error(primarySource
                             ? "Lyrics Core parsing failed; using official SystemUI lyric renderer"
                             : "Lyrics Core parsing failed for supplemental lyric; ignoring supplemental translations",
@@ -767,6 +871,21 @@ public final class LockscreenLyricsModule extends XposedModule {
                 }
 
                 @Override
+                public boolean shouldSuppressHiddenOrOwnedLyricsRecycler() {
+                    return ZhiBridgeRuntime.enabled()
+                            && ((ZhiBridgeRuntime.active()
+                                    && !systemUiLyricParseFailedForCurrentPayload)
+                            || hasPendingCustomLyricOwnership());
+                }
+
+                @Override
+                public boolean hasActivePayloadAwaitingModel() {
+                    return ZhiBridgeRuntime.enabled()
+                            && ZhiBridgeRuntime.hasCurrentPayload()
+                            && !systemUiLyricParseFailedForCurrentPayload;
+                }
+
+                @Override
                 public View findContainingLyricsRecyclerView(TextView textView) {
                     return LockscreenLyricsModule.this.findContainingLyricsRecyclerView(textView);
                 }
@@ -811,11 +930,45 @@ public final class LockscreenLyricsModule extends XposedModule {
                     long rendererStartedAt = performanceSampler.begin();
                     try {
                         sampleLockscreenColorCrossfadeIfRunning();
-                        officialLyricTextRenderer.setTranslationEnabled(
-                                isCurrentPlayerTranslationEnabled());
+                        syncEffectiveAlignmentIfNeeded();
+                        if (frame != null && pendingEntryDotsHandoffModel == frame.model) {
+                            scheduleLockscreenEntryDotsTick();
+                        }
+                        WordLine suppressedLine = frame == null
+                                ? null
+                                : resolveSuppressedLockscreenWaitingDotsLine(frame.model);
+                        officialLyricTextRenderer.setSuppressedWaitingDotsLine(suppressedLine);
+                        applyAuxiliarySelection(false);
                         officialLyricTextRenderer.setPlaybackAdvancing(isSecondaryPlaybackAdvancing());
                         officialLyricTextRenderer.draw(canvas, textView, frame);
+                        if (frame != null
+                                && frame.line != null
+                                && frame.line.isWaitingDots
+                                && frame.line != suppressedLine
+                                && !isAodLowFrameRateLyricMode()) {
+                            View dotRecycler = findContainingLyricsRecyclerView(textView);
+                            View dotItem = OfficialLyricViewportSupport.findLyricsRecyclerItemView(textView);
+                            if (dotRecycler != null
+                                    && dotItem != null
+                                    && resolveLockscreenRowWaitingDotsGeometry(
+                                            dotRecycler,
+                                            dotItem,
+                                            frame.line,
+                                            frame.position,
+                                            true,
+                                            true,
+                                            lastRenderedSlotDotsDrawScratch)) {
+                                synchronized (lastRenderedSlotDotsLock) {
+                                    copyDotSnapshot(
+                                            lastRenderedSlotDotsDrawScratch,
+                                            lastRenderedSlotDotsSnapshot);
+                                    lastRenderedSlotDotsModelRef = new WeakReference<>(frame.model);
+                                    lastRenderedSlotDotsAtElapsedMs = SystemClock.elapsedRealtime();
+                                }
+                            }
+                        }
                     } finally {
+                        officialLyricTextRenderer.setSuppressedWaitingDotsLine(null);
                         performanceSampler.end(
                                 BridgePerformanceSampler.Metric.RENDERER_DRAW,
                                 rendererStartedAt);
@@ -997,6 +1150,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         } else {
             appleBackdropLyricsLight = nextLyricsLight;
         }
+        notificationCapsuleController.onAdaptiveBackdropLightChanged(appleBackdropLyricsLight);
 
         LockscreenAppleContrastPolicy.ResolvedLyricColors resolved =
                 LockscreenAppleContrastPolicy.resolveLockscreenLyricColors(
@@ -1131,6 +1285,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         appleBackdropLyricsLuminance = -1f;
         appleBackdropCardLuminance = -1f;
         appleBackdropLyricsLight = null;
+        notificationCapsuleController.onAdaptiveBackdropLightChanged(null);
         lockscreenColorCrossfade.reset();
         backgroundHost.cardContrastSynchronizer().reset();
         if (officialLyricTextRenderer.clearDynamicColorStyle()) {
@@ -1144,14 +1299,19 @@ public final class LockscreenLyricsModule extends XposedModule {
     private volatile String lastPlaybackControllerDiscoveryPackage = "";
     private WeakReference<Object> oplusMediaDataManager = new WeakReference<>(null);
     private volatile Method oplusPlaybackStateRefreshMethod;
+    private static final Object[] EMPTY_HOOK_ARGS = new Object[0];
     private final DynamicArtworkRuntime dynamicArtworkRuntime = new DynamicArtworkRuntime(
             (target, id, after) -> {
+                final boolean noArgs = target.getParameterCount() == 0;
                 XposedInterface.HookHandle handle = hook(target)
                         .setId(id)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept(chain -> {
                             Object receiver = chain.getThisObject();
-                            Object[] arguments = chain.getArgs().toArray();
+                            if (!after.accepts(receiver)) {
+                                return chain.proceed();
+                            }
+                            Object[] arguments = noArgs ? EMPTY_HOOK_ARGS : chain.getArgs().toArray();
                             try { after.before(receiver, arguments); }
                             catch (Throwable ignored) { ArtworkTrace.observerFailure(id, ignored); }
                             Object result = chain.proceed();
@@ -1343,6 +1503,22 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
 
             @Override
+            public boolean isImmersiveLayoutAnimating(View view) {
+                View recycler = view instanceof TextView
+                        ? findContainingLyricsRecyclerView((TextView) view)
+                        : view;
+                return recycler != null
+                        && immersiveControlsController.isLayoutAnimatingForRecycler(recycler);
+            }
+
+            @Override
+            public int resolveCurtainBlurViewportHeightPx(View recycler) {
+                return recycler != null
+                        ? immersiveControlsController.resolveCurtainBlurViewportHeightPx(recycler)
+                        : -1;
+            }
+
+            @Override
             public boolean isLayoutDiagnosticsEnabled() {
                 return isLyricLayoutDiagnosticsEnabled();
             }
@@ -1415,7 +1591,19 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (param.isSystemServer()) {
             logProcessName = "system_server";
             configureBridgeDiagnostics(BridgeDebugConfig.disabled());
-            infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.SYSTEMUI_BOOTSTRAP, "Loaded in system_server, API " + getApiVersion());
+            infoAlways(
+                    BridgeDebugArea.BOOTSTRAP,
+                    BridgeEvents.SYSTEMUI_BOOTSTRAP,
+                    "Loaded in system_server, API "
+                            + getApiVersion()
+                            + " v"
+                            + BuildConfig.VERSION_NAME
+                            + "("
+                            + BuildConfig.VERSION_CODE
+                            + ") pid="
+                            + android.os.Process.myPid()
+                            + " uptimeMs="
+                            + android.os.SystemClock.uptimeMillis());
             return;
         }
         logProcessName = nullToEmpty(processName);
@@ -1425,7 +1613,21 @@ public final class LockscreenLyricsModule extends XposedModule {
             detach();
             return;
         }
-        infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.SYSTEMUI_BOOTSTRAP, "Loaded in " + processName + ", API " + getApiVersion());
+        infoAlways(
+                BridgeDebugArea.BOOTSTRAP,
+                BridgeEvents.SYSTEMUI_BOOTSTRAP,
+                "Loaded in "
+                        + processName
+                        + ", API "
+                        + getApiVersion()
+                        + " v"
+                        + BuildConfig.VERSION_NAME
+                        + "("
+                        + BuildConfig.VERSION_CODE
+                        + ") pid="
+                        + android.os.Process.myPid()
+                        + " uptimeMs="
+                        + android.os.SystemClock.uptimeMillis());
     }
 
     @Override
@@ -1446,55 +1648,100 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     public void refreshFromZhiRuntime(boolean enabled) {
+        refreshFromZhiRuntimeInternal(enabled, true);
+    }
+
+    public void refreshLyricsFromZhiRuntime(boolean enabled) {
+        refreshFromZhiRuntimeInternal(enabled, false);
+    }
+
+    private void refreshFromZhiRuntimeInternal(boolean enabled, boolean forceSettingsReload) {
         Context context=currentApplicationContext();
-        if(context!=null) {
-            lyricInfoTranslationEnabledByPackage.clear();
-            loadedTranslationPreferencePackages.clear();
+        long currentRev = ZhiBridgeRuntime.configRevision();
+        boolean settingsChanged = forceSettingsReload
+                || lyricUiStyleSettingsLoadedAtElapsedMs < 0L
+                || currentRev != lastAppliedZhiConfigRevision;
+        boolean enabledChanged = lastRefreshZhiEnabled == null
+                || lastRefreshZhiEnabled.booleanValue() != enabled;
+        boolean activeNow = enabled && ZhiBridgeRuntime.active();
+        boolean activeChanged = lastRefreshZhiActive == null
+                || lastRefreshZhiActive.booleanValue() != activeNow;
+        lastRefreshZhiEnabled = enabled;
+        lastRefreshZhiActive = activeNow;
+        if(settingsChanged && context!=null) {
+            lastAppliedZhiConfigRevision = currentRev;
+            auxiliaryChoices.clear();
             translationButtonEnabledByPackage.clear();
             loadLyricUiStyleSettings(context,true);
-            ensureTranslationPreferenceLoaded(currentTranslationPreferencePackage());
             if (enabled) {
                 reapplyCurrentTranslationButtonSetting();
             }
         }
-        if (!enabled) {
-            mainHandler.post(() -> {
-                clearSystemUiPlaybackControllerBinding();
-                syncBackgroundFallbackController();
-            });
-        } else {
-            syncBackgroundFallbackController();
-        }
-        backgroundHost.stateChanged();
-        dynamicArtworkRuntime.onBackgroundModeChanged();
-        if(!enabled || !ZhiBridgeRuntime.active()) {
-            lyricRecyclerForceAlignGeneration++;
-            systemUiLyricPublicationGate.invalidate();
-            translationLayoutGeneration++;
-            cancelLyricSurfaceReactivationCallbacks();
-            cancelActiveLyricRefreshCallbacks(true);
-            resetOfficialRowScaleState();
-            currentWordLyricModel=null;
-            clearCurrentLyricProvider();
-            OfficialLyricMotionController.restoreAll();
-            NativeLyricsAnchorPolicy.restoreAll();
-            clearAppleLyricCascadeStates();
-            restoreNativeLyricContentDefaults();
-            restoreNativeTranslationActionDefaults();
-            headerTranslationButtonController.removeAll();
-            translationToggleActionBinder.restoreAll();
-            latestTranslationMediaButtons.clear();
-            restoreSuppressedLyricsRecyclerViews(false);
-            restoreOriginalPkgActionsRules();
-            releaseScreenTimeoutWakeLock("lyric takeover disabled");
-            officialLyricTextRenderer.clearGlowCache();
-            if (!runtimeAppearanceSettings.appleBackground || !runtimeAppearanceSettings.adaptiveTextColor) {
-                resetLockscreenBackdropContrast();
+        if (settingsChanged || enabledChanged || activeChanged) {
+            if (!enabled) {
+                mainHandler.post(() -> {
+                    clearSystemUiPlaybackControllerBinding();
+                    syncBackgroundFallbackController();
+                });
             } else {
-                refreshLockscreenBackdropContrast(false);
+                syncBackgroundFallbackController();
             }
-            if (!enabled) rebindNativeLyricRows();
+            backgroundHost.stateChanged();
+        }
+        if (settingsChanged || enabledChanged) {
+            dynamicArtworkRuntime.onBackgroundModeChanged();
+            immersiveControlsController.onSettingsChanged(runtimeAppearanceSettings, context);
+            notificationCapsuleController.onSettingsChanged(runtimeAppearanceSettings, context);
+            runOnMainThread(this::syncAllLyricsMarginsForImmersive);
+        }
+        if (activeNow || settingsChanged || enabledChanged) {
+            activateImmersiveRecyclerIfAlreadyVisible();
+        }
+        if(!activeNow) {
+            if (settingsChanged || enabledChanged || activeChanged
+                    || currentWordLyricModel != null
+                    || lockscreenTrackLoadingPolicy.isLoading()) {
+                lockscreenTrackLoadingPolicy.reset();
+                cancelLockscreenTrackLoadingCallbacksAndResetTransition();
+                lyricRecyclerForceAlignGeneration++;
+                systemUiLyricPublicationGate.invalidate();
+                translationLayoutGeneration++;
+                cancelLyricSurfaceReactivationCallbacks();
+                cancelActiveLyricRefreshCallbacks(true);
+                resetOfficialRowScaleState();
+                currentWordLyricModel=null;
+                clearCurrentLyricProvider();
+                OfficialLyricMotionController.restoreAll();
+                NativeLyricsAnchorPolicy.restoreAll();
+                clearAppleLyricCascadeStates();
+                OfficialLyricViewportSupport.clearTrackedViewGroupRenderEffects();
+                restoreNativeLyricContentDefaults();
+                restoreNativeTranslationActionDefaults();
+                headerTranslationButtonController.removeAll();
+                translationToggleActionBinder.restoreAll();
+                latestTranslationMediaButtons.clear();
+                lyricModelReplacementInProgress = false;
+                systemUiLyricParseFailedForCurrentPayload = false;
+                clearPendingTrackSwitchDotOrigin();
+                lastTrackChangeEntryArmedModels.clear();
+                officialLyricDrawSuppressedUntilElapsedMs = 0L;
+                officialLyricHandoffStartedAtElapsedMs = 0L;
+                officialLyricHandoffReleaseRetryGeneration = -1;
+                pendingCustomLyricTakeoverFade = false;
+                officialLyricHandoffGeneration++;
+                restoreSuppressedLyricsRecyclerViews(false);
+                restoreOriginalPkgActionsRules();
+                releaseScreenTimeoutWakeLock("lyric takeover disabled");
+                officialLyricTextRenderer.clearGlowCache();
+                if (!runtimeAppearanceSettings.appleBackground || !runtimeAppearanceSettings.adaptiveTextColor) {
+                    resetLockscreenBackdropContrast();
+                } else {
+                    refreshLockscreenBackdropContrast(false);
+                }
+                if (!enabled) rebindNativeLyricRows();
+            }
         } else {
+            adoptStandaloneLyricsRecyclerIfAttached();
             if ((ZhiBridgeRuntime.hasPendingLyricHandoff() && !ZhiBridgeRuntime.hasCurrentPayload())
                     || (currentWordLyricModel != null
                     && !ZhiBridgeRuntime.isCurrentPlayerPackage(currentLyricProviderPackage))) {
@@ -1507,7 +1754,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         // Runtime source changes are published to live MediaController callbacks. Replaying
         // latestSystemUiLyricLoadContext here can be null on first enable or belong to an old song.
-        invalidateRememberedLyricViews();
+        if (settingsChanged || enabledChanged || activeChanged || activeNow) {
+            invalidateRememberedLyricViews();
+        }
     }
 
     private SystemUiDexKitAdapter.Targets resolveSystemUiTargets(ClassLoader classLoader) {
@@ -1856,7 +2105,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 hook(getLyricEntrance)
                         .setId(HOOK_ID_GET_LYRIC_ENTRANCE)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(ZhiBridgeRuntime.guard(this::onOplusMediaGetLyricEntrance, "onOplusMediaGetLyricEntrance"));
+                        .intercept(this::onOplusMediaGetLyricEntrance);
 
                 Method updatePkgActionsRule = targets.updatePkgActionsRule;
                 updatePkgActionsRule.setAccessible(true);
@@ -1886,23 +2135,25 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private Object onOplusMediaGetLyricEntrance(XposedInterface.Chain chain) throws Throwable {
+        if (!ZhiBridgeRuntime.lockscreenLyricEntranceEnabled()) {
+            return chain.proceed();
+        }
         Object packageNameArg = chain.getArg(0);
         String packageName = packageNameArg instanceof String ? (String) packageNameArg : "";
         Object result = chain.proceed();
         int original = result instanceof Number ? ((Number) result).intValue() : 0;
-        int overrideResult = 0;
         if (original != 0) {
             return result;
         }
-        if (isModuleManagedPlayerPackage(packageName)) {
-            overrideResult = OPLUS_LYRIC_ENTRANCE_ALL;
+        if (isSelectedHistoryPlayerPackage(packageName)) {
             if (!oplusLyricEntranceOverrideLogged) {
                 oplusLyricEntranceOverrideLogged = true;
                 info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "OPlus lyric entrance normalized: package=" + packageName
-                        + ", " + original + "->" + overrideResult);
+                        + ", " + original + "->" + OPLUS_LYRIC_ENTRANCE_ALL);
             }
+            return OPLUS_LYRIC_ENTRANCE_ALL;
         }
-        return overrideResult;
+        return result;
     }
 
     private Object onOplusMediaUpdatePkgActionsRule(XposedInterface.Chain chain) throws Throwable {
@@ -1947,7 +2198,6 @@ public final class LockscreenLyricsModule extends XposedModule {
                 return;
             }
             try {
-                ensureTranslationPreferenceLoaded();
                 Method createActionsFromState = targets.createActionsFromState;
                 createActionsFromState.setAccessible(true);
                 hook(createActionsFromState)
@@ -2249,83 +2499,59 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
-    private void toggleLyricInfoTranslation(String packageName) {
-        setLyricInfoTranslationEnabled(packageName, !isLyricInfoTranslationEnabled(packageName));
+    private LyricAuxiliaryMode currentAuxiliary() {
+        return currentWordLyricModel == null ? LyricAuxiliaryMode.OFF : availableAuxiliary;
     }
 
-    private boolean isLyricInfoTranslationEnabled() {
-        return isLyricInfoTranslationEnabled(currentTranslationPreferencePackage());
-    }
-
-    private boolean isCurrentPlayerTranslationEnabled() {
-        return isLyricInfoTranslationEnabled(currentTranslationPreferencePackage());
-    }
-
-    private boolean isLyricInfoTranslationEnabled(String packageName) {
-        String preferencePackage = normalizeTranslationPreferencePackage(packageName);
-        ensureTranslationPreferenceLoaded(preferencePackage);
-        return isLyricInfoTranslationEnabledFromCache(preferencePackage);
-    }
-
-    private void ensureTranslationPreferenceLoaded() {
-        ensureTranslationPreferenceLoaded(currentTranslationPreferencePackage());
-    }
-
-    private void ensureTranslationPreferenceLoaded(String packageName) {
-        String preferencePackage = normalizeTranslationPreferencePackage(packageName);
-        if (loadedTranslationPreferencePackages.contains(preferencePackage)) {
-            return;
-        }
-        synchronized (this) {
-            if (loadedTranslationPreferencePackages.contains(preferencePackage)) {
-                return;
-            }
+    private LyricAuxiliaryMode selectedAuxiliary(String pkg) {
+        LyricAuxiliaryMode available = currentAuxiliary();
+        if (available == LyricAuxiliaryMode.OFF || TextUtils.isEmpty(pkg)
+                || !pkg.equals(currentLyricProviderPackage)) return LyricAuxiliaryMode.OFF;
+        LyricAuxiliaryMode.Choices cached = auxiliaryChoices.get(pkg);
+        if (cached == null) {
             Context context = currentApplicationContext();
-            if (context == null) {
-                if (shouldApplyTranslationPreferenceToRenderer(preferencePackage)) {
-                    officialLyricTextRenderer.setTranslationEnabledImmediately(
-                            isLyricInfoTranslationEnabledFromCache(preferencePackage));
-                }
-                return;
-            }
-            SharedPreferences preferences = context.getSharedPreferences(
-                    TRANSLATION_PREFERENCES_NAME,
-                    Context.MODE_PRIVATE);
-            boolean defaultValue = defaultTranslationPreferenceValue(
-                    preferences,
-                    preferencePackage);
-            boolean enabled = preferences.getBoolean(
-                    translationPreferenceKeyForPackage(preferencePackage),
-                    defaultValue);
-            lyricInfoTranslationEnabledByPackage.put(preferencePackage, enabled);
-            loadedTranslationPreferencePackages.add(preferencePackage);
-            if (shouldApplyTranslationPreferenceToRenderer(preferencePackage)) {
-                officialLyricTextRenderer.setTranslationEnabledImmediately(enabled);
-            }
+            if (context == null) return LyricAuxiliaryMode.OFF;
+            SharedPreferences prefs = context.getSharedPreferences(
+                    TRANSLATION_PREFERENCES_NAME, Context.MODE_PRIVATE);
+            cached = new LyricAuxiliaryMode.Choices(prefs, pkg,
+                    defaultTranslationPreferenceValue(prefs, pkg), runtimeAppearanceSettings.romanization);
+            auxiliaryChoices.put(pkg, cached);
         }
+        return cached.selected(available);
     }
 
-    private void setLyricInfoTranslationEnabled(String packageName, boolean enabled) {
-        String preferencePackage = normalizeTranslationPreferencePackage(packageName);
-        ensureTranslationPreferenceLoaded(preferencePackage);
-        if (isLyricInfoTranslationEnabledFromCache(preferencePackage) == enabled) {
-            return;
-        }
+    private String auxiliaryActionDescription(String pkg) {
+        return TranslationActionPresentationPolicy.description(currentAuxiliary(), selectedAuxiliary(pkg));
+    }
 
-        lyricInfoTranslationEnabledByPackage.put(preferencePackage, enabled);
-        if (shouldApplyTranslationPreferenceToRenderer(preferencePackage)) {
-            officialLyricTextRenderer.setTranslationEnabled(enabled);
+    // The renderer also measures these lanes. Apply the same selection before layout and draw.
+    private boolean applyAuxiliarySelection(boolean immediate) {
+        LyricAuxiliaryMode selected = selectedAuxiliary(currentLyricProviderPackage);
+        boolean fontChanged = officialLyricTextRenderer.setAppearance(runtimeAppearanceSettings.font);
+        boolean modeChanged = officialLyricTextRenderer.setAuxiliaryMode(selected, immediate);
+        if (modeChanged && !immediate) {
+            // Preference sync and paused playback need the same layout frames as a button tap.
+            int generation = ++translationLayoutGeneration;
+            mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(generation));
+        }
+        return modeChanged || fontChanged;
+    }
+
+    private void toggleLyricInfoTranslation(String packageName) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> toggleLyricInfoTranslation(packageName));
+            return;
         }
         Context context = currentApplicationContext();
-        if (context != null) {
-            context.getSharedPreferences(TRANSLATION_PREFERENCES_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(translationPreferenceKeyForPackage(preferencePackage), enabled)
-                    .apply();
-        }
-
-        int generation = ++translationLayoutGeneration;
-        mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(generation));
+        if (context == null || !ZhiBridgeRuntime.isCurrentPlayerPackage(packageName)
+                || !packageName.equals(currentLyricProviderPackage)) return;
+        LyricAuxiliaryMode available = currentAuxiliary();
+        if (available == LyricAuxiliaryMode.OFF) return;
+        LyricAuxiliaryMode selected = available.next(selectedAuxiliary(packageName));
+        SharedPreferences prefs = context.getSharedPreferences(TRANSLATION_PREFERENCES_NAME, Context.MODE_PRIVATE);
+        LyricAuxiliaryMode.save(prefs, packageName, available, selected);
+        auxiliaryChoices.remove(packageName);
+        applyAuxiliarySelection(false);
         mainHandler.post(() -> {
             if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
                 headerTranslationButtonController.refreshAll();
@@ -2336,14 +2562,14 @@ public final class LockscreenLyricsModule extends XposedModule {
                     BridgeDebugArea.PLAYER_SPECIAL,
                     BridgeEvents.TRANSLATION_ACTION_REBIND,
                     "Scanned current translation action views"
-                            + " | package=" + preferencePackage
-                            + ", enabled=" + enabled
+                            + " | package=" + packageName
+                            + ", mode=" + selected
                             + ", trackedViews=" + rememberedTranslationActionViewCount());
-            requestOplusTranslationActionRebind(preferencePackage);
+            requestOplusTranslationActionRebind(packageName);
             refreshTranslationActionViewVisibility();
         });
-        info(BridgeDebugArea.PLAYER_SPECIAL, BridgeEvents.DETAIL, "lyricInfo translation " + (enabled ? "enabled" : "disabled")
-                + " for " + preferencePackage);
+        info(BridgeDebugArea.PLAYER_SPECIAL, BridgeEvents.DETAIL, "lyric auxiliary mode " + selected
+                + " for " + packageName);
     }
 
     private void resolveOplusPlaybackStateRefreshMethod(Class<?> managerClass) {
@@ -2473,7 +2699,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                     BridgeEvents.TRANSLATION_ACTION_REBIND,
                     "Requested translation action MediaData rebind via updateState"
                             + " | package=" + safePackage
-                            + ", enabled=" + isLyricInfoTranslationEnabledFromCache(safePackage)
+                            + ", enabled=" + selectedAuxiliary(safePackage)
                             + ", keyguardLocked=" + isDeviceKeyguardLocked(currentApplicationContext()));
             return true;
         }
@@ -2519,7 +2745,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                             + " | package=" + safePackage
                             + ", key=" + resolvedKey
                             + ", enabled="
-                            + isLyricInfoTranslationEnabledFromCache(safePackage)
+                            + selectedAuxiliary(safePackage)
                             + ", playbackState=" + playbackState.getState());
             return true;
         } catch (Throwable throwable) {
@@ -2547,6 +2773,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (context == null) {
             return;
         }
+        ensureScreenTimeoutReceiver(context);
         long now = SystemClock.elapsedRealtime();
         if (!force
                 && lyricUiStyleSettingsLoadedAtElapsedMs >= 0L
@@ -2558,10 +2785,16 @@ public final class LockscreenLyricsModule extends XposedModule {
                 LyricUiSettings.PREFERENCES_NAME,
                 Context.MODE_PRIVATE);
         LyricUiConfig previousConfig = lyricUiConfig;
+        int previousEffectiveAlignment = runtimeLyricUiConfig == null
+                ? LyricUiConfig.ALIGN_DEFAULT
+                : runtimeLyricUiConfig.alignment;
         LyricUiConfig config = LyricUiConfigRepository.load(preferences);
         lyricContentCleanupConfig = LyricContentCleanupRepository.load(preferences);
+        loadPlayerAlignmentPreferences(preferences);
         lyricUiConfig = config;
-        runtimeLyricUiConfig = config;
+        LyricUiConfig effectiveConfig = effectiveLyricUiConfig(config);
+        runtimeLyricUiConfig = effectiveConfig;
+        boolean effectiveAlignmentChanged = previousEffectiveAlignment != effectiveConfig.alignment;
         LyricAppearanceSettings previousAppearance = runtimeAppearanceSettings;
         LyricAppearanceSettings loadedAppearance = LyricAppearanceSettings.loadRuntime(context);
         boolean positionChanged = previousAppearance.applePosition != loadedAppearance.applePosition;
@@ -2569,11 +2802,24 @@ public final class LockscreenLyricsModule extends XposedModule {
                 || previousAppearance.appleBackground != loadedAppearance.appleBackground;
         boolean waitingDotsChanged = previousConfig != null
                 && config.waitingDotsEnabled != previousConfig.waitingDotsEnabled;
+        boolean immersiveMarginSettingsChanged =
+                previousAppearance.immersiveLyricControls != loadedAppearance.immersiveLyricControls
+                        || previousAppearance.immersiveHideBottomShortcuts
+                        != loadedAppearance.immersiveHideBottomShortcuts
+                        || previousAppearance.immersiveHideNotificationCapsule
+                        != loadedAppearance.immersiveHideNotificationCapsule;
         runtimeAppearanceSettings = loadedAppearance;
         backgroundHost.settings(context);
         dynamicArtworkRuntime.onBackgroundModeChanged();
         syncBackgroundFallbackController();
-        boolean appearanceChanged = officialLyricTextRenderer.setAppearance(loadedAppearance);
+        immersiveControlsController.onSettingsChanged(loadedAppearance, context);
+        notificationCapsuleController.onSettingsChanged(loadedAppearance, context);
+        if (immersiveMarginSettingsChanged) {
+            runOnMainThread(this::syncAllLyricsMarginsForImmersive);
+        }
+        activateImmersiveRecyclerIfAlreadyVisible();
+        if (previousAppearance.romanization != loadedAppearance.romanization) auxiliaryChoices.clear();
+        boolean appearanceChanged = applyAuxiliarySelection(false);
         applyLyricUiStyleSettings(
                 config.scaleEnabled,
                 config.blurEnabled,
@@ -2589,7 +2835,10 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (positionChanged) {
             reapplyLyricsRecyclerPosition(true);
         }
-        if (appearanceChanged || positionChanged) redrawLyricRenderTargets(true, true);
+        if (effectiveAlignmentChanged) {
+            resetOfficialRowScaleState();
+        }
+        if (appearanceChanged || positionChanged || effectiveAlignmentChanged) redrawLyricRenderTargets(true, true);
         if (waitingDotsChanged && ZhiBridgeRuntime.enabled()) {
             replayCurrentSystemUiLyricLoadForCleanup();
         }
@@ -2637,7 +2886,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                         Context.MODE_PRIVATE),
                 config);
         lyricUiConfig = config;
-        runtimeLyricUiConfig = config;
+        runtimeLyricUiConfig = effectiveLyricUiConfig(config);
         if (intent.getBooleanExtra(
                 LyricUiSettings.EXTRA_CLEAR_TRANSLATION_OVERRIDES,
                 false)) {
@@ -2678,17 +2927,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                 cancelActiveScrubAndResetMotion();
             }
             if (defaultTranslationChanged) {
-                SharedPreferences preferences = appContext.getSharedPreferences(
-                        TRANSLATION_PREFERENCES_NAME, Context.MODE_PRIVATE);
-                lyricInfoTranslationEnabledByPackage.clear();
-                loadedTranslationPreferencePackages.clear();
-                String currentPackage = currentTranslationPreferencePackage();
-                boolean currentEnabled = preferences.getBoolean(
-                        translationPreferenceKeyForPackage(currentPackage),
-                        defaultTranslationPreferenceValue(preferences, currentPackage));
-                lyricInfoTranslationEnabledByPackage.put(currentPackage, currentEnabled);
-                loadedTranslationPreferencePackages.add(currentPackage);
-                officialLyricTextRenderer.setTranslationEnabled(currentEnabled);
+                auxiliaryChoices.clear();
+                applyAuxiliarySelection(false);
             }
             for (View recycler : snapshotLyricsRecyclerViews()) {
                 configureOfficialLyricLineSpacing(recycler);
@@ -2865,7 +3105,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                 inactiveBlur,
                 lineTimedProgress,
                 translationProgress);
-        officialLyricTextRenderer.setConfig(lyricUiConfig);
+        LyricUiConfig effectiveConfig = effectiveLyricUiConfig(lyricUiConfig);
+        runtimeLyricUiConfig = effectiveConfig;
+        officialLyricTextRenderer.setConfig(effectiveConfig);
         if (appleBackdropContrastActive) {
             refreshLockscreenBackdropContrast(true);
         }
@@ -2913,26 +3155,6 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
-    private boolean shouldApplyTranslationPreferenceToRenderer(String packageName) {
-        String currentPackage = currentTranslationPreferencePackage();
-        return TextUtils.isEmpty(currentPackage)
-                || normalizeTranslationPreferencePackage(packageName).equals(currentPackage);
-    }
-
-    private void applyTranslationPreferenceForPackage(String packageName) {
-        String preferencePackage = normalizeTranslationPreferencePackage(packageName);
-        ensureTranslationPreferenceLoaded(preferencePackage);
-        officialLyricTextRenderer.setTranslationEnabledImmediately(
-                isLyricInfoTranslationEnabledFromCache(preferencePackage));
-        mainHandler.post(this::refreshTranslationActionViewVisibility);
-    }
-
-    private boolean isLyricInfoTranslationEnabledFromCache(String packageName) {
-        Boolean enabled = lyricInfoTranslationEnabledByPackage.get(
-                normalizeTranslationPreferencePackage(packageName));
-        return enabled != null ? enabled : currentTranslationDefault();
-    }
-
     private boolean currentTranslationDefault() {
         return lyricUiConfig.defaultTranslationEnabled;
     }
@@ -2943,13 +3165,6 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private static String normalizeTranslationPreferencePackage(String packageName) {
         return TextUtils.isEmpty(packageName) ? "" : packageName;
-    }
-
-    private static String translationPreferenceKeyForPackage(String packageName) {
-        String preferencePackage = normalizeTranslationPreferencePackage(packageName);
-        return TextUtils.isEmpty(preferencePackage)
-                ? TRANSLATION_PREFERENCE_KEY
-                : TRANSLATION_PREFERENCE_KEY + "." + preferencePackage;
     }
 
     private boolean defaultTranslationPreferenceValue(
@@ -3005,7 +3220,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 TRANSLATION_PREFERENCES_NAME,
                 Context.MODE_PRIVATE);
         String currentPackage = currentTranslationPreferencePackage();
-        boolean previousCurrentValue = isLyricInfoTranslationEnabled(currentPackage);
+        LyricAuxiliaryMode previousSelection = selectedAuxiliary(currentPackage);
         long revision = intent.getLongExtra(LyricUiSettings.EXTRA_CONFIG_REVISION, -1L);
         String source = nullToEmpty(intent.getStringExtra(
                 LyricUiSettings.EXTRA_SETTINGS_SOURCE));
@@ -3039,8 +3254,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                         Context.MODE_PRIVATE),
                 updatedConfig);
         lyricUiConfig = updatedConfig;
-        runtimeLyricUiConfig = updatedConfig;
-        officialLyricTextRenderer.setConfig(updatedConfig);
+        LyricUiConfig effectiveUpdated = effectiveLyricUiConfig(updatedConfig);
+        runtimeLyricUiConfig = effectiveUpdated;
+        officialLyricTextRenderer.setConfig(effectiveUpdated);
         lyricUiStyleSettingsLoadedAtElapsedMs = SystemClock.elapsedRealtime();
         settingsInfo("Received player translation settings"
                 + " | source=" + source
@@ -3066,10 +3282,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             for (String key : preferences.getAll().keySet()) {
                 if (LyricUiSettings.isTranslationOverrideKey(key)) editor.remove(key);
             }
-            affectedPackages.addAll(loadedTranslationPreferencePackages);
+            affectedPackages.addAll(auxiliaryChoices.keySet());
             affectedPackages.add(currentPackage);
-            lyricInfoTranslationEnabledByPackage.clear();
-            loadedTranslationPreferencePackages.clear();
+            auxiliaryChoices.clear();
         }
 
         String[] packages = intent.getStringArrayExtra(
@@ -3112,7 +3327,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             for (int i = 0; i < count; i++) {
                 String packageName = nullToEmpty(clearPackages[i]);
                 if (!PlayerTranslationSettings.isTranslationSettingsTarget(packageName)) continue;
-                editor.remove(translationPreferenceKeyForPackage(packageName));
+                LyricAuxiliaryMode.clear(editor, packageName);
                 affectedPackages.add(packageName);
             }
         }
@@ -3121,25 +3336,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (globalDefaultChanged) {
             affectedPackages.add(currentPackage);
         }
-        for (String packageName : affectedPackages) {
-            lyricInfoTranslationEnabledByPackage.remove(packageName);
-            loadedTranslationPreferencePackages.remove(packageName);
-        }
-
-        if (affectedPackages.contains(currentPackage)) {
-            boolean defaultValue = defaultTranslationPreferenceValue(
-                    preferences,
-                    currentPackage);
-            boolean enabled = preferences.getBoolean(
-                    translationPreferenceKeyForPackage(currentPackage),
-                    defaultValue);
-            lyricInfoTranslationEnabledByPackage.put(currentPackage, enabled);
-            loadedTranslationPreferencePackages.add(currentPackage);
-            if (previousCurrentValue != enabled) {
-                officialLyricTextRenderer.setTranslationEnabled(enabled);
-                int generation = ++translationLayoutGeneration;
-                mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(generation));
-            }
+        for (String packageName : affectedPackages) auxiliaryChoices.remove(packageName);
+        if (affectedPackages.contains(currentPackage) && previousSelection != selectedAuxiliary(currentPackage)) {
+            applyAuxiliarySelection(false);
         }
         if (useHeaderTopLeftTranslationButton(appContext)) {
             mainHandler.post(headerTranslationButtonController::refreshAll);
@@ -3234,15 +3433,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
         }
         editor.apply();
-        lyricInfoTranslationEnabledByPackage.clear();
-        loadedTranslationPreferencePackages.clear();
-        String currentPackage = currentTranslationPreferencePackage();
-        boolean currentEnabled = defaultTranslationPreferenceValue(preferences, currentPackage);
-        lyricInfoTranslationEnabledByPackage.put(currentPackage, currentEnabled);
-        loadedTranslationPreferencePackages.add(currentPackage);
-        officialLyricTextRenderer.setTranslationEnabled(currentEnabled);
-        int generation = ++translationLayoutGeneration;
-        mainHandler.post(() -> refreshLyricViewsAfterTranslationToggle(generation));
+        auxiliaryChoices.clear();
+        applyAuxiliarySelection(false);
         info(BridgeDebugArea.PLAYER_SPECIAL, BridgeEvents.DETAIL, "Cleared player-specific translation preferences, defaultEnabled=" + enabled);
     }
 
@@ -3772,7 +3964,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             int targetHint,
             boolean forceAnimateHandoff) {
         if (model == null) return false;
-        officialLyricTextRenderer.setTranslationEnabled(isCurrentPlayerTranslationEnabled());
+        applyAuxiliarySelection(false);
         long position = estimatePlaybackPositionMillis();
         int focusedIndex = resolveSecondaryLayoutFocusIndex(model, position, targetHint);
         int secondaryMotionMode = officialLyricTextRenderer.uiConfig.secondaryMotionMode;
@@ -4224,7 +4416,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             hook(onDraw)
                     .setId(HOOK_ID_TEXTVIEW_ON_DRAW)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(ZhiBridgeRuntime.guard(this::onTextViewOnDraw, "onTextViewOnDraw"));
+                    .intercept(this::onTextViewOnDraw);
 
             Method setText = TextView.class.getDeclaredMethod(
                     "setText",
@@ -4265,6 +4457,16 @@ public final class LockscreenLyricsModule extends XposedModule {
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(this::onViewWindowVisibilityChanged);
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Method setRenderEffect = View.class.getDeclaredMethod(
+                        "setRenderEffect", android.graphics.RenderEffect.class);
+                setRenderEffect.setAccessible(true);
+                hook(setRenderEffect)
+                        .setId("zhicolor:view-set-render-effect")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(this::onViewSetRenderEffect);
+            }
+
             Method setContentDescription = View.class.getDeclaredMethod(
                     "setContentDescription",
                     CharSequence.class);
@@ -4292,8 +4494,11 @@ public final class LockscreenLyricsModule extends XposedModule {
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(ZhiBridgeRuntime.guard(this::onImageViewSetImage, "onImageViewSetImage"));
 
+            installLockscreenLyricCard(classLoader);
             tryInstallPluginClassLoaderConstructorHook(classLoader);
             tryInstallLyricsRecyclerViewHook(classLoader);
+            tryInstallLockscreenImmersiveControlsHooks(classLoader);
+            tryInstallLockscreenNotificationCapsuleHooks(classLoader);
             ensureScreenTimeoutReceiver(currentApplicationContext());
             infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED, "Hooked SystemUI official lyric hooks"
                     + (targets.resolvedByDexKit ? " via DexKit" : " via legacy fallback"));
@@ -4956,7 +5161,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             boolean confirmedLyricTextView,
             boolean settleSurfaceReactivation) {
         if (!ZhiBridgeRuntime.enabled()) return false;
-        if ((currentWordLyricModel == null && !systemUiHasOfficialLyric)
+        if ((currentWordLyricModel == null
+                && !systemUiHasOfficialLyric
+                && !lockscreenTrackLoadingPolicy.isLoading())
                 || (!confirmedLyricTextView && !hasStableActiveLyricRefreshSurface())) {
             return false;
         }
@@ -4982,14 +5189,28 @@ public final class LockscreenLyricsModule extends XposedModule {
         } else {
             scheduleActiveLyricRefresh(ACTIVE_LYRIC_FRAME_DELAY_MS);
         }
+        if (lockscreenEntryTransition.isLoadingOrActive() || pendingEntryDotsHandoffModel != null) {
+            runOnMainThread(this::syncAndTickLockscreenEntryDotsOverlaysOnMain);
+        }
+        Context immersiveContext = currentApplicationContext();
+        immersiveControlsController.onLyricModeChanged(
+                true,
+                isDeviceKeyguardLocked(immersiveContext),
+                currentPlayingForImmersive(),
+                hasTimedLyricsForImmersive(null),
+                immersiveContext);
+        notificationCapsuleController.onLyricModeHintChanged(
+                true, isDeviceKeyguardLocked(immersiveContext), immersiveContext);
         updateScreenTimeoutWakeLock(currentApplicationContext());
         return true;
     }
 
     private void deactivateSystemUiLyricModeAfterSurfaceHidden() {
-        pauseLyricWakeTransitionIfHidden(null);
         boolean changed = systemUiLyricModeKeepAwakeActive;
         systemUiLyricModeKeepAwakeActive = false;
+        lockscreenTrackLoadingPolicy.clearWait();
+        cancelLockscreenTrackLoadingCallbacksAndResetTransition();
+        pauseLyricWakeTransitionIfHidden(null);
         lyricModeRebindGeneration++;
         if (lyricModeRebindRunnable != null) {
             mainHandler.removeCallbacks(lyricModeRebindRunnable);
@@ -5007,7 +5228,1132 @@ public final class LockscreenLyricsModule extends XposedModule {
             info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL, "Observed hidden lyric surface; stopping active lyric refresh");
             mainHandler.post(this::refreshTranslationActionViewVisibility);
         }
+        if (!hasAttachedVisibleLyricsRecyclerView()) {
+            Context immersiveContext = currentApplicationContext();
+            immersiveControlsController.onLyricModeChanged(
+                    false,
+                    isDeviceKeyguardLocked(immersiveContext),
+                    false,
+                    false,
+                    immersiveContext);
+            notificationCapsuleController.onLyricModeHintChanged(
+                    false, isDeviceKeyguardLocked(immersiveContext), immersiveContext);
+        }
         updateScreenTimeoutWakeLock(currentApplicationContext());
+    }
+
+    private void runOnMainThread(Runnable task) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
+    }
+
+    private boolean canAnimateLockscreenEntryDots() {
+        return runtimeLyricUiConfig.motionMode != LyricUiConfig.MOTION_OFF
+                && !isAodLowFrameRateLyricMode()
+                && android.animation.ValueAnimator.areAnimatorsEnabled();
+    }
+
+    private void cancelLockscreenTrackLoadingTimeout() {
+        Runnable timeout = lockscreenTrackLoadingTimeoutRunnable;
+        if (timeout != null) {
+            mainHandler.removeCallbacks(timeout);
+            lockscreenTrackLoadingTimeoutRunnable = null;
+        }
+    }
+
+    private void cancelLockscreenEntryDotsFallback() {
+        Runnable fallback = lockscreenEntryDotsFallbackRunnable;
+        if (fallback != null) {
+            mainHandler.removeCallbacks(fallback);
+            lockscreenEntryDotsFallbackRunnable = null;
+        }
+    }
+
+    private void cancelLockscreenTrackLoadingCallbacksAndResetTransition() {
+        cancelLockscreenTrackLoadingTimeout();
+        LockscreenLyricCard card = lockscreenLyricCard;
+        if (card != null) card.release();
+        pendingEntryDotsHandoffModel = null;
+        clearPendingTrackSwitchDotOrigin();
+        runOnMainThread(() -> {
+            if (lockscreenTrackLoadingPolicy.isLoading() || pendingEntryDotsHandoffModel != null) {
+                return;
+            }
+            cancelLockscreenEntryDotsFallback();
+            cancelLockscreenEntryDotsTick();
+            lockscreenMorphHasCachedTarget = false;
+            lockscreenMorphTargetMissingSinceMs = -1L;
+            lockscreenMorphHasLastDrawnSample = false;
+            wasLockscreenDotsMorphing = false;
+            lastSuppressedDotsRowIndex = -1;
+            lockscreenEntryTransition.reset();
+            removeAllLockscreenEntryDotsOverlaysOnMain();
+        });
+    }
+
+    // Session metadata, the native loader and the outgoing card may arrive in any order.
+    void onPlayerTrackChanged(String pkg, String title, String artist) {
+        if (!systemUiLyricModeKeepAwakeActive || !ZhiBridgeRuntime.isCurrentPlayerPackage(pkg)
+                || TrackIdentity.isBlankDisplayText(title)) return;
+        String key = buildTrackKey(title, artist);
+        if (key.equals(currentLyricObservedTrackKey) && currentLyricProviderPayload != null) return;
+        beginLockscreenTrackWait(pkg, key, currentWordLyricModel, estimatePlaybackPositionMillis());
+    }
+
+    private void beginLockscreenTrackWait(
+            String pkg, String key, WordLyricModel outgoingModel, long outgoingPosMs) {
+        long deadline = lockscreenTrackLoadingPolicy.begin(
+                pkg, key, systemUiLyricModeKeepAwakeActive, SystemClock.uptimeMillis());
+        if (deadline == 0L) return;
+        if (!isLyricScrubOrCommitActive()) {
+            extendLyricTrackPositionResetGuard();
+        }
+        recordPendingTrackSwitchDotOrigin(outgoingModel, outgoingPosMs);
+        LockscreenLyricCard card = lockscreenLyricCard;
+        if (card != null) card.onTrackChanged();
+        lastSystemUiLyricModeLogAt = SystemClock.elapsedRealtime();
+        ZhiBridgeRuntime.beginLyricHandoff(key);
+        scheduleLockscreenTrackLoadingTimeout(pkg, key, deadline);
+        enterLockscreenLoadingDotsFromLoad(key, outgoingModel, outgoingPosMs);
+    }
+
+    private void scheduleLockscreenTrackLoadingTimeout(
+            String packageName,
+            String trackKey,
+            long deadlineUptimeMs) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> scheduleLockscreenTrackLoadingTimeout(
+                    packageName, trackKey, deadlineUptimeMs));
+            return;
+        }
+        if (!lockscreenTrackLoadingPolicy.matchesDeadline(packageName, trackKey, deadlineUptimeMs)) {
+            return;
+        }
+        cancelLockscreenTrackLoadingTimeout();
+        Runnable runnable = () -> {
+            long retryAt = lockscreenTrackLoadingPolicy.retryReadyPayload(
+                    packageName, trackKey, deadlineUptimeMs, SystemClock.uptimeMillis(),
+                    ZhiBridgeRuntime.isCurrentPlayerPackage(packageName)
+                            && ZhiBridgeRuntime.hasCurrentPayload());
+            if (retryAt != 0L) {
+                scheduleLockscreenTrackLoadingTimeout(packageName, trackKey, retryAt);
+                SystemUiMetadataPublisher.forceRepublishPackage(packageName);
+                return;
+            }
+            if (!lockscreenTrackLoadingPolicy.onTimeoutFired(packageName, trackKey, deadlineUptimeMs)) {
+                return;
+            }
+            String readyLyrics = ZhiBridgeRuntime.currentTrackLyrics(packageName, trackKey);
+            if (readyLyrics != null) {
+                LockscreenLyricCard card = lockscreenLyricCard;
+                if (card != null) card.finish(packageName, trackKey, readyLyrics);
+                completeLockscreenLoadingDotsWithoutWordModelOnMain();
+            } else {
+                cancelLockscreenTrackLoadingCallbacksAndResetTransition();
+            }
+        };
+        lockscreenTrackLoadingTimeoutRunnable = runnable;
+        long delayMs = Math.max(16L, deadlineUptimeMs - SystemClock.uptimeMillis());
+        mainHandler.postDelayed(runnable, delayMs);
+    }
+
+    private void enterLockscreenLoadingDotsFromLoad(
+            String trackKey,
+            WordLyricModel outgoingModel,
+            long outgoingPosMs) {
+        final LyricTrackEntryTransition.DotSnapshot preCaptured =
+                capturePreloadingDotOriginSnapshot(outgoingModel, outgoingPosMs);
+        runOnMainThread(() -> enterLockscreenLoadingDotsOnMain(
+                trackKey, outgoingModel, outgoingPosMs, preCaptured));
+    }
+
+    private void enterLockscreenLoadingDotsOnMain(
+            String trackKey,
+            WordLyricModel outgoingModel,
+            long outgoingPosMs,
+            LyricTrackEntryTransition.DotSnapshot preCaptured) {
+        if (TextUtils.isEmpty(trackKey)
+                || !trackKey.equals(lockscreenTrackLoadingPolicy.activeTrackKey())) {
+            return;
+        }
+        cancelLockscreenEntryDotsFallback();
+        pendingEntryDotsHandoffModel = null;
+        lockscreenMorphTargetMissingSinceMs = -1L;
+        lockscreenMorphHasCachedTarget = false;
+        lockscreenMorphHasLastDrawnSample = false;
+        LyricTrackEntryTransition.DotSnapshot origin = null;
+        if (!lockscreenEntryTransition.isLoading()) {
+            if (outgoingModel != null && captureVisibleLockscreenSlotDotsSnapshot(
+                    outgoingModel, outgoingPosMs, lockscreenLoadingOriginScratch)) {
+                origin = lockscreenLoadingOriginScratch;
+                clearPendingTrackSwitchDotOrigin();
+            } else if (preCaptured != null && preCaptured.valid) {
+                copyDotSnapshot(preCaptured, lockscreenLoadingOriginScratch);
+                origin = lockscreenLoadingOriginScratch;
+                clearPendingTrackSwitchDotOrigin();
+            } else if (consumeFreshPendingTrackSwitchDotOrigin(
+                    SystemClock.elapsedRealtime(), lockscreenLoadingOriginScratch)) {
+                origin = lockscreenLoadingOriginScratch;
+            }
+        }
+        long nowMs = officialLyricTextRenderer.lyricAnimationTimeMillis();
+        boolean animate = canAnimateLockscreenEntryDots();
+        lockscreenEntryTransition.updateLoadingState(true, trackKey, nowMs, animate, origin);
+        syncAndTickLockscreenEntryDotsOverlaysOnMain();
+    }
+
+    private void completeLockscreenLoadingDotsWithoutWordModelOnMain() {
+        runOnMainThread(() -> {
+            if (lockscreenTrackLoadingPolicy.isLoading() || currentWordLyricModel != null) return;
+            cancelLockscreenEntryDotsFallback();
+            pendingEntryDotsHandoffModel = null;
+            if (!lockscreenEntryTransition.isLoading()) {
+                return;
+            }
+            long nowMs = officialLyricTextRenderer.lyricAnimationTimeMillis();
+            lockscreenEntryTransition.onLyricsArrived(
+                    -1, nowMs, canAnimateLockscreenEntryDots(), null);
+            syncAndTickLockscreenEntryDotsOverlaysOnMain();
+        });
+    }
+
+    private void armPendingLockscreenEntryDotsHandoff(WordLyricModel model) {
+        if (model == null || currentWordLyricModel != model
+                || pendingEntryDotsHandoffModel != model) {
+            return;
+        }
+        cancelLockscreenEntryDotsFallback();
+        Runnable fallback = () -> {
+            if (pendingEntryDotsHandoffModel != model) {
+                return;
+            }
+            if (currentWordLyricModel == model) {
+                tryConsumePendingLockscreenEntryDotsHandoffOnMain(null, model, true);
+            } else {
+                pendingEntryDotsHandoffModel = null;
+                lockscreenEntryTransition.reset();
+                removeAllLockscreenEntryDotsOverlaysOnMain();
+            }
+        };
+        lockscreenEntryDotsFallbackRunnable = fallback;
+        mainHandler.postDelayed(fallback, 1_200L);
+        syncAndTickLockscreenEntryDotsOverlaysOnMain();
+    }
+
+    private void tryConsumePendingLockscreenEntryDotsHandoffAcrossRecyclers(WordLyricModel model) {
+        if (model == null
+                || pendingEntryDotsHandoffModel != model
+                || pendingBrightLyricGeometryModel == model) {
+            return;
+        }
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null
+                    && recycler.isAttachedToWindow()
+                    && recycler.getVisibility() == View.VISIBLE
+                    && recycler.getHeight() > 0
+                    && hasBoundRecyclerChildForModel(recycler, model)) {
+                maybeConsumePendingLockscreenEntryDotsHandoffOnRecycler(recycler, model);
+                return;
+            }
+        }
+        View standalone = standaloneImmersiveRecyclerRef.get();
+        if (standalone != null
+                && standalone.isAttachedToWindow()
+                && standalone.getVisibility() == View.VISIBLE
+                && standalone.getHeight() > 0
+                && hasBoundRecyclerChildForModel(standalone, model)) {
+            maybeConsumePendingLockscreenEntryDotsHandoffOnRecycler(standalone, model);
+        }
+    }
+
+    private void maybeConsumePendingLockscreenEntryDotsHandoffOnRecycler(
+            View recycler,
+            WordLyricModel model) {
+        if (model == null
+                || pendingEntryDotsHandoffModel != model
+                || pendingBrightLyricGeometryModel == model
+                || currentWordLyricModel != model
+                || recycler == null
+                || !recycler.isAttachedToWindow()
+                || recycler.getHeight() <= 0
+                || !hasBoundRecyclerChildForModel(recycler, model)) {
+            return;
+        }
+        tryConsumePendingLockscreenEntryDotsHandoffOnMain(recycler, model, false);
+    }
+
+    private void tryConsumePendingLockscreenEntryDotsHandoffOnMain(
+            View recycler,
+            WordLyricModel model,
+            boolean forceCenterFadeFallback) {
+        if (pendingEntryDotsHandoffModel != model) {
+            return;
+        }
+        pendingEntryDotsHandoffModel = null;
+        cancelLockscreenEntryDotsFallback();
+        long nowMs = officialLyricTextRenderer.lyricAnimationTimeMillis();
+        boolean canAnimate = canAnimateLockscreenEntryDots();
+        long posMs = resolvePlaybackPositionForLockscreenEntryDots(model);
+        WordLine introLine = null;
+        if (!forceCenterFadeFallback && recycler != null && canAnimate) {
+            introLine = resolveActiveLockscreenIntroDotsLine(
+                    model, recycler, posMs, true);
+            if (introLine != null && !recycler.isInLayout()) {
+                applyVisibleLyricBlockHeights(recycler);
+            }
+        }
+        int introRowIndex = introLine == null ? -1 : model.indexOfLine(introLine);
+        LyricTrackEntryTransition.DotSnapshot liveOrigin =
+                consumeFreshPendingTrackSwitchDotOrigin(
+                        SystemClock.elapsedRealtime(), lockscreenHandoffOriginScratch)
+                        ? lockscreenHandoffOriginScratch
+                        : null;
+        lockscreenMorphTargetMissingSinceMs = -1L;
+        lockscreenMorphHasCachedTarget = false;
+        lockscreenMorphHasLastDrawnSample = false;
+        lockscreenEntryTransition.onLyricsArrived(introRowIndex, nowMs, canAnimate, liveOrigin);
+        if (introLine != null && lockscreenEntryTransition.isMorphingToIntroRow()) {
+            introLine.waitingDotsPreEntered = true;
+        }
+        if (!forceCenterFadeFallback && recycler != null && model != null && !isAodLowFrameRateLyricMode()) {
+            maybeArmLockscreenTrackChangeEntrySpring(recycler, model);
+        }
+        syncAndTickLockscreenEntryDotsOverlaysOnMain();
+    }
+
+    private boolean isLyricsRecyclerFadingOut(View recycler) {
+        if (recycler == null
+                || !LyricsRecyclerFieldAccessor.isColorOs17Layout(recycler.getClass())) {
+            return false;
+        }
+        Object phase = OfficialLyricViewportSupport.readFieldValue(recycler, "w");
+        if (!(phase instanceof Enum<?>)) {
+            return false;
+        }
+        Enum<?> enumPhase = (Enum<?>) phase;
+        return enumPhase.ordinal() == 1 || "FADING_OUT".equals(enumPhase.name());
+    }
+
+    private boolean hasBoundRecyclerChildForModel(View recycler, WordLyricModel model) {
+        if (!(recycler instanceof ViewGroup)
+                || model == null
+                || isLyricsRecyclerFadingOut(recycler)) {
+            return false;
+        }
+        ViewGroup group = (ViewGroup) recycler;
+        int adapterCount = readLyricsRecyclerAdapterItemCount(recycler);
+        int expectedCount = !model.officialLines.isEmpty()
+                ? model.officialLines.size()
+                : model.lines.size();
+        long posMs = resolvePlaybackPositionForLockscreenEntryDots(model);
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child == null) {
+                continue;
+            }
+            TextView tv = OfficialLyricViewportSupport.findFirstTextView(child);
+            if (tv == null || LyricTextSanitizer.isLoadingDotsMarker(tv.getText())) {
+                continue;
+            }
+            int pos = OfficialLyricViewportSupport.readRecyclerChildPosition(recycler, child);
+            if (LyricWaitingDotsPolicy.isWaitingDotsText(tv.getText())) {
+                WordLine indexed = model.lineAtAdapterIndex(pos);
+                if (indexed != null
+                        && indexed.isWaitingDots
+                        && (adapterCount <= 0 || adapterCount == expectedCount)) {
+                    return true;
+                }
+                continue;
+            }
+            if (child.getHeight() <= 0) {
+                continue;
+            }
+            String norm = normalizedTextOf(tv);
+            if (TextUtils.isEmpty(norm)) {
+                continue;
+            }
+            if (model.lineAtAdapterIndexMatchingText(pos, norm) != null) {
+                return true;
+            }
+            if (!hasStrictOfficialAdapterSlot(model, pos)
+                    && findLyricTextMatch(model, tv, norm, posMs).line != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void copyDotSnapshot(
+            LyricTrackEntryTransition.DotSnapshot src,
+            LyricTrackEntryTransition.DotSnapshot dst) {
+        if (src == null || dst == null) {
+            return;
+        }
+        dst.valid = src.valid;
+        dst.pivotX = src.pivotX;
+        dst.centerY = src.centerY;
+        dst.groupScale = src.groupScale;
+        System.arraycopy(src.opacities, 0, dst.opacities, 0, LyricWaitingDotsPolicy.DOT_COUNT);
+    }
+
+    private static boolean copyValidSnapshot(
+            LyricTrackEntryTransition.DotSnapshot src,
+            LyricTrackEntryTransition.DotSnapshot dst) {
+        if (src == null || !src.valid || dst == null) {
+            return false;
+        }
+        copyDotSnapshot(src, dst);
+        return true;
+    }
+
+    private static void copyDotsSample(
+            LyricTrackEntryTransition.DotsSample src,
+            LyricTrackEntryTransition.DotsSample dst) {
+        if (src == null || dst == null) {
+            return;
+        }
+        dst.visible = src.visible;
+        dst.suppressTargetRowIndex = src.suppressTargetRowIndex;
+        dst.pivotX = src.pivotX;
+        dst.centerY = src.centerY;
+        dst.groupScale = src.groupScale;
+        System.arraycopy(src.opacities, 0, dst.opacities, 0, LyricWaitingDotsPolicy.DOT_COUNT);
+    }
+
+    private LyricTrackEntryTransition.DotSnapshot capturePreloadingDotOriginSnapshot(
+            WordLyricModel outgoingModel,
+            long outgoingPosMs) {
+        if (lockscreenEntryTransition.isLoading() || outgoingModel == null) {
+            return null;
+        }
+        LyricTrackEntryTransition.DotSnapshot captured = new LyricTrackEntryTransition.DotSnapshot();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            captureVisibleLockscreenSlotDotsSnapshot(outgoingModel, outgoingPosMs, captured);
+        }
+        if (!captured.valid) {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (lastRenderedSlotDotsLock) {
+                if (lastRenderedSlotDotsModelRef.get() == outgoingModel
+                        && lastRenderedSlotDotsSnapshot.valid
+                        && now - lastRenderedSlotDotsAtElapsedMs <= 800L) {
+                    copyDotSnapshot(lastRenderedSlotDotsSnapshot, captured);
+                }
+            }
+        }
+        if (!captured.valid) {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (pendingTrackSwitchDotOriginLock) {
+                if (pendingTrackSwitchDotOrigin.valid
+                        && now - pendingTrackSwitchDotOriginAtElapsedMs <= 1_800L) {
+                    copyDotSnapshot(pendingTrackSwitchDotOrigin, captured);
+                }
+            }
+        }
+        return captured.valid ? captured : null;
+    }
+
+    private void recordPendingTrackSwitchDotOrigin(
+            WordLyricModel outgoingModel,
+            long outgoingPosMs) {
+        if (outgoingModel == null) {
+            return;
+        }
+        LyricTrackEntryTransition.DotSnapshot captured = new LyricTrackEntryTransition.DotSnapshot();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            captureVisibleLockscreenSlotDotsSnapshot(outgoingModel, outgoingPosMs, captured);
+        }
+        if (!captured.valid) {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (lastRenderedSlotDotsLock) {
+                if (lastRenderedSlotDotsModelRef.get() == outgoingModel
+                        && lastRenderedSlotDotsSnapshot.valid
+                        && now - lastRenderedSlotDotsAtElapsedMs <= 800L) {
+                    copyDotSnapshot(lastRenderedSlotDotsSnapshot, captured);
+                }
+            }
+        }
+        if (captured.valid) {
+            synchronized (pendingTrackSwitchDotOriginLock) {
+                copyDotSnapshot(captured, pendingTrackSwitchDotOrigin);
+                pendingTrackSwitchDotOriginAtElapsedMs = SystemClock.elapsedRealtime();
+            }
+        }
+    }
+
+    private boolean hasFreshPendingTrackSwitchDotOrigin(long now) {
+        synchronized (pendingTrackSwitchDotOriginLock) {
+            return pendingTrackSwitchDotOrigin.valid
+                    && pendingTrackSwitchDotOriginAtElapsedMs > 0L
+                    && now - pendingTrackSwitchDotOriginAtElapsedMs <= 1_800L;
+        }
+    }
+
+    private boolean consumeFreshPendingTrackSwitchDotOrigin(
+            long now,
+            LyricTrackEntryTransition.DotSnapshot out) {
+        if (out == null) {
+            return false;
+        }
+        out.clear();
+        synchronized (pendingTrackSwitchDotOriginLock) {
+            boolean fresh = pendingTrackSwitchDotOrigin.valid
+                    && pendingTrackSwitchDotOriginAtElapsedMs > 0L
+                    && now - pendingTrackSwitchDotOriginAtElapsedMs <= 1_800L;
+            if (fresh) {
+                copyDotSnapshot(pendingTrackSwitchDotOrigin, out);
+            }
+            pendingTrackSwitchDotOrigin.clear();
+            pendingTrackSwitchDotOriginAtElapsedMs = -1L;
+            return fresh;
+        }
+    }
+
+    private void clearPendingTrackSwitchDotOrigin() {
+        synchronized (pendingTrackSwitchDotOriginLock) {
+            pendingTrackSwitchDotOrigin.clear();
+            pendingTrackSwitchDotOriginAtElapsedMs = -1L;
+        }
+    }
+
+    private long resolvePlaybackPositionForLockscreenEntryDots(WordLyricModel model) {
+        LyricInfoContract.Payload snapshot = currentLyricProviderPayload;
+        if (snapshot != null && snapshot.snapshotPositionMillis >= 0L) {
+            return snapshot.snapshotPositionMillis;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long base;
+        synchronized (playbackClockLock) {
+            base = rawBasePlaybackPositionMillis(now);
+        }
+        if (base < 0L) {
+            return 0L;
+        }
+        long pos = estimatePlaybackPositionMillis();
+        if (pos < 0L) {
+            return 0L;
+        }
+        boolean resetGuardActive;
+        synchronized (playbackClockLock) {
+            resetGuardActive = lyricTrackPositionResetGuardUntilElapsedMs > now;
+        }
+        if (resetGuardActive
+                && pos > 5_000L
+                && !isLyricScrubOrCommitActive()
+                && !isPostSeekGuardActive()) {
+            return 0L;
+        }
+        return pos;
+    }
+
+    private boolean estimateLockscreenIntroDotsTargetGeometry(
+            View recycler,
+            WordLine line,
+            int adapterIdx,
+            long posMs,
+            LyricTrackEntryTransition.DotSnapshot out) {
+        if (out == null) {
+            return false;
+        }
+        out.clear();
+        if (recycler == null
+                || line == null
+                || !line.isWaitingDots
+                || adapterIdx < 0
+                || recycler.getWidth() <= 0
+                || recycler.getHeight() <= 0) {
+            return false;
+        }
+        int availW = Math.max(
+                1, recycler.getWidth() - recycler.getPaddingLeft() - recycler.getPaddingRight());
+        float mainSize = OfficialLyricViewportSupport.sp(
+                recycler.getContext(),
+                LyricUiLayoutPolicy.mainTextSizeSp(runtimeLyricUiConfig, true));
+        float boundedSize = LyricWaitingDotsPolicy.boundedTextSize(mainSize, availW);
+        int expandedH = Math.max(1, Math.round(LyricWaitingDotsPolicy.rowHeight(mainSize, 0f)));
+        if (boundedSize <= 0f || expandedH <= 0) {
+            return false;
+        }
+        int configured = runtimeLyricUiConfig == null
+                ? LyricUiConfig.ALIGN_CENTER
+                : runtimeLyricUiConfig.alignment;
+        int resolvedAlignment = LyricSecondaryLayoutPolicy.alignment(
+                configured, line.sourceAlignment);
+        boolean rtl = recycler.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        boolean motionEnabled = LyricMotionPolicy.fullMotion(runtimeLyricUiConfig.motionMode)
+                && !isAodLowFrameRateLyricMode()
+                && android.animation.ValueAnimator.areAnimatorsEnabled();
+        LyricWaitingDotsPolicy.DotFrameState dotState = LyricWaitingDotsPolicy.evaluateDots(
+                line.timeMillis,
+                line.endTimeMillis,
+                posMs,
+                motionEnabled,
+                isSecondaryPlaybackAdvancing(),
+                line.waitingDotsPreEntered);
+        int desiredCenter = computeActiveLyricsRecyclerDesiredCenter(recycler, adapterIdx);
+        float rowTop = recycler.getPaddingTop()
+                + LyricPositionPolicy.scrollerTopOffsetPx(
+                        runtimeAppearanceSettings.applePosition,
+                        adapterIdx,
+                        desiredCenter,
+                        recycler.getPaddingTop(),
+                        expandedH * 0.5f);
+        out.valid = true;
+        out.pivotX = LyricWaitingDotsPolicy.groupCenterX(
+                resolvedAlignment,
+                rtl,
+                recycler.getPaddingLeft(),
+                availW,
+                boundedSize);
+        out.centerY = rowTop + expandedH * 0.5f;
+        out.groupScale = dotState.groupScale;
+        System.arraycopy(
+                dotState.opacities, 0, out.opacities, 0, LyricWaitingDotsPolicy.DOT_COUNT);
+        return true;
+    }
+
+    private void invalidateLockscreenDotsRowOnRecycler(View recycler, int rowIndex) {
+        if (recycler == null) {
+            return;
+        }
+        WordLyricModel model = currentWordLyricModel;
+        WordLine line = (model != null && rowIndex >= 0) ? model.lineAt(rowIndex) : null;
+        if (line != null) {
+            int adapterIdx = model.adapterIndexOfLine(line);
+            View child = findChildForAdapterPos(recycler, adapterIdx);
+            TextView tv = OfficialLyricViewportSupport.findFirstTextView(child);
+            if (tv != null) {
+                tv.invalidate();
+                requestLyricAnimationFrame(tv);
+                return;
+            }
+        }
+        invalidateLyricsRecyclerDescendants(recycler);
+    }
+
+    private WordLine resolveActiveLockscreenIntroDotsLine(
+            WordLyricModel model,
+            View recycler,
+            long posMs,
+            boolean animatedDots) {
+        if (model == null || model.lines.isEmpty()) {
+            return null;
+        }
+        int anchorAdapterIndex = resolveAnchorIndexForDotsReconcile(recycler, model, posMs);
+        WordLine anchorLine = model.lineAtAdapterIndex(anchorAdapterIndex);
+        int anchorIndex = anchorLine == null ? -1 : model.indexOfLine(anchorLine);
+        if (anchorLine != null
+                && anchorLine.isWaitingDots
+                && OfficialLyricViewportSupport.resolveWaitingDotsTargetActive(
+                        anchorLine, anchorIndex, anchorIndex, posMs, anchorIndex, animatedDots)) {
+            return anchorLine;
+        }
+        WordLine activeDots = LyricWaitingDotsPolicy.activeWaitingDotsLine(model, posMs);
+        if (activeDots != null) {
+            int idx = model.indexOfLine(activeDots);
+            int focusedIdx = anchorIndex >= 0 ? anchorIndex : idx;
+            if (idx >= 0
+                    && OfficialLyricViewportSupport.resolveWaitingDotsTargetActive(
+                            activeDots, idx, focusedIdx, posMs, focusedIdx, animatedDots)) {
+                return activeDots;
+            }
+        }
+        return null;
+    }
+
+    private WordLine resolveSuppressedLockscreenWaitingDotsLine(WordLyricModel model) {
+        if (model == null || !lockscreenEntryTransition.isMorphingToIntroRow()) {
+            return null;
+        }
+        int targetRowIndex = lockscreenEntryTransition.morphTargetRowIndex();
+        return targetRowIndex >= 0 ? model.lineAt(targetRowIndex) : null;
+    }
+
+    private boolean captureVisibleLockscreenSlotDotsSnapshot(
+            WordLyricModel model,
+            long posMs,
+            LyricTrackEntryTransition.DotSnapshot out) {
+        out.clear();
+        if (model == null) {
+            return false;
+        }
+        WordLine activeDots = LyricWaitingDotsPolicy.activeWaitingDotsLine(model, posMs);
+        if (activeDots == null) {
+            return false;
+        }
+        int adapterIdx = model.adapterIndexOfLine(activeDots);
+        if (adapterIdx < 0) {
+            return false;
+        }
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler == null
+                    || !recycler.isAttachedToWindow()
+                    || recycler.getVisibility() != View.VISIBLE
+                    || recycler.getHeight() <= 0) {
+                continue;
+            }
+            View child = findChildForAdapterPos(recycler, adapterIdx);
+            if (child != null && resolveLockscreenRowWaitingDotsGeometry(
+                    recycler, child, activeDots, posMs, true, true, out)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean resolveLockscreenRowWaitingDotsGeometry(
+            View recycler,
+            View itemChild,
+            WordLine line,
+            long posMs,
+            boolean requireInViewport,
+            boolean requireVisibleOpacities,
+            LyricTrackEntryTransition.DotSnapshot out) {
+        if (out == null) {
+            return false;
+        }
+        out.clear();
+        if (recycler == null
+                || itemChild == null
+                || line == null
+                || !line.isWaitingDots
+                || itemChild.getWidth() <= 0
+                || itemChild.getHeight() <= 0) {
+            return false;
+        }
+        TextView textView = OfficialLyricViewportSupport.findFirstTextView(itemChild);
+        if (textView == null || textView.getWidth() <= 0 || textView.getHeight() <= 0) {
+            return false;
+        }
+        float offsetX = 0f;
+        float offsetY = 0f;
+        View cursor = textView;
+        int hops = 0;
+        while (cursor != null && cursor != recycler && hops++ < 6) {
+            offsetX += cursor.getLeft() + cursor.getTranslationX();
+            offsetY += cursor.getTop() + cursor.getTranslationY();
+            if (!(cursor.getParent() instanceof View)) {
+                return false;
+            }
+            cursor = (View) cursor.getParent();
+        }
+        if (cursor != recycler) {
+            return false;
+        }
+        if (requireInViewport) {
+            float topInRecycler = itemChild.getTop() + itemChild.getTranslationY();
+            float bottomInRecycler = itemChild.getBottom() + itemChild.getTranslationY();
+            if (bottomInRecycler <= 0f || topInRecycler >= recycler.getHeight()) {
+                return false;
+            }
+        }
+        int availW = Math.max(
+                1, textView.getWidth() - textView.getPaddingLeft() - textView.getPaddingRight());
+        int availH = Math.max(
+                1, textView.getHeight() - textView.getPaddingTop() - textView.getPaddingBottom());
+        float mainSize = OfficialLyricViewportSupport.sp(
+                recycler.getContext(),
+                LyricUiLayoutPolicy.mainTextSizeSp(runtimeLyricUiConfig, true));
+        float boundedSize = LyricWaitingDotsPolicy.boundedTextSize(mainSize, availW);
+        if (boundedSize <= 0f) {
+            return false;
+        }
+        int resolvedAlignment = LyricSecondaryLayoutPolicy.alignment(
+                resolveOfficialLyricAlignment(textView), line.sourceAlignment);
+        boolean rtl = textView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        boolean motionEnabled = LyricMotionPolicy.fullMotion(runtimeLyricUiConfig.motionMode)
+                && !isAodLowFrameRateLyricMode()
+                && android.animation.ValueAnimator.areAnimatorsEnabled();
+        LyricWaitingDotsPolicy.DotFrameState dotState = LyricWaitingDotsPolicy.evaluateDots(
+                line.timeMillis,
+                line.endTimeMillis,
+                posMs,
+                motionEnabled,
+                isSecondaryPlaybackAdvancing(),
+                line.waitingDotsPreEntered);
+        if (requireVisibleOpacities && !dotState.anyVisible) {
+            return false;
+        }
+        out.valid = true;
+        out.pivotX = LyricWaitingDotsPolicy.groupCenterX(
+                resolvedAlignment,
+                rtl,
+                offsetX + textView.getPaddingLeft(),
+                availW,
+                boundedSize);
+        out.centerY = offsetY + textView.getPaddingTop() + availH * 0.5f;
+        out.groupScale = dotState.groupScale;
+        System.arraycopy(
+                dotState.opacities, 0, out.opacities, 0, LyricWaitingDotsPolicy.DOT_COUNT);
+        return true;
+    }
+
+    private boolean sampleLockscreenEntryDotsForRecycler(
+            View recycler,
+            LyricTrackEntryTransition.DotsSample out) {
+        if (out == null) {
+            return false;
+        }
+        out.clear();
+        if (recycler == null
+                || !recycler.isAttachedToWindow()
+                || recycler.getVisibility() != View.VISIBLE
+                || recycler.getWidth() <= 0
+                || recycler.getHeight() <= 0) {
+            return false;
+        }
+        int padLeft = recycler.getPaddingLeft();
+        int padTop = recycler.getPaddingTop();
+        int contentW = Math.max(1, recycler.getWidth() - padLeft - recycler.getPaddingRight());
+        int contentH = Math.max(1, recycler.getHeight() - padTop - recycler.getPaddingBottom());
+        float centerX = padLeft + contentW * 0.5f;
+        float centerY = padTop + contentH * 0.5f;
+        // AOD and disabled animations only get one draw. The animated first frame has zero alpha.
+        if (!canAnimateLockscreenEntryDots()) {
+            if (!lockscreenEntryTransition.isLoading()) return false;
+            out.visible = true;
+            out.pivotX = centerX;
+            out.centerY = centerY;
+            out.groupScale = LyricTrackEntryTransition.LOADING_BASE_SCALE;
+            java.util.Arrays.fill(out.opacities, 0.42f);
+            return true;
+        }
+        float targetPivotX = centerX;
+        float targetCenterY = centerY;
+        float targetGroupScale = 1f;
+        for (int i = 0; i < lockscreenTargetDotOpacitiesScratch.length; i++) {
+            lockscreenTargetDotOpacitiesScratch[i] = 0f;
+        }
+        long nowMs = officialLyricTextRenderer.lyricAnimationTimeMillis();
+        if (lockscreenEntryTransition.isMorphingToIntroRow()) {
+            WordLyricModel model = currentWordLyricModel;
+            WordLine targetLine = model == null
+                    ? null
+                    : model.lineAt(lockscreenEntryTransition.morphTargetRowIndex());
+            long posMs = resolvePlaybackPositionForLockscreenEntryDots(model);
+            int targetAdapterIdx = (model != null && targetLine != null)
+                    ? model.adapterIndexOfLine(targetLine)
+                    : -1;
+            View targetChild = targetAdapterIdx < 0
+                    ? null
+                    : findChildForAdapterPos(recycler, targetAdapterIdx);
+            if (targetLine != null
+                    && targetChild != null
+                    && resolveLockscreenRowWaitingDotsGeometry(
+                            recycler,
+                            targetChild,
+                            targetLine,
+                            posMs,
+                            false,
+                            false,
+                            lockscreenTargetDotsScratch)) {
+                lockscreenMorphTargetMissingSinceMs = -1L;
+                copyDotSnapshot(lockscreenTargetDotsScratch, lockscreenMorphLastTarget);
+                lockscreenMorphHasCachedTarget = true;
+                targetPivotX = lockscreenTargetDotsScratch.pivotX;
+                targetCenterY = lockscreenTargetDotsScratch.centerY;
+                targetGroupScale = lockscreenTargetDotsScratch.groupScale;
+                System.arraycopy(
+                        lockscreenTargetDotsScratch.opacities,
+                        0,
+                        lockscreenTargetDotOpacitiesScratch,
+                        0,
+                        LyricWaitingDotsPolicy.DOT_COUNT);
+            } else {
+                if (lockscreenMorphTargetMissingSinceMs < 0L) {
+                    lockscreenMorphTargetMissingSinceMs = nowMs;
+                }
+                long missingMs = Math.max(0L, nowMs - lockscreenMorphTargetMissingSinceMs);
+                boolean abortMorph = OfficialLyricBlurPolicy.shouldAbortMissingMorphTarget(
+                        targetLine != null,
+                        posMs,
+                        targetLine == null ? 0L : targetLine.endTimeMillis,
+                        missingMs,
+                        OfficialLyricBlurPolicy.MORPH_TARGET_MISS_GRACE_MS);
+                boolean estimated = !abortMorph && (estimateLockscreenIntroDotsTargetGeometry(
+                        recycler, targetLine, targetAdapterIdx, posMs, lockscreenTargetDotsScratch)
+                        || (lockscreenMorphHasCachedTarget
+                                && copyValidSnapshot(lockscreenMorphLastTarget, lockscreenTargetDotsScratch)));
+                if (estimated) {
+                    targetPivotX = lockscreenTargetDotsScratch.pivotX;
+                    targetCenterY = lockscreenTargetDotsScratch.centerY;
+                    targetGroupScale = lockscreenTargetDotsScratch.groupScale;
+                    System.arraycopy(
+                            lockscreenTargetDotsScratch.opacities,
+                            0,
+                            lockscreenTargetDotOpacitiesScratch,
+                            0,
+                            LyricWaitingDotsPolicy.DOT_COUNT);
+                } else {
+                    lockscreenMorphTargetMissingSinceMs = -1L;
+                    lockscreenMorphHasCachedTarget = false;
+                    lockscreenEntryTransition.onLyricsArrived(
+                            -1, nowMs, canAnimateLockscreenEntryDots(), null);
+                }
+            }
+        }
+        boolean motionApple = LyricMotionPolicy.appleMotion(runtimeLyricUiConfig.motionMode);
+        return lockscreenEntryTransition.sampleDotsOverlay(
+                nowMs,
+                centerX,
+                centerY,
+                targetPivotX,
+                targetCenterY,
+                targetGroupScale,
+                lockscreenTargetDotOpacitiesScratch,
+                motionApple,
+                out);
+    }
+
+    private LockscreenEntryDotsDrawable ensureLockscreenEntryDotsOverlayOnMain(View recycler) {
+        LockscreenEntryDotsDrawable existing = lockscreenEntryDotsOverlays.get(recycler);
+        if (existing == null) {
+            existing = new LockscreenEntryDotsDrawable(recycler);
+            lockscreenEntryDotsOverlays.put(recycler, existing);
+            recycler.getOverlay().add(existing);
+        }
+        syncLockscreenEntryDotsOverlayBounds(recycler);
+        return existing;
+    }
+
+    private void syncLockscreenEntryDotsOverlayBounds(View recycler) {
+        if (recycler == null) {
+            return;
+        }
+        LockscreenEntryDotsDrawable overlay = lockscreenEntryDotsOverlays.get(recycler);
+        if (overlay != null) {
+            overlay.setBounds(0, 0, Math.max(0, recycler.getWidth()), Math.max(0, recycler.getHeight()));
+        }
+    }
+
+    private void removeLockscreenEntryDotsOverlayOnMain(View recycler) {
+        if (recycler == null) {
+            return;
+        }
+        LockscreenEntryDotsDrawable overlay = lockscreenEntryDotsOverlays.remove(recycler);
+        if (overlay != null) {
+            recycler.getOverlay().remove(overlay);
+            recycler.invalidate();
+        }
+    }
+
+    private void removeAllLockscreenEntryDotsOverlaysOnMain() {
+        if (lockscreenEntryDotsOverlays.isEmpty()) {
+            return;
+        }
+        ArrayList<View> targets = new ArrayList<>(lockscreenEntryDotsOverlays.keySet());
+        for (View recycler : targets) {
+            removeLockscreenEntryDotsOverlayOnMain(recycler);
+        }
+        lockscreenEntryDotsOverlays.clear();
+    }
+
+    private void syncAndTickLockscreenEntryDotsOverlaysOnMain() {
+        tickLockscreenEntryDotsOverlays();
+    }
+
+    private void scheduleLockscreenEntryDotsTick() {
+        if (lockscreenEntryDotsTickPosted || !canAnimateLockscreenEntryDots()) {
+            return;
+        }
+        if (!lockscreenEntryTransition.isLoadingOrActive() && pendingEntryDotsHandoffModel == null) {
+            return;
+        }
+        lockscreenEntryDotsTickPosted = true;
+        lyricFrameScheduler.post(lockscreenEntryDotsTickRunnable);
+    }
+
+    private void cancelLockscreenEntryDotsTick() {
+        if (lockscreenEntryDotsTickPosted) {
+            lockscreenEntryDotsTickPosted = false;
+            lyricFrameScheduler.cancel(lockscreenEntryDotsTickRunnable);
+        }
+        if (lockscreenEntryDotsHiddenRetryRunnable != null) {
+            mainHandler.removeCallbacks(lockscreenEntryDotsHiddenRetryRunnable);
+            lockscreenEntryDotsHiddenRetryRunnable = null;
+        }
+        lockscreenEntryDotsHiddenRetryCount = 0;
+    }
+
+    private void tickLockscreenEntryDotsOverlays() {
+        lockscreenEntryDotsTickPosted = false;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::tickLockscreenEntryDotsOverlays);
+            return;
+        }
+        if (!canAnimateLockscreenEntryDots() && !lockscreenEntryTransition.isLoading()) {
+            lockscreenEntryTransition.reset();
+        }
+        WordLyricModel pendingModel = pendingEntryDotsHandoffModel;
+        if (pendingModel != null && pendingModel == currentWordLyricModel) {
+            tryConsumePendingLockscreenEntryDotsHandoffAcrossRecyclers(pendingModel);
+        }
+        boolean nowMorphing = lockscreenEntryTransition.isMorphingToIntroRow();
+        int nowMorphRow = nowMorphing ? lockscreenEntryTransition.morphTargetRowIndex() : -1;
+        if (wasLockscreenDotsMorphing
+                && (!nowMorphing || nowMorphRow != lastSuppressedDotsRowIndex)) {
+            for (View recycler : snapshotLyricsRecyclerViews()) {
+                invalidateLockscreenDotsRowOnRecycler(recycler, lastSuppressedDotsRowIndex);
+            }
+            lockscreenMorphHasLastDrawnSample = false;
+        }
+        wasLockscreenDotsMorphing = nowMorphing;
+        lastSuppressedDotsRowIndex = nowMorphRow;
+        if (!lockscreenEntryTransition.isLoadingOrActive() && pendingEntryDotsHandoffModel == null) {
+            removeAllLockscreenEntryDotsOverlaysOnMain();
+            cancelLockscreenEntryDotsTick();
+            return;
+        }
+        ArrayList<View> recyclers = snapshotLyricsRecyclerViews();
+        View standalone = standaloneImmersiveRecyclerRef.get();
+        if (recyclers.isEmpty()
+                && standalone != null
+                && standalone.isAttachedToWindow()
+                && ZhiBridgeRuntime.active()) {
+            recyclers.add(standalone);
+        }
+        for (View recycler : recyclers) {
+            if (recycler != null && recycler.isAttachedToWindow() && recycler.isShown()) {
+                LockscreenEntryDotsDrawable drawable = ensureLockscreenEntryDotsOverlayOnMain(recycler);
+                drawable.invalidateSelf();
+                recycler.invalidate();
+            } else if (recycler != null) {
+                removeLockscreenEntryDotsOverlayOnMain(recycler);
+            }
+        }
+        if (!lockscreenEntryDotsOverlays.isEmpty()) {
+            ArrayList<View> tracked = new ArrayList<>(lockscreenEntryDotsOverlays.keySet());
+            for (View trackedRecycler : tracked) {
+                if (trackedRecycler == null
+                        || !trackedRecycler.isAttachedToWindow()
+                        || !trackedRecycler.isShown()) {
+                    removeLockscreenEntryDotsOverlayOnMain(trackedRecycler);
+                }
+            }
+        }
+        if (!lockscreenEntryDotsOverlays.isEmpty()) {
+            lockscreenEntryDotsHiddenRetryCount = 0;
+            if (lockscreenEntryDotsHiddenRetryRunnable != null) {
+                mainHandler.removeCallbacks(lockscreenEntryDotsHiddenRetryRunnable);
+                lockscreenEntryDotsHiddenRetryRunnable = null;
+            }
+            scheduleLockscreenEntryDotsTick();
+        } else if ((lockscreenEntryTransition.isLoadingOrActive() || pendingEntryDotsHandoffModel != null)
+                && hasAttachedLyricsRecyclerView()
+                && systemUiLyricModeKeepAwakeActive
+                && lockscreenEntryDotsHiddenRetryCount < 20) {
+            lockscreenEntryDotsHiddenRetryCount++;
+            if (lockscreenEntryDotsHiddenRetryRunnable == null) {
+                lockscreenEntryDotsHiddenRetryRunnable = this::tickLockscreenEntryDotsOverlays;
+            } else {
+                mainHandler.removeCallbacks(lockscreenEntryDotsHiddenRetryRunnable);
+            }
+            mainHandler.postDelayed(lockscreenEntryDotsHiddenRetryRunnable, 100L);
+        }
+    }
+
+    private final class LockscreenEntryDotsDrawable extends Drawable {
+        private final WeakReference<View> recyclerRef;
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        LockscreenEntryDotsDrawable(View recycler) {
+            this.recyclerRef = new WeakReference<>(recycler);
+            this.dotPaint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            View recycler = recyclerRef.get();
+            if (recycler == null
+                    || !recycler.isAttachedToWindow()
+                    || recycler.getVisibility() != View.VISIBLE
+                    || recycler.getWidth() <= 0
+                    || recycler.getHeight() <= 0) {
+                return;
+            }
+            boolean wasMorphing = lockscreenEntryTransition.isMorphingToIntroRow();
+            int prevMorphRow = lockscreenEntryTransition.morphTargetRowIndex();
+            boolean sampledVisible = sampleLockscreenEntryDotsForRecycler(
+                    recycler, lockscreenEntryDotsSampleScratch)
+                    && lockscreenEntryDotsSampleScratch.visible;
+            if (sampledVisible && wasMorphing && lockscreenEntryTransition.isMorphingToIntroRow()) {
+                copyDotsSample(lockscreenEntryDotsSampleScratch, lockscreenMorphLastDrawnSample);
+                lockscreenMorphHasLastDrawnSample = true;
+            } else if (!sampledVisible && wasMorphing && !lockscreenEntryTransition.isMorphingToIntroRow()) {
+                mainHandler.post(() -> {
+                    invalidateLockscreenDotsRowOnRecycler(recycler, prevMorphRow);
+                    tickLockscreenEntryDotsOverlays();
+                });
+                if (lockscreenMorphHasLastDrawnSample && lockscreenMorphLastDrawnSample.visible) {
+                    copyDotsSample(lockscreenMorphLastDrawnSample, lockscreenEntryDotsSampleScratch);
+                    lockscreenMorphHasLastDrawnSample = false;
+                    sampledVisible = true;
+                }
+            }
+            if (!sampledVisible) {
+                return;
+            }
+            float availWidth = Math.max(
+                    1f,
+                    recycler.getWidth() - recycler.getPaddingLeft() - recycler.getPaddingRight());
+            float mainSize = OfficialLyricViewportSupport.sp(
+                    recycler.getContext(),
+                    LyricUiLayoutPolicy.mainTextSizeSp(runtimeLyricUiConfig, true));
+            float boundedSize = LyricWaitingDotsPolicy.boundedTextSize(mainSize, availWidth);
+            if (boundedSize <= 0f) {
+                return;
+            }
+            float radius = boundedSize * (LyricWaitingDotsPolicy.DOT_DIAMETER_EM * 0.5f);
+            float pitch = boundedSize * LyricWaitingDotsPolicy.DOT_PITCH_EM;
+            sampleLockscreenColorCrossfadeIfRunning();
+            int activeRgb = officialLyricTextRenderer.activeDotColorArgb() & 0x00FFFFFF;
+            int activeAlphaByte = LyricVisualAlphaPolicy.activeAlpha(runtimeLyricUiConfig);
+            boolean rtl = recycler.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            int save = canvas.save();
+            try {
+                canvas.scale(
+                        lockscreenEntryDotsSampleScratch.groupScale,
+                        lockscreenEntryDotsSampleScratch.groupScale,
+                        lockscreenEntryDotsSampleScratch.pivotX,
+                        lockscreenEntryDotsSampleScratch.centerY);
+                for (int i = 0; i < LyricWaitingDotsPolicy.DOT_COUNT; i++) {
+                    float opacity = Math.max(
+                            0f, Math.min(1f, lockscreenEntryDotsSampleScratch.opacities[i]));
+                    if (opacity <= 0.002f) {
+                        continue;
+                    }
+                    int visualOrder = rtl ? (LyricWaitingDotsPolicy.DOT_COUNT - 1 - i) : i;
+                    float cx = lockscreenEntryDotsSampleScratch.pivotX
+                            + (visualOrder - (LyricWaitingDotsPolicy.DOT_COUNT - 1) * 0.5f) * pitch;
+                    int alpha = Math.max(0, Math.min(255, Math.round(activeAlphaByte * opacity)));
+                    if (alpha <= 0) {
+                        continue;
+                    }
+                    dotPaint.setColor((alpha << 24) | activeRgb);
+                    canvas.drawCircle(cx, lockscreenEntryDotsSampleScratch.centerY, radius, dotPaint);
+                }
+            } finally {
+                canvas.restoreToCount(save);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            dotPaint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            dotPaint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @Deprecated
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
     private boolean retainLyricModeForTransientSurfaceMiss(String reason) {
@@ -5018,7 +6364,8 @@ public final class LockscreenLyricsModule extends XposedModule {
         boolean retain = LockscreenIntegrationPolicy
                 .shouldRetainLyricModeForTransientSurfaceMiss(
                         systemUiLyricModeKeepAwakeActive,
-                        currentWordLyricModel != null,
+                        currentWordLyricModel != null || lockscreenTrackLoadingPolicy.isLoading()
+                                || pendingEntryDotsHandoffModel != null,
                         lyricSurfaceReactivationPending,
                         elapsedSinceSurfaceSignal,
                         LYRIC_SURFACE_PROVISIONAL_DRAW_GRACE_MS);
@@ -5049,7 +6396,11 @@ public final class LockscreenLyricsModule extends XposedModule {
     @SuppressLint("WrongConstant")
     private Object onSystemUiLoadLyricInBg(XposedInterface.Chain chain) throws Throwable {
         String zhiPackage=findPlayerPackageInArgs(chain.getArgs());
-        if(!ZhiBridgeRuntime.enabledFor(zhiPackage)) return chain.proceed();
+        if (!ZhiBridgeRuntime.enabledFor(zhiPackage)
+                || (!TextUtils.isEmpty(ZhiBridgeRuntime.currentPackage())
+                && !ZhiBridgeRuntime.isCurrentPlayerPackage(zhiPackage))) {
+            return chain.proceed();
+        }
         long loadEpoch = systemUiLyricPublicationGate.beginLoad();
         rememberOplusMediaDataManager(chain.getThisObject());
         Object[] normalizedArgs = null;
@@ -5095,30 +6446,21 @@ public final class LockscreenLyricsModule extends XposedModule {
                         LyricInfoContract.parseLyricInfo(lyricInfo);
                 LyricInfoContract.Payload parsedOriginalPayload =
                         originalPayload == null ? null : originalPayload.payload;
-                boolean liveLyricInTitle = LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                        parsedOriginalPayload != null
-                                ? parsedOriginalPayload
-                                : currentLyricProviderPayload,
+                // The identity this metadata stands for: its own title/artist, or the track whose
+                // lyric line the player has put into the title.
+                SystemUiLiveLyricIdentity.Resolution identity = systemUiMediaIdentity.resolveLoad(
+                        metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID),
+                        metadata.getLong(MediaMetadata.METADATA_KEY_DURATION),
+                        boundLyricPayloadForMatching(),
+                        parsedOriginalPayload,
                         lastSystemUiSongName,
                         lastSystemUiArtistName,
                         title,
                         artist);
-                String cleanupTitle = liveLyricInTitle
-                        ? firstNonEmpty(
-                                parsedOriginalPayload == null ? "" : parsedOriginalPayload.songName,
-                                lastSystemUiSongName,
-                                title)
-                        : title;
-                String cleanupArtist = liveLyricInTitle
-                        ? firstNonEmpty(
-                                parsedOriginalPayload == null ? "" : parsedOriginalPayload.artist,
-                                lastSystemUiArtistName,
-                                artist)
-                        : artist;
                 LyricInfoContract.NormalizedPayload normalizedPayload = applyModuleContentCleanup(
                         originalPayload,
-                        cleanupTitle,
-                        cleanupArtist,
+                        identity.title,
+                        identity.artist,
                         false);
                 LyricInfoContract.Payload cleanedPayload =
                         normalizedPayload == null ? null : normalizedPayload.payload;
@@ -5143,8 +6485,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                                 buildMetadataWithLyricInfoPreservingArtwork(
                                         metadata,
                                         normalizedPayload.lyricInfo,
-                                        cleanupTitle,
-                                        cleanupArtist);
+                                        title,
+                                        artist);
                         ZhiBridgeRuntime.trackClone(metadata, normalizedMetadata);
                         normalizedArgs = chain.getArgs().toArray(new Object[0]);
                         normalizedArgs[1] = normalizedMetadata;
@@ -5152,15 +6494,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                     }
                     String stableSongName;
                     String stableArtistName;
-                    if (liveLyricInTitle) {
-                        stableSongName = firstNonEmpty(
-                                payload == null ? "" : payload.songName,
-                                lastSystemUiSongName,
-                                title);
-                        stableArtistName = firstNonEmpty(
-                                payload == null ? "" : payload.artist,
-                                lastSystemUiArtistName,
-                                artist);
+                    if (identity.basis != LyricInfoTrackMatcher.LiveLyricIdentity.NONE) {
+                        stableSongName = identity.title;
+                        stableArtistName = identity.artist;
                     } else {
                         stableSongName = !LockscreenEmptyTitleFallbackPolicy.isBlankTitle(title)
                                 ? title
@@ -5201,6 +6537,19 @@ public final class LockscreenLyricsModule extends XposedModule {
                                     packageName,
                                     stableSongName,
                                     stableArtistName);
+                            // Serialize acceptance with the next missing-payload callback. An
+                            // earlier song must never cancel the next song's timeout.
+                            boolean wasLoading = lockscreenTrackLoadingPolicy.onRealLyricsAccepted(packageName);
+                            if (wasLoading) {
+                                cancelLockscreenTrackLoadingTimeout();
+                                LockscreenLyricCard card = lockscreenLyricCard;
+                                if (card != null) {
+                                    card.finish(packageName, currentLyricObservedTrackKey, payload.lyric);
+                                }
+                                if (currentWordLyricModel == null) {
+                                    completeLockscreenLoadingDotsWithoutWordModelOnMain();
+                                }
+                            }
                         }
                     }
                     if (committed) {
@@ -5214,17 +6563,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                         if (systemUiLyricPublicationGate.canCommit(loadEpoch)) {
                             String stableSongName;
                             String stableArtistName;
-                            if (liveLyricInTitle) {
-                                stableSongName = firstNonEmpty(
-                                        lastSystemUiSongName,
-                                        currentLyricProviderPayload == null
-                                                ? ""
-                                                : currentLyricProviderPayload.songName);
-                                stableArtistName = firstNonEmpty(
-                                        lastSystemUiArtistName,
-                                        currentLyricProviderPayload == null
-                                                ? ""
-                                                : currentLyricProviderPayload.artist);
+                            if (identity.basis != LyricInfoTrackMatcher.LiveLyricIdentity.NONE) {
+                                stableSongName = identity.title;
+                                stableArtistName = identity.artist;
                             } else {
                                 stableSongName = !LockscreenEmptyTitleFallbackPolicy.isBlankTitle(title)
                                         ? title
@@ -5254,7 +6595,17 @@ public final class LockscreenLyricsModule extends XposedModule {
                                     packageName,
                                     stableSongName,
                                     stableArtistName);
-                            clearCurrentLyricProvider(stableSongName, stableArtistName);
+                            boolean visible = ZhiBridgeRuntime.isCurrentPlayerPackage(packageName)
+                                    && systemUiLyricModeKeepAwakeActive;
+                            if (!visible || !shouldRetainLyricModelDuringTransientLyricInfoMiss(
+                                    stableSongName, stableArtistName)) {
+                                if (visible && !lockscreenTrackLoadingPolicy.isLoadingForPackage(packageName)) {
+                                    beginLockscreenTrackWait(packageName,
+                                            buildTrackKey(stableSongName, stableArtistName),
+                                            currentWordLyricModel, estimatePlaybackPositionMillis());
+                                }
+                                clearCurrentLyricProvider(stableSongName, stableArtistName, visible);
+                            }
                         }
                     }
                     if (isModuleManagedPlayerPackage(packageName)) {
@@ -5369,32 +6720,56 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
+    private LyricInfoContract.Payload boundLyricPayloadForMatching() {
+        LyricInfoContract.Payload original = currentLyricOriginalPayload;
+        return original != null ? original : currentLyricProviderPayload;
+    }
+
     private void acceptCurrentLyricProvider(
             XposedInterface.Chain chain,
             LyricInfoContract.Payload payload,
+            LyricInfoContract.Payload originalPayload,
             String observedPackage,
             String observedTitle,
             String observedArtist) {
         LyricInfoContract.Payload previousPayload = currentLyricProviderPayload;
         String nextClockTrackKey = payloadTrackKey(payload);
-        boolean nativeClockTrackChanged = LockscreenIntegrationPolicy
-                .shouldResetNativePlaybackClock(
-                        isNativeV5Payload(payload),
-                        playbackClockTrackKey,
-                        nextClockTrackKey);
-        if (nativeClockTrackChanged || isLyricPayloadTrackChanged(previousPayload, payload)) {
-            resetSystemUiPlaybackPositionForLyricTrackChange(payload);
+        boolean shouldResetForTrackChange;
+        long resetNow = 0L;
+        synchronized (playbackClockLock) {
+            boolean nativeClockTrackChanged = LockscreenIntegrationPolicy
+                    .shouldResetNativePlaybackClock(
+                            isNativeV5Payload(payload),
+                            playbackClockTrackKey,
+                            nextClockTrackKey)
+                    && !LockscreenIntegrationPolicy.isPayloadForAlreadyObservedTrack(
+                            lastSystemUiSongName, lastSystemUiArtistName,
+                            observedTitle, observedArtist);
+            shouldResetForTrackChange = nativeClockTrackChanged
+                    || isLyricPayloadTrackChanged(previousPayload, payload);
+            if (shouldResetForTrackChange) {
+                resetNow = SystemClock.elapsedRealtime();
+                resetPlaybackClockForTrackChangeLocked(resetNow);
+            }
+            if (isNativeV5Payload(payload) && !TextUtils.isEmpty(nextClockTrackKey)) {
+                playbackClockTrackKey = nextClockTrackKey;
+            }
+        }
+        if (shouldResetForTrackChange) {
+            resetSystemUiLyricStateAfterClockReset(
+                    payload == null ? "" : payload.songName,
+                    payload == null ? "" : payload.artist,
+                    "payload track change",
+                    resetNow);
         }
         currentLyricProviderPayload = payload;
+        currentLyricOriginalPayload = originalPayload != null ? originalPayload : payload;
         if (payload.snapshotPositionMillis >= 0L) {
             info(BridgeDebugArea.LYRIC, BridgeEvents.DETAIL,
                     "Snapshot accepted; current=" + payload.snapshotPositionMillis / 1000L);
         }
         currentLyricObservedTrackKey = buildTrackKey(observedTitle, observedArtist);
         trackRevealPolicy.observe(currentLyricObservedTrackKey);
-        if (isNativeV5Payload(payload) && !TextUtils.isEmpty(nextClockTrackKey)) {
-            playbackClockTrackKey = nextClockTrackKey;
-        }
         String packageName = !TextUtils.isEmpty(observedPackage)
                 ? observedPackage
                 : chain == null ? "" : findPlayerPackageInArgs(chain.getArgs());
@@ -5403,6 +6778,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             scheduleSystemUiPlaybackControllerDiscovery(packageName);
         } else if (isLyricPayloadTrackChanged(previousPayload, payload)) {
             currentLyricProviderPackage = "";
+            syncEffectiveAlignmentForCurrentPlayer();
         }
         requestSecondaryLyricLayoutRefresh();
     }
@@ -5523,6 +6899,19 @@ public final class LockscreenLyricsModule extends XposedModule {
         aodLowFrameRateLyricMode = enabled;
         officialLyricTextRenderer.setAodLowFrameRateMode(enabled);
         refreshLockscreenBackdropContrast(!enabled);
+        if (enabled) {
+            cancelLockscreenEntryDotsTick();
+            if (!isDeviceInteractiveAndNotDozing(currentApplicationContext())) {
+                immersiveControlsController.onAodChanged(true);
+                notificationCapsuleController.onAodChanged(true);
+            }
+        } else {
+            immersiveControlsController.onAodChanged(false);
+            notificationCapsuleController.onAodChanged(false);
+        }
+        if (lockscreenEntryTransition.isLoadingOrActive() || pendingEntryDotsHandoffModel != null) {
+            runOnMainThread(this::syncAndTickLockscreenEntryDotsOverlaysOnMain);
+        }
     }
 
     private void reconcileWaitingDotsOnScreenStateChange(boolean enterAod) {
@@ -5601,7 +6990,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         if (needsAlign) {
             stopLyricsRecyclerScroll(recycler);
-            resetAppleLyricCascade(recycler);
+            OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recycler);
             syncNativeLyricsAnchor(recycler, anchorIndex);
             scrollLyricsRecyclerToPositionWithOffset(recycler, anchorIndex, topOffset);
         }
@@ -5622,42 +7011,39 @@ public final class LockscreenLyricsModule extends XposedModule {
                 && !previousKey.equals(nextKey);
     }
 
-    private void resetSystemUiPlaybackPositionForLyricTrackChange(
-            LyricInfoContract.Payload payload) {
-        resetSystemUiPlaybackPositionForTrackChange(
-                payload == null ? "" : payload.songName,
-                payload == null ? "" : payload.artist,
-                "payload track change");
-    }
-
-    private void resetSystemUiPlaybackPositionForTrackChange(
-            String title,
-            String artist,
-            String reason) {
+    private void resetPlaybackClockForTrackChangeLocked(long now) {
         // A no-lyric intermediate track has no payload that could advance the native
         // session generation. Invalidate the previous payload binding here so returning
         // to the same cached song starts a fresh visual clock instead of inheriting the
         // intermediate track's elapsed offset.
         playbackClockTrackKey = "";
-        cancelActiveScrubAndResetMotion();
         clearSeedlingActiveLyricHint();
-        clearActiveRendererTargets();
-        activeRendererWordLine = null;
-        activeLyricLine = "";
-        activeLyricLineTimeMs = -1L;
-        long now = SystemClock.elapsedRealtime();
         lastComputedPositionMs = 0L;
         lastComputedPositionElapsedMs = lastPlaybackIsPlaying
                 ? now
                 : -1L;
+        clockSlewMs = 0L;
+        clockAnchorSynthetic = true;
+        lyricTrackPositionResetGuardStartedAtElapsedMs = now;
+        lyricTrackPositionResetGuardUntilElapsedMs =
+                now + SYSTEMUI_TRACK_RESET_POSITION_GUARD_MS;
+    }
+
+    private void resetSystemUiLyricStateAfterClockReset(
+            String title,
+            String artist,
+            String reason,
+            long now) {
+        cancelActiveScrubAndResetMotion();
+        clearActiveRendererTargets();
+        activeRendererWordLine = null;
+        activeLyricLine = "";
+        activeLyricLineTimeMs = -1L;
         lastLyricsRecyclerIndex = 0;
         resetAdaptiveLineTimedRecyclerFollow();
         lastPrimedLyricsRecyclerView = new WeakReference<>(null);
         lastPrimedLyricsRecyclerIndex = -1;
-        lyricTrackPositionResetGuardStartedAtElapsedMs = now;
         lastOfficialLyricIndexObservedAtElapsedMs = -1L;
-        lyricTrackPositionResetGuardUntilElapsedMs =
-                now + SYSTEMUI_TRACK_RESET_POSITION_GUARD_MS;
         if (now - lastLyricTrackPositionResetLogAt >= 1_500L) {
             lastLyricTrackPositionResetLogAt = now;
             info(BridgeDebugArea.MEDIA, BridgeEvents.SESSION_REDUCED,
@@ -5667,15 +7053,29 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
-    private void extendLyricTrackPositionResetGuard() {
-        long now = SystemClock.elapsedRealtime();
-        if (lyricTrackPositionResetGuardStartedAtElapsedMs < 0L
-                || now > lyricTrackPositionResetGuardUntilElapsedMs) {
-            lyricTrackPositionResetGuardStartedAtElapsedMs = now;
+    private void resetSystemUiPlaybackPositionForTrackChange(
+            String title,
+            String artist,
+            String reason) {
+        long now;
+        synchronized (playbackClockLock) {
+            now = SystemClock.elapsedRealtime();
+            resetPlaybackClockForTrackChangeLocked(now);
         }
-        lyricTrackPositionResetGuardUntilElapsedMs = Math.max(
-                lyricTrackPositionResetGuardUntilElapsedMs,
-                now + SYSTEMUI_TRACK_RESET_POSITION_GUARD_MS);
+        resetSystemUiLyricStateAfterClockReset(title, artist, reason, now);
+    }
+
+    private void extendLyricTrackPositionResetGuard() {
+        synchronized (playbackClockLock) {
+            long now = SystemClock.elapsedRealtime();
+            if (lyricTrackPositionResetGuardStartedAtElapsedMs < 0L
+                    || now > lyricTrackPositionResetGuardUntilElapsedMs) {
+                lyricTrackPositionResetGuardStartedAtElapsedMs = now;
+            }
+            lyricTrackPositionResetGuardUntilElapsedMs = Math.max(
+                    lyricTrackPositionResetGuardUntilElapsedMs,
+                    now + SYSTEMUI_TRACK_RESET_POSITION_GUARD_MS);
+        }
     }
 
     private static String findPlayerPackageInArgs(List<Object> args) {
@@ -5717,7 +7117,8 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         currentLyricProviderPackage = packageName;
         lastSystemUiPackageSupported = true;
-        applyTranslationPreferenceForPackage(packageName);
+        mainHandler.post(this::refreshTranslationActionViewVisibility);
+        syncEffectiveAlignmentForCurrentPlayer();
         info(BridgeDebugArea.LYRIC, BridgeEvents.DETAIL, "Accepted " + moduleManagedPlayerKind(packageName)
                 + " lyricInfo provider " + packageName + " from " + source);
     }
@@ -5765,10 +7166,13 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void clearCurrentLyricProvider() {
-        clearCurrentLyricProvider("", "");
+        clearCurrentLyricProvider("", "", false);
     }
 
-    private void clearCurrentLyricProvider(String title, String artist) {
+    private void clearCurrentLyricProvider(String title, String artist, boolean preserveLyricSurface) {
+        if (TextUtils.isEmpty(title)) {
+            systemUiMediaIdentity.clear();
+        }
         if (ZhiBridgeRuntime.hasPendingLyricHandoff()) {
             if (!TextUtils.isEmpty(title) && currentLyricProviderPayload != null
                     && !payloadMatchesTrack(currentLyricProviderPayload, title, artist)) {
@@ -5796,15 +7200,18 @@ public final class LockscreenLyricsModule extends XposedModule {
             clearSystemUiLyricModelForTrackChange(title, artist);
             currentLyricProviderPackage = "";
             lastSystemUiPackageSupported = false;
+            syncEffectiveAlignmentForCurrentPlayer();
             return;
         }
         if (currentWordLyricModel != null && hasAttachedLyricsRecyclerView()) {
             beginOfficialLyricTrackHandoff("lyricInfo temporarily unavailable");
         }
         currentLyricProviderPayload = null;
+        currentLyricOriginalPayload = null;
         currentLyricObservedTrackKey = "";
         currentLyricProviderPackage = "";
         lastSystemUiPackageSupported = false;
+        syncEffectiveAlignmentForCurrentPlayer();
         systemUiHasOfficialLyric = false;
         cancelBrightLyricGeometryCommit();
         currentWordLyricModel = null;
@@ -5816,19 +7223,24 @@ public final class LockscreenLyricsModule extends XposedModule {
         currentCleanupSnapshotTitle = "";
         currentCleanupSnapshotArtist = "";
         clearSeedlingActiveLyricHint();
-        deactivateSystemUiLyricModeAfterSurfaceHidden();
+        if (!preserveLyricSurface) deactivateSystemUiLyricModeAfterSurfaceHidden();
         mainHandler.post(this::clearSystemUiPlaybackControllerBindingIfDisabled);
         mainHandler.post(this::refreshTranslationActionViewVisibility);
         updateScreenTimeoutWakeLock(currentApplicationContext());
     }
 
     private void clearPendingLyricRenderState() {
-        ZhiBridgeRuntime.beginLyricHandoff("");
+        WordLyricModel outgoingModel = currentWordLyricModel;
+        long outgoingPosMs = estimatePlaybackPositionMillis();
+        recordPendingTrackSwitchDotOrigin(outgoingModel, outgoingPosMs);
+        ZhiBridgeRuntime.beginLyricHandoff(lockscreenTrackLoadingPolicy.activeTrackKey());
         systemUiLyricPublicationGate.invalidate();
+        systemUiLyricParseFailedForCurrentPayload = false;
         if (currentWordLyricModel != null || !pendingCustomLyricTakeoverFade) {
             beginOfficialLyricTrackHandoff("provider lyrics pending");
         }
         currentLyricProviderPayload = null;
+        currentLyricOriginalPayload = null;
         currentLyricObservedTrackKey = "";
         systemUiHasOfficialLyric = false;
         cancelBrightLyricGeometryCommit();
@@ -5840,6 +7252,10 @@ public final class LockscreenLyricsModule extends XposedModule {
         clearActiveRendererTargets();
         activeRendererWordLine = null;
         officialLyricTextRenderer.clearGlowCache();
+        if (lockscreenTrackLoadingPolicy.isLoading()) {
+            enterLockscreenLoadingDotsFromLoad(
+                    lockscreenTrackLoadingPolicy.activeTrackKey(), outgoingModel, outgoingPosMs);
+        }
         // Keep the native session clock and cover bound while the provider catches up.
         mainHandler.post(this::refreshTranslationActionViewVisibility);
     }
@@ -5867,6 +7283,58 @@ public final class LockscreenLyricsModule extends XposedModule {
         return result;
     }
 
+    private void installLockscreenLyricCard(ClassLoader loader) {
+        try {
+            LockscreenLyricCard card = new LockscreenLyricCard(loader, this::resolveLockscreenCardLyrics);
+            hook(card.send)
+                    .setId("oplus-lockscreen-lyric-card")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object arg = chain.getArg(1);
+                        StatusBarNotification original = arg instanceof StatusBarNotification
+                                ? (StatusBarNotification) arg : null;
+                        StatusBarNotification next;
+                        try {
+                            next = card.prepare(chain.getThisObject(), chain.getArg(0), original);
+                        } catch (RuntimeException e) {
+                            error("Failed to prepare lockscreen lyric card", e);
+                            next = original;
+                        }
+                        if (next == original) return chain.proceed();
+                        return chain.proceed(new Object[]{chain.getArg(0), next});
+                    });
+            lockscreenLyricCard = card;
+            infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED,
+                    "Hooked lockscreen lyric card delivery");
+        } catch (Throwable t) {
+            error("Lockscreen lyric card delivery unavailable", t);
+        }
+    }
+
+    private String resolveLockscreenCardLyrics(
+            String pkg, String title, String artist, String lyrics, boolean supported) {
+        if (!systemUiLyricModeKeepAwakeActive || !ZhiBridgeRuntime.active()) return null;
+        LockscreenTrackLoadingPolicy policy = lockscreenTrackLoadingPolicy;
+        LyricInfoContract.Payload bound = currentLyricProviderPayload;
+        boolean knownTitle = !TrackIdentity.isBlankDisplayText(title);
+        boolean matches = bound != null && pkg.equals(currentLyricProviderPackage)
+                && (!knownTitle || buildTrackKey(title, artist).equals(currentLyricObservedTrackKey)
+                || payloadMatchesTrack(bound, title, artist)
+                || systemUiMediaIdentity.isSeedlingLiveLyric(bound, lastSystemUiSongName,
+                        lastSystemUiArtistName, title, artist));
+        // The first blank card can beat both the player callback and the native loader.
+        String display = matches ? bound.lyric : null;
+        if (!matches && knownTitle && !policy.isLoadingForPackage(pkg)
+                && (LockscreenTrackLoadingPolicy.isMissing(lyrics) || !supported)) {
+            String key = buildTrackKey(title, artist);
+            display = ZhiBridgeRuntime.currentTrackLyrics(pkg, key);
+            if (display == null) {
+                beginLockscreenTrackWait(pkg, key, currentWordLyricModel, estimatePlaybackPositionMillis());
+            }
+        }
+        return policy.cardLyrics(pkg, systemUiLyricModeKeepAwakeActive, lyrics, supported, display);
+    }
+
     private boolean readSeedlingMediaBundle(Bundle mediaData) {
         String packageName = mediaData.getString("packageName", "");
         if (isLxPlayerPackage(packageName)) {
@@ -5874,12 +7342,19 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         String songName = charSequenceToString(mediaData.getCharSequence("songName"));
         String artistName = charSequenceToString(mediaData.getCharSequence("artist"));
+        boolean hasSystemUiTrackTitle = !TrackIdentity.isBlankDisplayText(songName);
+        boolean liveLyricInTitleUpdate = hasSystemUiTrackTitle
+                && systemUiMediaIdentity.isSeedlingLiveLyric(
+                        boundLyricPayloadForMatching(),
+                        lastSystemUiSongName,
+                        lastSystemUiArtistName,
+                        songName,
+                        artistName);
         if (!isCurrentLyricProviderPackage(packageName)
                 && !tryBindCurrentLyricProvider(packageName, songName, artistName)) {
             return false;
         }
 
-        boolean hasSystemUiTrackTitle = !TrackIdentity.isBlankDisplayText(songName);
         int state = mediaData.getInt("state", -1);
         long storedPosition = mediaData.getLong("position", -1L);
         long lastPositionUpdateTime =
@@ -5890,13 +7365,6 @@ public final class LockscreenLyricsModule extends XposedModule {
                 storedPosition,
                 lastPositionUpdateTime,
                 speed);
-        boolean liveLyricInTitleUpdate = hasSystemUiTrackTitle
-                && LyricInfoTrackMatcher.isLiveLyricInTitleMutation(
-                        currentLyricProviderPayload,
-                        lastSystemUiSongName,
-                        lastSystemUiArtistName,
-                        songName,
-                        artistName);
         String previousTrackKey = buildTrackKey(
                 lastSystemUiSongName,
                 lastSystemUiArtistName);
@@ -5909,6 +7377,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             lastSystemUiTrackIdentityChangedAtElapsedMs = SystemClock.elapsedRealtime();
             trackRevealPolicy.observe(nextTrackKey);
             backgroundHost.trackIdentityChanged(packageName);
+            immersiveControlsController.onTrackChanged(nextTrackKey);
+            scheduleImmersiveTrackTransitionRecheck();
         }
         boolean systemUiTrackChanged = hasSystemUiTrackTitle
                 && !liveLyricInTitleUpdate
@@ -5918,6 +7388,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (systemUiTrackChanged
                 && !payloadMatchesTrack(currentLyricProviderPayload, songName, artistName)) {
             clearSystemUiLyricModelForTrackChange(songName, artistName);
+            systemUiMediaIdentity.clear();
         }
         if (systemUiTrackChanged) {
             resetSystemUiPlaybackPositionForTrackChange(
@@ -5946,11 +7417,11 @@ public final class LockscreenLyricsModule extends XposedModule {
                 storedPosition,
                 computedPosition,
                 speed,
-                lastPositionUpdateTime);
+                lastPositionUpdateTime,
+                systemUiTrackChanged);
         if (!isLyricScrubOrCommitActive() && !isPostSeekGuardActive()) {
             rememberSeedlingActiveLyric(
-                    charSequenceToString(mediaData.getCharSequence("currentLyric")),
-                    computedPosition);
+                    charSequenceToString(mediaData.getCharSequence("currentLyric")), computedPosition);
         }
         return true;
     }
@@ -6008,6 +7479,20 @@ public final class LockscreenLyricsModule extends XposedModule {
                 public void onMetadataChanged(MediaMetadata metadata) {
                     if (isCurrentPlaybackControllerBinding(PlaybackControllerBinding.this)) {
                         rememberTrackDurationFromMetadata(metadata);
+                        if (runtimeAppearanceSettings.immersiveLyricControls && metadata != null) {
+                            String title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
+                            String artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                            if (!TextUtils.isEmpty(title)
+                                    && (currentLyricProviderPayload == null
+                                    || !LyricInfoTrackMatcher.payloadContainsLyricLine(
+                                            currentLyricProviderPayload, title))) {
+                                String trackKey = buildTrackKey(title, artist);
+                                if (!TextUtils.isEmpty(trackKey)) {
+                                    immersiveControlsController.onTrackChanged(trackKey);
+                                    scheduleImmersiveTrackTransitionRecheck();
+                                }
+                            }
+                        }
                         backgroundHost.metadataChanged(controller, metadata);
                     }
                 }
@@ -6246,7 +7731,8 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (context == null) {
             return;
         }
-        boolean wantFallback = runtimeAppearanceSettings.appleBackground;
+        boolean wantFallback = runtimeAppearanceSettings.appleBackground
+                || runtimeAppearanceSettings.immersiveLyricControls;
         MediaSessionManager manager = (MediaSessionManager) context.getSystemService(
                 Context.MEDIA_SESSION_SERVICE);
         if (!wantFallback || manager == null) {
@@ -6279,7 +7765,8 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void updateBackgroundFallbackController(List<MediaController> controllers) {
-        if (!runtimeAppearanceSettings.appleBackground) {
+        if (!runtimeAppearanceSettings.appleBackground
+                && !runtimeAppearanceSettings.immersiveLyricControls) {
             releaseBackgroundFallbackController();
             backgroundHost.stateChanged();
             return;
@@ -6325,6 +7812,15 @@ public final class LockscreenLyricsModule extends XposedModule {
                     return;
                 }
                 if (!hasPrimaryPlaybackControllerBinding()) {
+                    if (runtimeAppearanceSettings.immersiveLyricControls && metadata != null) {
+                        String trackKey = buildTrackKey(
+                                metadata.getString(MediaMetadata.METADATA_KEY_TITLE),
+                                metadata.getString(MediaMetadata.METADATA_KEY_ARTIST));
+                        if (!TextUtils.isEmpty(trackKey)) {
+                            immersiveControlsController.onTrackChanged(trackKey);
+                            scheduleImmersiveTrackTransitionRecheck();
+                        }
+                    }
                     backgroundHost.metadataChanged(selected, metadata);
                     backgroundHost.stateChanged();
                 }
@@ -6343,12 +7839,22 @@ public final class LockscreenLyricsModule extends XposedModule {
             backgroundFallbackCallback = callback;
             syncBackgroundFallbackPlaybackState(selected.getPlaybackState());
             if (!hasPrimaryPlaybackControllerBinding()) {
-                backgroundHost.metadataChanged(selected, selected.getMetadata());
+                MediaMetadata metadata = selected.getMetadata();
+                if (runtimeAppearanceSettings.immersiveLyricControls && metadata != null) {
+                    String trackKey = buildTrackKey(
+                            metadata.getString(MediaMetadata.METADATA_KEY_TITLE),
+                            metadata.getString(MediaMetadata.METADATA_KEY_ARTIST));
+                    if (!TextUtils.isEmpty(trackKey)) {
+                        immersiveControlsController.onTrackChanged(trackKey);
+                    }
+                }
+                backgroundHost.metadataChanged(selected, metadata);
             }
         } catch (Throwable t) {
             backgroundFallbackController = null;
             backgroundFallbackCallback = null;
             backgroundFallbackPlaying = false;
+            backgroundFallbackPlaybackState = 0;
         }
         if (!hasPrimaryPlaybackControllerBinding()) {
             backgroundHost.stateChanged();
@@ -6361,6 +7867,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         backgroundFallbackController = null;
         backgroundFallbackCallback = null;
         backgroundFallbackPlaying = false;
+        backgroundFallbackPlaybackState = 0;
         if (current != null && callback != null) {
             try {
                 current.unregisterCallback(callback);
@@ -6370,9 +7877,13 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void syncBackgroundFallbackPlaybackState(PlaybackState state) {
+        backgroundFallbackPlaybackState = state == null ? 0 : state.getState();
         backgroundFallbackPlaying = state != null
                 && isPlaybackStateInMotion(state.getState())
                 && isFiniteNonZero(state.getPlaybackSpeed());
+        if (!hasPrimaryPlaybackControllerBinding() && runtimeAppearanceSettings.immersiveLyricControls) {
+            notifyImmersivePlaybackStateChanged();
+        }
     }
 
     private static MediaController selectBackgroundFallbackController(List<MediaController> controllers) {
@@ -6417,7 +7928,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                 storedPosition,
                 computedPosition,
                 speed,
-                playbackState.getLastPositionUpdateTime());
+                playbackState.getLastPositionUpdateTime(),
+                false);
     }
 
     private void rememberTrackDurationFromMetadata(MediaMetadata metadata) {
@@ -6439,118 +7951,160 @@ public final class LockscreenLyricsModule extends XposedModule {
             long storedPosition,
             long computedPosition,
             float speed,
-            long lastPositionUpdateTime) {
-        long previousPosition = estimatePlaybackPositionMillis();
-        long now = SystemClock.elapsedRealtime();
-        boolean incomingPlaying = isPlaybackStateInMotion(state) && isFiniteNonZero(speed);
-        LyricScrubSyncPolicy.PlaybackArbitration scrubArbitration =
-                lyricScrubSyncPolicy.observePlaybackState(
-                        state,
-                        resolvePlaybackStateActivePosition(
-                                state,
-                                storedPosition >= 0 ? storedPosition : computedPosition,
-                                computedPosition),
-                        lastPositionUpdateTime,
-                        incomingPlaying,
-                        speed,
-                        now);
-        if (scrubArbitration == LyricScrubSyncPolicy.PlaybackArbitration.IGNORE_STALE_POSITION) {
-            if (lyricScrubSyncPolicy.isBufferingAfterCommit(now)
-                    && lastComputedPositionElapsedMs >= 0L
-                    && previousPosition >= 0L) {
-                lastComputedPositionMs = previousPosition;
-                lastComputedPositionElapsedMs = -1L;
-            }
-            if (lyricScrubSyncPolicy.shouldApplyPlaybackFlagsWhenIgnored(
-                    state, lastPositionUpdateTime, now)) {
+            long lastPositionUpdateTime,
+            boolean syntheticAnchor) {
+        long previousPosition;
+        long rawComputedPosition = computedPosition;
+        long nextPosition = storedPosition >= 0 ? storedPosition : computedPosition;
+        boolean ignored = false;
+        boolean ignoredNotify = false;
+        boolean stale = false;
+        boolean acceptedScrubSeek = false;
+        boolean likelyTrackRestart = false;
+        boolean smoothedTransition = false;
+        int previousStateForLog = -1;
+        long slew = 0L;
+        // The estimate, the stale/restart decision and the commit form one read-modify-write.
+        synchronized (playbackClockLock) {
+            previousPosition = estimatePlaybackPositionMillis();
+            long now = SystemClock.elapsedRealtime();
+            boolean incomingPlaying = isPlaybackStateInMotion(state) && isFiniteNonZero(speed);
+            LyricScrubSyncPolicy.PlaybackArbitration scrubArbitration =
+                    lyricScrubSyncPolicy.observePlaybackState(
+                            state,
+                            resolvePlaybackStateActivePosition(
+                                    state,
+                                    storedPosition >= 0 ? storedPosition : computedPosition,
+                                    computedPosition),
+                            lastPositionUpdateTime,
+                            incomingPlaying,
+                            speed,
+                            now);
+            if (scrubArbitration == LyricScrubSyncPolicy.PlaybackArbitration.IGNORE_STALE_POSITION) {
+                ignored = true;
+                if (lyricScrubSyncPolicy.isBufferingAfterCommit(now)
+                        && lastComputedPositionElapsedMs >= 0L
+                        && previousPosition >= 0L) {
+                    lastComputedPositionMs = previousPosition;
+                    lastComputedPositionElapsedMs = -1L;
+                    clockSlewMs = 0L;
+                }
+                if (lyricScrubSyncPolicy.shouldApplyPlaybackFlagsWhenIgnored(
+                        state, lastPositionUpdateTime, now)) {
+                    lastPlaybackIsPlaying = incomingPlaying;
+                    lastPlaybackSpeed = isFiniteNonZero(speed) ? speed : 0f;
+                    lastSystemUiPlaybackState = state;
+                    ignoredNotify = true;
+                }
+            } else if (shouldIgnoreStalePlaybackPositionAfterTrackReset(
+                    state,
+                    previousPosition,
+                    storedPosition,
+                    computedPosition,
+                    lastPositionUpdateTime,
+                    now)) {
+                stale = true;
                 lastPlaybackIsPlaying = incomingPlaying;
                 lastPlaybackSpeed = isFiniteNonZero(speed) ? speed : 0f;
+                lastComputedPositionMs = 0L;
+                lastComputedPositionElapsedMs = now;
+                clockSlewMs = 0L;
+                clockAnchorSynthetic = true;
                 lastSystemUiPlaybackState = state;
+            } else {
+                acceptedScrubSeek = scrubArbitration
+                        == LyricScrubSyncPolicy.PlaybackArbitration.ACCEPT_COMMITTED_SEEK;
+                likelyTrackRestart = !acceptedScrubSeek
+                        && !lyricScrubSyncPolicy.shouldSuppressTrackRestart(now)
+                        && isPlaybackStateInMotion(state)
+                        && LockscreenIntegrationPolicy.isLikelyPlaybackTrackRestart(
+                        previousPosition,
+                        computedPosition);
+                previousStateForLog = lastSystemUiPlaybackState;
+                if (!acceptedScrubSeek) {
+                    long candidateForSmoothing = isPlaybackStateInMotion(state)
+                            ? computedPosition
+                            : nextPosition;
+                    long smoothedPosition = LockscreenIntegrationPolicy.playbackTransitionClockAnchor(
+                            lastSystemUiPlaybackState,
+                            state,
+                            previousPosition,
+                            candidateForSmoothing,
+                            LyricTimingTuningConstants.LyricGeneral.PLAYBACK_SMALL_CORRECTION_MS,
+                            clockAnchorSynthetic);
+                    if (isPlaybackStateInMotion(state)) {
+                        computedPosition = smoothedPosition;
+                    } else {
+                        nextPosition = smoothedPosition;
+                        if (computedPosition >= 0L) {
+                            computedPosition = smoothedPosition;
+                        }
+                    }
+                    smoothedTransition = smoothedPosition != candidateForSmoothing;
+                }
+                if (isPlaybackStateInMotion(state) && isFiniteNonZero(speed) && computedPosition >= 0) {
+                    slew = rawComputedPosition - computedPosition;
+                    lastPlaybackIsPlaying = true;
+                    lastPlaybackSpeed = speed;
+                    lastComputedPositionMs = computedPosition;
+                    lastComputedPositionElapsedMs = SystemClock.elapsedRealtime();
+                } else if (state >= 0) {
+                    lastPlaybackIsPlaying = false;
+                    lastPlaybackSpeed = speed;
+                    lastComputedPositionMs = nextPosition;
+                    lastComputedPositionElapsedMs = -1L;
+                } else if (computedPosition >= 0) {
+                    lastComputedPositionMs = computedPosition;
+                    lastComputedPositionElapsedMs = SystemClock.elapsedRealtime();
+                }
+                clockSlewMs = slew;
+                clockAnchorSynthetic = syntheticAnchor;
+                lastSystemUiPlaybackState = state;
+            }
+        }
+        if (ignored) {
+            if (ignoredNotify) {
                 backgroundHost.stateChanged();
+                notifyImmersivePlaybackStateChanged();
                 updateScreenTimeoutWakeLock(currentApplicationContext());
+            } else if (runtimeAppearanceSettings.immersiveLyricControls) {
+                notifyImmersivePlaybackStateChanged();
             }
             return;
         }
-        if (shouldIgnoreStalePlaybackPositionAfterTrackReset(
-                state,
-                previousPosition,
-                storedPosition,
-                computedPosition,
-                lastPositionUpdateTime,
-                now)) {
-            lastPlaybackIsPlaying = incomingPlaying;
-            lastPlaybackSpeed = isFiniteNonZero(speed) ? speed : 0f;
-            lastComputedPositionMs = 0L;
-            lastComputedPositionElapsedMs = now;
-            lastSystemUiPlaybackState = state;
+        if (stale) {
             maybeLogIgnoredStalePlaybackPositionAfterTrackReset(
                     storedPosition,
                     computedPosition,
                     previousPosition);
+            notifyImmersivePlaybackStateChanged();
             updateScreenTimeoutWakeLock(currentApplicationContext());
             requestSecondaryLyricLayoutRefresh();
             backgroundHost.stateChanged();
             return;
         }
-        boolean acceptedScrubSeek = scrubArbitration
-                == LyricScrubSyncPolicy.PlaybackArbitration.ACCEPT_COMMITTED_SEEK;
-        boolean likelyTrackRestart = !acceptedScrubSeek
-                && !lyricScrubSyncPolicy.shouldSuppressTrackRestart(now)
-                && isPlaybackStateInMotion(state)
-                && LockscreenIntegrationPolicy.isLikelyPlaybackTrackRestart(
-                previousPosition,
-                computedPosition);
         if (likelyTrackRestart) {
             clearSeedlingActiveLyricHint();
             clearActiveRendererTargets();
             activeRendererWordLine = null;
             beginOfficialLyricTrackHandoff("playback position reset");
         }
-        long rawComputedPosition = computedPosition;
-        long nextPosition = storedPosition >= 0 ? storedPosition : computedPosition;
-        if (!acceptedScrubSeek) {
-            long candidateForSmoothing = isPlaybackStateInMotion(state)
-                    ? computedPosition
-                    : nextPosition;
-            long smoothedPosition = LockscreenIntegrationPolicy.smoothPlaybackTransitionPosition(
-                    lastSystemUiPlaybackState,
-                    state,
-                    previousPosition,
-                    candidateForSmoothing,
-                    LyricTimingTuningConstants.LyricGeneral.PLAYBACK_SMALL_CORRECTION_MS);
-            if (isPlaybackStateInMotion(state)) {
-                computedPosition = smoothedPosition;
-            } else {
-                nextPosition = smoothedPosition;
-                if (computedPosition >= 0L) {
-                    computedPosition = smoothedPosition;
-                }
-            }
-            if (smoothedPosition != candidateForSmoothing) {
-                info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL,
-                        "Smoothed playback clock transition, previousState="
-                                + lastSystemUiPlaybackState
-                                + ", state=" + state
-                                + ", previousPosition=" + previousPosition
-                                + ", rawPosition=" + rawComputedPosition
-                                + ", acceptedPosition=" + smoothedPosition);
-            }
+        if (slew != 0L) {
+            info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL,
+                    "Slewing small playback clock correction, previousPosition="
+                            + previousPosition
+                            + ", rawPosition=" + rawComputedPosition
+                            + ", slewMs=" + slew);
+        } else if (smoothedTransition) {
+            info(BridgeDebugArea.MEDIA, BridgeEvents.DETAIL,
+                    "Smoothed playback clock transition, previousState="
+                            + previousStateForLog
+                            + ", state=" + state
+                            + ", previousPosition=" + previousPosition
+                            + ", rawPosition=" + rawComputedPosition
+                            + ", acceptedPosition=" + (isPlaybackStateInMotion(state)
+                            ? computedPosition : nextPosition));
         }
-        if (isPlaybackStateInMotion(state) && isFiniteNonZero(speed) && computedPosition >= 0) {
-            lastPlaybackIsPlaying = true;
-            lastPlaybackSpeed = speed;
-            lastComputedPositionMs = computedPosition;
-            lastComputedPositionElapsedMs = SystemClock.elapsedRealtime();
-        } else if (state >= 0) {
-            lastPlaybackIsPlaying = false;
-            lastPlaybackSpeed = speed;
-            lastComputedPositionMs = nextPosition;
-            lastComputedPositionElapsedMs = -1L;
-        } else if (computedPosition >= 0) {
-            lastComputedPositionMs = computedPosition;
-            lastComputedPositionElapsedMs = SystemClock.elapsedRealtime();
-        }
-        lastSystemUiPlaybackState = state;
         backgroundHost.stateChanged();
         maybeLogSeedlingPlaybackState(state, nextPosition, computedPosition, speed);
         long activePosition = resolvePlaybackStateActivePosition(
@@ -6578,6 +8132,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 scheduleActiveLyricRefresh(ACTIVE_LYRIC_FRAME_DELAY_MS);
             }
         }
+        notifyImmersivePlaybackStateChanged();
         updateScreenTimeoutWakeLock(currentApplicationContext());
         requestSecondaryLyricLayoutRefresh();
     }
@@ -6745,6 +8300,12 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private Object drawOfficialLyricTextView(XposedInterface.Chain chain) throws Throwable {
+        if (!ZhiBridgeRuntime.enabled()) {
+            return chain.proceed();
+        }
+        if (!ZhiBridgeRuntime.active() && !hasPendingCustomLyricOwnership()) {
+            return chain.proceed();
+        }
         if (!officialLyricDrawCoordinator.shouldHandleDraw()) {
             return chain.proceed();
         }
@@ -6757,6 +8318,17 @@ public final class LockscreenLyricsModule extends XposedModule {
                 (TextView) thisObject,
                 (Canvas) canvasArg,
                 chain::proceed);
+    }
+
+    private boolean hasPendingCustomLyricOwnership() {
+        long now = SystemClock.elapsedRealtime();
+        return currentWordLyricModel != null
+                || lockscreenTrackLoadingPolicy.isLoading()
+                || pendingEntryDotsHandoffModel != null
+                || lyricModelReplacementInProgress
+                || now < officialLyricDrawSuppressedUntilElapsedMs
+                || now < lyricRecyclerFadeInUntilElapsedMs
+                || pendingCustomLyricTakeoverFade;
     }
 
     private Object onTextViewSetText(XposedInterface.Chain chain) throws Throwable {
@@ -6850,17 +8422,61 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (cardTrackActive) {
             backgroundHost.cardContrastSynchronizer().observeAttachedView(view);
         }
-        if (!ZhiBridgeRuntime.active()) {
+        boolean lyricActive = ZhiBridgeRuntime.active();
+        boolean immersiveActive = runtimeAppearanceSettings.immersiveLyricControls;
+        boolean notifTextActive = runtimeAppearanceSettings.lockscreenMusicNotificationTextLine;
+        boolean textView = view instanceof TextView;
+        boolean lyricsRecyclerView = !textView && isLyricsRecyclerView(view);
+        if (lyricsRecyclerView) {
+            standaloneImmersiveRecyclerRef = new WeakReference<>(view);
+            ensureScreenTimeoutReceiver(view.getContext());
+            if (!lyricsRecyclerHookInstallAttempted && ZhiBridgeRuntime.enabled()) {
+                tryInstallLyricsRecyclerViewHook(view.getClass());
+            }
+            if (notifTextActive && view.getVisibility() == View.VISIBLE && view.isShown()) {
+                notificationCapsuleController.onLyricModeHintChanged(
+                        true, isDeviceKeyguardLocked(view.getContext()), view.getContext());
+            }
+        }
+        if (!lyricActive && !immersiveActive) {
             return result;
         }
-        if (isDirectionAwareSeekBar(view)) {
+        if (immersiveActive && view instanceof ViewGroup) {
+            immersiveControlsController.observeAttachedView(view);
+        }
+        if (lyricActive && isDirectionAwareSeekBar(view)) {
             observeAttachedDirectionAwareSeekBar(view);
         }
-        boolean textView = view instanceof TextView;
-        if (textView) {
+        if (lyricActive && textView) {
             OfficialLyricViewportSupport.forgetNegativeLyricsRecyclerMatch((TextView) view);
         }
-        boolean lyricsRecyclerView = !textView && isLyricsRecyclerView(view);
+        if (!lyricActive) {
+            if (lyricsRecyclerView && view.getVisibility() == View.VISIBLE) {
+                if (view.isShown()) {
+                    ensureScreenTimeoutReceiver(view.getContext());
+                    boolean hasTimed = hasTimedLyricsForImmersive(view);
+                    immersiveControlsController.onLyricsRecyclerVisible(
+                            view,
+                            isDeviceKeyguardLocked(view.getContext()),
+                            currentPlayingForImmersive(),
+                            hasTimed);
+                    if (!hasTimed) {
+                        scheduleStandaloneTimedLyricRecheck(view);
+                    }
+                } else {
+                    scheduleImmersiveRecyclerShownPostCheck(view, true);
+                }
+            }
+            return result;
+        }
+        if (OfficialLyricViewportSupport.hasDirtyCascadeViews()
+                && !lyricsRecyclerView
+                && view != null
+                && view.getParent() instanceof View
+                && isLyricsRecyclerView((View) view.getParent())) {
+            OfficialLyricViewportSupport.sanitizeDirtyCascadeChild(
+                    view, (View) view.getParent());
+        }
         if (!textView && !lyricsRecyclerView) {
             return result;
         }
@@ -6881,10 +8497,22 @@ public final class LockscreenLyricsModule extends XposedModule {
                     "attached",
                     readLyricsRecyclerCurrentIndex(recyclerView));
             if (recyclerView.getVisibility() == View.VISIBLE && recyclerView.isShown()) {
+                ensureScreenTimeoutReceiver(recyclerView.getContext());
+                immersiveControlsController.onLyricsRecyclerVisible(
+                        recyclerView,
+                        isDeviceKeyguardLocked(recyclerView.getContext()),
+                        currentPlayingForImmersive(),
+                        hasTimedLyricsForImmersive(recyclerView));
                 activateSystemUiLyricModeFromSurface("LyricsRecyclerView attachment");
+            } else if (immersiveActive && recyclerView.getVisibility() == View.VISIBLE) {
+                scheduleImmersiveRecyclerShownPostCheck(recyclerView, false);
             }
             if (!systemUiLyricModeKeepAwakeActive) {
                 scheduleLyricSurfaceReactivation("LyricsRecyclerView attachment");
+            }
+            if (lockscreenEntryTransition.isLoadingOrActive()
+                    || pendingEntryDotsHandoffModel != null) {
+                runOnMainThread(this::syncAndTickLockscreenEntryDotsOverlaysOnMain);
             }
             if (useHeaderTopLeftTranslationButton(recyclerView.getContext())) {
                 headerTranslationButtonController.discoverNearAnchor(recyclerView);
@@ -6896,6 +8524,11 @@ public final class LockscreenLyricsModule extends XposedModule {
             TextView lyricTextView = (TextView) view;
             ZhiBridgeRuntime.captureLyricViewState(lyricTextView);
             View ownerRecycler = findContainingLyricsRecyclerView(lyricTextView);
+            if (OfficialLyricViewportSupport.hasDirtyCascadeViews()) {
+                OfficialLyricViewportSupport.sanitizeDirtyCascadeChild(
+                        OfficialLyricViewportSupport.findLyricsRecyclerItemView(lyricTextView),
+                        ownerRecycler);
+            }
             if (ownerRecycler != null) {
                 rememberLyricsRecyclerView(ownerRecycler);
                 ensureLyricSurfaceRenderPass(ownerRecycler, "text-attached");
@@ -6946,8 +8579,12 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void clearSystemUiLyricModelForTrackChange(String title, String artist) {
+        WordLyricModel previousModel = currentWordLyricModel;
+        long previousPosMs = estimatePlaybackPositionMillis();
+        recordPendingTrackSwitchDotOrigin(previousModel, previousPosMs);
         cancelActiveScrubAndResetMotion();
         currentTrackDurationMs = -1L;
+        systemUiLyricParseFailedForCurrentPayload = false;
         ZhiBridgeRuntime.beginLyricHandoff(buildTrackKey(title, artist));
         systemUiLyricPublicationGate.invalidate();
         resetSystemUiPlaybackPositionForTrackChange(
@@ -6956,6 +8593,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 "SystemUI track changed");
         beginOfficialLyricTrackHandoff("SystemUI track changed");
         currentLyricProviderPayload = null;
+        currentLyricOriginalPayload = null;
         currentLyricObservedTrackKey = "";
         systemUiHasOfficialLyric = false;
         cancelBrightLyricGeometryCommit();
@@ -6967,10 +8605,15 @@ public final class LockscreenLyricsModule extends XposedModule {
         clearActiveRendererTargets();
         activeRendererWordLine = null;
         officialLyricTextRenderer.clearGlowCache();
+        if (lockscreenTrackLoadingPolicy.isLoading()) {
+            enterLockscreenLoadingDotsFromLoad(
+                    buildTrackKey(title, artist), previousModel, previousPosMs);
+        }
         activeLyricLine = "";
         activeLyricLineTimeMs = -1L;
         clearScreenTimeoutLyricEvidence();
         mainHandler.post(() -> {
+            officialLyricTextRenderer.clearRowViewportEffectStates();
             refreshTranslationActionViewVisibility();
             backgroundHost.cardContrastSynchronizer().reapplyIfActive();
             for (TextView textView : snapshotActiveTextViews()) {
@@ -6989,8 +8632,8 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private Object onViewWindowVisibilityChanged(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
-        if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
-            backgroundHost.stateChanged();
+        if (runtimeAppearanceSettings.anyBackgroundEnabled() && chain.getThisObject() instanceof View) {
+            backgroundHost.onViewWindowVisibilityChanged((View) chain.getThisObject());
         }
         if (ZhiBridgeRuntime.active()) {
             Object visibility = chain.getArg(0);
@@ -7005,9 +8648,38 @@ public final class LockscreenLyricsModule extends XposedModule {
         return result;
     }
 
+    private Object onViewSetRenderEffect(XposedInterface.Chain chain) throws Throwable {
+        if (!ZhiBridgeRuntime.enabled()) {
+            return chain.proceed();
+        }
+        Object thisObject = chain.getThisObject();
+        if (!(thisObject instanceof ViewGroup) || !isLyricsRecyclerView((ViewGroup) thisObject)) {
+            return chain.proceed();
+        }
+        ViewGroup group = (ViewGroup) thisObject;
+        boolean active = chain.getArg(0) != null;
+        float parentRadius = active
+                ? OfficialLyricViewportSupport.readParentRecyclerBlurRadius(group)
+                : 0f;
+        Object result = chain.proceed();
+        boolean wasDeferring = OfficialLyricViewportSupport.recordViewGroupRenderEffect(
+                group, active, parentRadius);
+        boolean nowDeferring = active
+                && OfficialLyricBlurPolicy.isParentBlurRadiusDeferring(parentRadius);
+        if (wasDeferring && !nowDeferring && currentWordLyricModel != null) {
+            // Reconcile per-row blur synchronously as soon as ColorOS parent blur drops below 12px.
+            officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                    group, true, currentWordLyricModel);
+        }
+        return result;
+    }
+
     private Object onViewDetachedFromWindow(XposedInterface.Chain chain) throws Throwable {
         Object thisObject = chain.getThisObject();
         boolean lyricActive = ZhiBridgeRuntime.active();
+        boolean anyLyricsRecycler = (lyricActive || runtimeAppearanceSettings.immersiveLyricControls)
+                && thisObject instanceof View
+                && isLyricsRecyclerView((View) thisObject);
         boolean lyricsRecyclerView = lyricActive
                 && thisObject instanceof View
                 && isLyricsRecyclerView((View) thisObject)
@@ -7015,6 +8687,11 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (lyricActive
                 && thisObject instanceof TextView
                 && hasCachedLyricTextView((TextView) thisObject)) {
+            if (OfficialLyricViewportSupport.hasDirtyCascadeViews()) {
+                OfficialLyricViewportSupport.sanitizeDetachedCascadeChild(
+                        OfficialLyricViewportSupport.findLyricsRecyclerItemView(
+                                (TextView) thisObject));
+            }
             ((TextView) thisObject).removeOnLayoutChangeListener(
                     OFFICIAL_LYRIC_SCALE_PIVOT_LAYOUT_LISTENER);
             forgetLyricTextViewCaches((TextView) thisObject);
@@ -7022,7 +8699,23 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         Object result = chain.proceed();
         if (thisObject instanceof View) {
+            if (thisObject instanceof ViewGroup && isLyricsRecyclerView((View) thisObject)) {
+                OfficialLyricViewportSupport.recordViewGroupRenderEffect(
+                        (ViewGroup) thisObject, false, 0f);
+            }
+            if (lyricActive && OfficialLyricViewportSupport.hasDirtyCascadeViews()) {
+                OfficialLyricViewportSupport.sanitizeDetachedCascadeChild((View) thisObject);
+            }
             headerTranslationButtonController.observeDetachedView((View) thisObject);
+            immersiveControlsController.observeDetachedView((View) thisObject);
+            if (anyLyricsRecycler) {
+                View recyclerView = (View) thisObject;
+                boolean keyguardLocked = isDeviceKeyguardLocked(recyclerView.getContext());
+                immersiveControlsController.onLyricsRecyclerHidden(
+                        recyclerView, keyguardLocked);
+                notificationCapsuleController.onLyricModeHintChanged(
+                        false, keyguardLocked, recyclerView.getContext());
+            }
             if (activeScrubSeekBar.get() == thisObject) {
                 activeScrubSeekBar = new WeakReference<>(null);
                 if (isLyricScrubbingNow()) {
@@ -7037,6 +8730,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
         }
         if (lyricsRecyclerView) {
+            resetAppleLyricCascade((View) thisObject);
+            removeLockscreenEntryDotsOverlayOnMain((View) thisObject);
             ((View) thisObject).removeOnLayoutChangeListener(LYRICS_RECYCLER_BOUNDS_LAYOUT_LISTENER);
             forgetScrubScrollSession((View) thisObject);
             forgetLyricWakeSurfaceVisibility((View) thisObject);
@@ -7099,18 +8794,52 @@ public final class LockscreenLyricsModule extends XposedModule {
 
         boolean lyricActive = ZhiBridgeRuntime.active();
         boolean anyBackground = runtimeAppearanceSettings.anyBackgroundEnabled();
-        if (!lyricActive && !anyBackground) {
+        boolean immersiveActive = runtimeAppearanceSettings.immersiveLyricControls;
+        boolean notifTextActive = runtimeAppearanceSettings.lockscreenMusicNotificationTextLine;
+        if (!lyricActive && !anyBackground && !immersiveActive && !notifTextActive) {
             return chain.proceed();
         }
         View view = (View) thisObject;
         int requestedVisibility = ((Number) visibilityArg).intValue();
-        boolean lyricsRecyclerView = lyricActive && isLyricsRecyclerView(view);
+        boolean visibilityChanged = view.getVisibility() != requestedVisibility;
+        boolean lyricsRecyclerView = (lyricActive || immersiveActive || notifTextActive)
+                && isLyricsRecyclerView(view);
+        if (!lyricActive) {
+            Object result = chain.proceed();
+            if (lyricsRecyclerView) {
+                ensureScreenTimeoutReceiver(view.getContext());
+                boolean keyguardLocked = isDeviceKeyguardLocked(view.getContext());
+                if (requestedVisibility == View.VISIBLE) {
+                    standaloneImmersiveRecyclerRef = new WeakReference<>(view);
+                    boolean hasTimed = hasTimedLyricsForImmersive(view);
+                    immersiveControlsController.onLyricsRecyclerVisible(
+                            view,
+                            keyguardLocked,
+                            currentPlayingForImmersive(),
+                            hasTimed);
+                    notificationCapsuleController.onLyricModeHintChanged(
+                            true, keyguardLocked, view.getContext());
+                    if (!hasTimed) {
+                        scheduleStandaloneTimedLyricRecheck(view);
+                    }
+                } else {
+                    immersiveControlsController.onLyricsRecyclerHidden(
+                            view, keyguardLocked);
+                    notificationCapsuleController.onLyricModeHintChanged(
+                            false, keyguardLocked, view.getContext());
+                }
+            }
+            if (anyBackground && (lyricsRecyclerView || visibilityChanged)) {
+                backgroundHost.onViewVisibilityChanged(view);
+            }
+            return result;
+        }
         if (!lyricsRecyclerView && (!lyricActive || !translationActionTrackingActive)) {
             Object result = chain.proceed();
-            if (anyBackground) {
-                backgroundHost.stateChanged();
+            if (anyBackground && visibilityChanged) {
+                backgroundHost.onViewVisibilityChanged(view);
             }
-            if (lyricActive && requestedVisibility != View.VISIBLE) {
+            if (lyricActive && visibilityChanged && requestedVisibility != View.VISIBLE) {
                 pauseLyricWakeTransitionIfHidden(null);
             }
             return result;
@@ -7137,6 +8866,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             result = chain.proceed();
         }
         if (lyricsRecyclerView) {
+            ensureScreenTimeoutReceiver(view.getContext());
             mainHandler.post(this::refreshTranslationActionViewVisibility);
             if (requestedVisibility == View.VISIBLE) {
                 boolean enteringLyrics = previousVisibility != View.VISIBLE
@@ -7154,12 +8884,29 @@ public final class LockscreenLyricsModule extends XposedModule {
                         "visibility-visible",
                         readLyricsRecyclerCurrentIndex(view));
                 activateSystemUiLyricModeFromSurface("LyricsRecyclerView visibility");
+                standaloneImmersiveRecyclerRef = new WeakReference<>(view);
+                immersiveControlsController.onLyricsRecyclerVisible(
+                        view,
+                        isDeviceKeyguardLocked(view.getContext()),
+                        currentPlayingForImmersive(),
+                        hasTimedLyricsForImmersive(view));
+                notificationCapsuleController.onLyricModeHintChanged(
+                        true, isDeviceKeyguardLocked(view.getContext()), view.getContext());
                 if (!systemUiLyricModeKeepAwakeActive) {
                     scheduleLyricSurfaceReactivation("LyricsRecyclerView visibility");
                 }
+                if (lockscreenEntryTransition.isLoadingOrActive()
+                        || pendingEntryDotsHandoffModel != null) {
+                    syncAndTickLockscreenEntryDotsOverlaysOnMain();
+                }
             } else {
                 resetAppleLyricCascade(view);
+                removeLockscreenEntryDotsOverlayOnMain(view);
                 forgetActiveRendererTarget(view);
+                immersiveControlsController.onLyricsRecyclerHidden(
+                        view, isDeviceKeyguardLocked(view.getContext()));
+                notificationCapsuleController.onLyricModeHintChanged(
+                        false, isDeviceKeyguardLocked(view.getContext()), view.getContext());
                 if (!hasActiveLyricRefreshSurface()
                         && !retainLyricModeForTransientSurfaceMiss(
                         "recycler visibility changed")) {
@@ -7167,10 +8914,10 @@ public final class LockscreenLyricsModule extends XposedModule {
                 }
             }
         }
-        if (anyBackground) {
-            backgroundHost.stateChanged();
+        if (anyBackground && (lyricsRecyclerView || visibilityChanged)) {
+            backgroundHost.onViewVisibilityChanged(view);
         }
-        if (lyricActive && requestedVisibility != View.VISIBLE) pauseLyricWakeTransitionIfHidden(null);
+        if (lyricActive && visibilityChanged && requestedVisibility != View.VISIBLE) pauseLyricWakeTransitionIfHidden(null);
         return result;
     }
 
@@ -7457,10 +9204,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                 || !ZhiBridgeRuntime.hasCurrentPayload()
                 || (payload != null && !TextUtils.isEmpty(lastSystemUiSongName)
                 && !payloadMatchesTrack(payload, lastSystemUiSongName, lastSystemUiArtistName))) return -1;
-        int modelCount = model != null && payload != null && modelKey.equals(payloadTrackKey(payload))
-                ? model.translationCount() : -1;
-        int count = PlayerTranslationTogglePolicy.effectiveTranslationCount(modelCount,
-                payload == null ? null : payload.translationLyric);
+        int count = model != null && payload != null && modelKey.equals(payloadTrackKey(payload))
+                ? (availableAuxiliary == LyricAuxiliaryMode.OFF ? 0 : 1) : -1;
         return payload == currentLyricProviderPayload && model == currentWordLyricModel
                 && modelKey.equals(currentWordLyricModelTrackKey)
                 && providerPackage.equals(currentLyricProviderPackage) ? count : -1;
@@ -7469,9 +9214,9 @@ public final class LockscreenLyricsModule extends XposedModule {
     private void applyTranslationActionViewPresentation(View view) {
         if (!ZhiBridgeRuntime.enabled()) return;
         if (view == null) return;
-        boolean enabled = isLyricInfoTranslationEnabled(
-                currentTranslationPreferencePackage());
-        String description = TranslationActionPresentationPolicy.contentDescription(enabled);
+        String pkg = currentTranslationPreferencePackage();
+        boolean enabled = selectedAuxiliary(pkg) != LyricAuxiliaryMode.OFF;
+        String description = auxiliaryActionDescription(pkg);
         CharSequence currentDescription = view.getContentDescription();
         if (!TextUtils.equals(currentDescription, description)) {
             view.setContentDescription(description);
@@ -7488,9 +9233,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             if (Boolean.TRUE.equals(translationActionPresentationInFlight.get(imageView))) {
                 return;
             }
-            Boolean applied = translationActionPresentationStates.get(imageView);
-            if (applied != null && applied == enabled) return;
-            translationActionPresentationStates.put(imageView, enabled);
+            if (description.equals(translationActionPresentationStates.get(imageView))) return;
+            translationActionPresentationStates.put(imageView, description);
             translationActionPresentationInFlight.put(imageView, true);
         }
         try {
@@ -7571,8 +9315,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 + ", model=" + (model != null)
                 + ", translations=" + (model == null ? -1 : model.translationCount())
                 + ", trackedViews=" + rememberedTranslationActionViewCount()
-                + ", enabled=" + isLyricInfoTranslationEnabledFromCache(
-                currentTranslationPreferencePackage());
+                + ", enabled=" + selectedAuxiliary(currentTranslationPreferencePackage());
     }
 
     private int rememberedTranslationActionViewCount() {
@@ -7582,9 +9325,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private static boolean isTranslationActionDescription(CharSequence description) {
-        return description != null
-                && description.toString().startsWith(
-                TRANSLATION_ACTION_DESCRIPTION_PREFIX);
+        return TranslationActionPresentationPolicy.isDescription(description);
     }
 
     private void rememberTranslationIconFingerprint(Drawable drawable) {
@@ -7939,6 +9680,50 @@ public final class LockscreenLyricsModule extends XposedModule {
         Object[] guardedArgs = officialTimedCurrentLyric
                 ? guardTimedLyricArgs(chain, recyclerView)
                 : null;
+        if (!isLyricScrubOrCommitActive()
+                && !isPostSeekGuardActive()
+                && currentWordLyricModel != null) {
+            if (officialTimedCurrentLyric) {
+                Object posObj = guardedArgs != null ? guardedArgs[1] : chain.getArg(1);
+                long effectivePos = posObj instanceof Number
+                        ? ((Number) posObj).longValue() : -1L;
+                WordLine activeDots = effectivePos > 0L
+                        ? LyricWaitingDotsPolicy.activeWaitingDotsLine(
+                                currentWordLyricModel, effectivePos)
+                        : null;
+                if (activeDots != null
+                        && activeDots.timeMillis == 0L
+                        && effectivePos < activeDots.endTimeMillis
+                        && currentWordLyricModel.adapterIndexOfLine(activeDots) == 0
+                        && OfficialLyricOverlapModelAdapter.hasOpeningNonSingableRowsAfterDots(
+                                currentWordLyricModel, 0)) {
+                    if (guardedArgs == null) {
+                        guardedArgs = chain.getArgs().toArray(new Object[0]);
+                    }
+                    guardedArgs[1] = 0L;
+                }
+            } else {
+                Class<?>[] paramTypes = chain.getExecutable().getParameterTypes();
+                if (paramTypes.length > 0
+                        && paramTypes[0] == int.class
+                        && chain.getArg(0) instanceof Integer) {
+                    long pos = estimatePlaybackPositionMillis();
+                    WordLine activeDots = pos >= 0L
+                            ? LyricWaitingDotsPolicy.activeWaitingDotsLine(
+                                    currentWordLyricModel, pos)
+                            : null;
+                    int reqIdx = (Integer) chain.getArg(0);
+                    int dotsIdx = activeDots == null
+                            ? -1
+                            : currentWordLyricModel.adapterIndexOfLine(activeDots);
+                    if (OfficialLyricOverlapModelAdapter.shouldHoldWaitingDotsFocus(
+                            currentWordLyricModel, activeDots, dotsIdx, reqIdx)) {
+                        guardedArgs = chain.getArgs().toArray(new Object[0]);
+                        guardedArgs[0] = dotsIdx;
+                    }
+                }
+            }
+        }
         int requestedTargetIndex = -1;
         int previousOfficialIndex = -1;
         LyricsRecyclerGeometry beforeGeometry = null;
@@ -8064,6 +9849,11 @@ public final class LockscreenLyricsModule extends XposedModule {
         recycler.addOnLayoutChangeListener(LYRICS_RECYCLER_BOUNDS_LAYOUT_LISTENER);
         observeLyricWakeSurfaceVisibility(recycler);
         rememberLyricsRecyclerAdapter(recycler);
+        if ((lockscreenEntryTransition.isLoadingOrActive() || pendingEntryDotsHandoffModel != null)
+                && recycler.isAttachedToWindow()
+                && recycler.getVisibility() == View.VISIBLE) {
+            runOnMainThread(() -> ensureLockscreenEntryDotsOverlayOnMain(recycler));
+        }
         synchronized (lyricsRecyclerViewsLock) {
             for (int i = lyricsRecyclerViews.size() - 1; i >= 0; i--) {
                 View existing = lyricsRecyclerViews.get(i).get();
@@ -8211,10 +10001,24 @@ public final class LockscreenLyricsModule extends XposedModule {
                         scheduleRenderPass,
                         aodLowFrameRateMode,
                         lyricUiConfig.motionMode);
-        if (revealCommittedModel) {
-            // Reveal the module-rendered lyric pixels after the new track geometry has landed.
-            // RecyclerView alpha remains owned by SystemUI, so this cannot cancel or overwrite the
-            // immersive-page/AOD surface transition that is running around the same handoff.
+        boolean armedAnyEntrySpring = false;
+        if (trackChanged
+                && scheduleRenderPass
+                && !aodLowFrameRateMode
+                && runtimeLyricUiConfig != null
+                && runtimeLyricUiConfig.lyricEnterSpringEnabled
+                && runtimeLyricUiConfig.motionMode != LyricUiConfig.MOTION_OFF) {
+            for (View recycler : snapshotLyricsRecyclerViews()) {
+                armedAnyEntrySpring |= maybeArmLockscreenTrackChangeEntrySpring(recycler, model);
+            }
+            if (armedAnyEntrySpring) {
+                officialLyricTextRenderer.cancelTrackReveal();
+            }
+        }
+        if (OfficialImmersiveLyricEntryPolicy.shouldArmTrackRevealFallback(
+                revealCommittedModel, armedAnyEntrySpring)) {
+            // Fall back to the flat reveal only when staggered entry spring motion is disabled
+            // or no attached lockscreen LyricsRecyclerView is available.
             officialLyricTextRenderer.armTrackReveal();
         }
         refreshLyricViewsAfterTranslationToggle(++translationLayoutGeneration, false);
@@ -8222,6 +10026,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             for (View recycler : snapshotLyricsRecyclerViews()) {
                 scheduleLyricSurfaceRenderPass(recycler, "model-geometry-committed");
             }
+        }
+        if (pendingEntryDotsHandoffModel == model) {
+            syncAndTickLockscreenEntryDotsOverlaysOnMain();
         }
         invalidateRememberedLyricViews();
         if (isLyricLayoutDiagnosticsEnabled()) {
@@ -8523,6 +10330,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 recycler,
                 targetIndex,
                 topOffset);
+        OfficialLyricViewportSupport.sanitizeDirtyAttachedChildren(recycler);
         if (immediate) {
             maybeLogForcedLyricsRecyclerAlign(recycler, targetIndex, reason);
         }
@@ -8701,6 +10509,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                 OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recycler);
                 scrollLyricsRecyclerToPositionWithOffset(
                         recycler, alignIndex, computeLyricsRecyclerTopOffset(recycler, alignIndex));
+                OfficialLyricViewportSupport.sanitizeDirtyAttachedChildren(recycler);
                 requestLyricAnimationFrame(recycler);
             });
         }
@@ -8722,19 +10531,20 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private int computeActiveLyricsRecyclerDesiredCenter(View recyclerView, int targetIndex) {
-        if (recyclerView == null || recyclerView.getHeight() <= 0) {
+        int anchorHeight = resolveLyricAnchorHeightPx(recyclerView);
+        if (recyclerView == null || anchorHeight <= 0) {
             return 0;
         }
         if (runtimeAppearanceSettings.applePosition) {
             int topInset = resolveAppleTopInsetPx(recyclerView);
             float anchor = resolveLyricMainAnchorCenter(recyclerView, targetIndex);
             return LyricPositionPolicy.desiredCenterPx(
-                    true, recyclerView.getHeight(), 0, topInset, anchor);
+                    true, anchorHeight, 0, topInset, anchor);
         }
         float shiftedOffsetDp = ACTIVE_LYRIC_CENTER_OFFSET_DP - ACTIVE_LYRIC_POSITION_SHIFT_UP_DP;
         return LyricPositionPolicy.desiredCenterPx(
                 false,
-                recyclerView.getHeight(),
+                anchorHeight,
                 dp(recyclerView.getContext(), shiftedOffsetDp),
                 0,
                 0f);
@@ -8905,7 +10715,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     private boolean applyVisibleLyricBlockHeights(View root) {
         if (!ZhiBridgeRuntime.enabled()) return false;
         refreshLyricUiStyleSettingsIfNeeded();
-        officialLyricTextRenderer.setTranslationEnabled(isCurrentPlayerTranslationEnabled());
+        applyAuxiliarySelection(false);
         return applyVisibleLyricBlockHeights(root, currentSettlingOfficialLyricIndex());
     }
 
@@ -8937,6 +10747,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         int topOffset = computeLyricsRecyclerTopOffset(recyclerView, targetIndex);
         OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recyclerView);
         scrollLyricsRecyclerToPositionWithOffset(recyclerView, targetIndex, topOffset);
+        OfficialLyricViewportSupport.sanitizeDirtyAttachedChildren(recyclerView);
         LyricsRecyclerGeometry geometry = captureLyricsRecyclerGeometry(
                 recyclerView,
                 targetIndex);
@@ -8949,6 +10760,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             return;
         }
         recyclerView.scrollBy(0, -delta);
+        OfficialLyricViewportSupport.sanitizeDirtyAttachedChildren(recyclerView);
     }
 
     private boolean scrollLyricsRecyclerToPositionWithOffset(
@@ -9302,6 +11114,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         recentOfficialDrawFrames.remove(textView);
         OfficialLyricViewportSupport.forgetLyricsRecyclerMatch(textView);
         OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(textView);
+        if (officialLyricTextRenderer != null) {
+            officialLyricTextRenderer.invalidateRowViewportEffectState(textView);
+        }
         synchronized (lyricTextBindEpochsLock) {
             lyricTextBindEpochs.remove(textView);
             lyricTextBindRetryPostedEpochs.remove(textView);
@@ -9316,7 +11131,12 @@ public final class LockscreenLyricsModule extends XposedModule {
         // the next immersive lyric surface while alpha=0; the row still needs a complete custom
         // display list before the parent fade begins.
         if (currentWordLyricModel != null || systemUiLyricModeKeepAwakeActive
-                || ZhiBridgeRuntime.hasPendingLyricHandoff()) {
+                || ZhiBridgeRuntime.hasPendingLyricHandoff()
+                || lockscreenTrackLoadingPolicy.isLoading()
+                || pendingEntryDotsHandoffModel != null
+                || lyricModelReplacementInProgress
+                || (ZhiBridgeRuntime.hasCurrentPayload()
+                        && !systemUiLyricParseFailedForCurrentPayload)) {
             return true;
         }
         if (officialLyricDrawSuppressedUntilElapsedMs <= 0L
@@ -9328,6 +11148,34 @@ public final class LockscreenLyricsModule extends XposedModule {
         return now < officialLyricDrawSuppressedUntilElapsedMs
                 || now < lyricRecyclerFadeInUntilElapsedMs
                 || pendingCustomLyricTakeoverFade;
+    }
+
+    private void adoptStandaloneLyricsRecyclerIfAttached() {
+        if (!ZhiBridgeRuntime.enabled()) {
+            return;
+        }
+        if (!lyricsRecyclerHookInstallAttempted) {
+            for (View recycler : snapshotLyricsRecyclerViews()) {
+                if (recycler != null && !lyricsRecyclerHookInstallAttempted) {
+                    tryInstallLyricsRecyclerViewHook(recycler.getClass());
+                    break;
+                }
+            }
+        }
+        View standalone = standaloneImmersiveRecyclerRef.get();
+        if (standalone == null || !standalone.isAttachedToWindow()) {
+            return;
+        }
+        ZhiBridgeRuntime.captureLyricViewState(standalone);
+        if (!lyricsRecyclerHookInstallAttempted) {
+            tryInstallLyricsRecyclerViewHook(standalone.getClass());
+        }
+        if (!isRememberedLyricsRecyclerView(standalone)) {
+            rememberLyricsRecyclerView(standalone);
+        }
+        configureOfficialLyricLineSpacing(standalone);
+        configureOfficialLyricScaleOwnership(standalone);
+        invalidateLyricsRecyclerDescendants(standalone);
     }
 
     private boolean hasCachedLyricTextView(TextView textView) {
@@ -9385,6 +11233,1390 @@ public final class LockscreenLyricsModule extends XposedModule {
             // The Seedling plugin class is loaded lazily. The targeted plugin ClassLoader
             // constructor hook, or its first View attachment, installs the lyric-local hooks.
         }
+    }
+
+    private static boolean isPlaybackTransitioningState(int state) {
+        return state == 6 || state == 8 || state == 9 || state == 10 || state == 11;
+    }
+
+    private boolean currentPlayingForImmersive() {
+        if (hasPrimaryPlaybackControllerBinding() || ZhiBridgeRuntime.active()) {
+            return lastPlaybackIsPlaying
+                    || (isPlaybackTransitioningState(lastSystemUiPlaybackState)
+                    && immersiveControlsController.lastKnownPlaying());
+        }
+        return backgroundFallbackPlaying
+                || (isPlaybackTransitioningState(backgroundFallbackPlaybackState)
+                && immersiveControlsController.lastKnownPlaying());
+    }
+
+    private boolean hasTimedLyricsForImmersive(View recyclerHint) {
+        if (currentWordLyricModel != null
+                || systemUiHasOfficialLyric
+                || lockscreenTrackLoadingPolicy.isLoading()) {
+            return true;
+        }
+        if (recyclerHint != null
+                && recyclerHint.isAttachedToWindow()
+                && readLyricsRecyclerAdapterItemCount(recyclerHint) > 1) {
+            return true;
+        }
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null
+                    && recycler.isAttachedToWindow()
+                    && recycler.getVisibility() == View.VISIBLE
+                    && readLyricsRecyclerAdapterItemCount(recycler) > 1) {
+                return true;
+            }
+        }
+        View standalone = standaloneImmersiveRecyclerRef.get();
+        if (standalone != null
+                && standalone != recyclerHint
+                && standalone.isAttachedToWindow()
+                && standalone.getVisibility() == View.VISIBLE
+                && readLyricsRecyclerAdapterItemCount(standalone) > 1) {
+            return true;
+        }
+        long now = SystemClock.elapsedRealtime();
+        boolean trackGrace = ZhiBridgeRuntime.hasPendingLyricHandoff()
+                || officialLyricDrawSuppressedUntilElapsedMs > now
+                || pendingCustomLyricTakeoverFade
+                || (lastSystemUiTrackIdentityChangedAtElapsedMs > 0L
+                && now - lastSystemUiTrackIdentityChangedAtElapsedMs <= IMMERSIVE_TRACK_TRANSITION_GRACE_MS);
+        if (trackGrace) {
+            return immersiveControlsController.lastKnownHasTimedLyrics();
+        }
+        return false;
+    }
+
+    private View firstAttachedVisibleImmersiveLyricsRecyclerView() {
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null
+                    && recycler.isAttachedToWindow()
+                    && recycler.getVisibility() == View.VISIBLE) {
+                return recycler;
+            }
+        }
+        View standalone = standaloneImmersiveRecyclerRef.get();
+        if (standalone != null
+                && standalone.isAttachedToWindow()
+                && standalone.getVisibility() == View.VISIBLE) {
+            return standalone;
+        }
+        return null;
+    }
+
+    private boolean hasAttachedVisibleLyricsRecyclerView() {
+        return firstAttachedVisibleImmersiveLyricsRecyclerView() != null;
+    }
+
+    private View firstShownImmersiveLyricsRecyclerView() {
+        View primary = firstAttachedVisibleImmersiveLyricsRecyclerView();
+        if (primary != null && primary.isShown()) {
+            return primary;
+        }
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null
+                    && recycler.isAttachedToWindow()
+                    && recycler.getVisibility() == View.VISIBLE
+                    && recycler.isShown()) {
+                return recycler;
+            }
+        }
+        View standalone = standaloneImmersiveRecyclerRef.get();
+        if (standalone != null
+                && standalone.isAttachedToWindow()
+                && standalone.getVisibility() == View.VISIBLE
+                && standalone.isShown()) {
+            return standalone;
+        }
+        return null;
+    }
+
+    private boolean isScreenInteractiveForImmersive(Context context) {
+        PowerManager powerManager = screenTimeoutPowerManager;
+        if (powerManager == null) {
+            Context appContext = applicationContextOf(
+                    context != null ? context : currentApplicationContext());
+            if (appContext != null) {
+                try {
+                    powerManager = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+                    if (powerManager != null) {
+                        screenTimeoutPowerManager = powerManager;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (powerManager != null) {
+            try {
+                return powerManager.isInteractive();
+            } catch (Throwable ignored) {
+            }
+        }
+        return !screenTimeoutPausedByScreenOff;
+    }
+
+    private boolean isStatusBarDozingLive() {
+        Object controller = statusBarStateControllerRef.get();
+        if (controller != null) {
+            Method method = statusBarIsDozingMethod;
+            if (method != null) {
+                try {
+                    Object res = method.invoke(controller);
+                    if (res instanceof Boolean) {
+                        boolean live = (Boolean) res;
+                        statusBarDozing = live;
+                        return live;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return statusBarDozing;
+    }
+
+    private boolean isDeviceInteractiveAndNotDozing(Context context) {
+        return isScreenInteractiveForImmersive(context) && !isStatusBarDozingLive();
+    }
+
+    private void notifyImmersiveWakeFromAodOrScreenOn(Context context) {
+        Context effective = context != null ? context : currentApplicationContext();
+        ensureScreenTimeoutReceiver(effective);
+        View visibleRecycler = firstShownImmersiveLyricsRecyclerView();
+        boolean playing = currentPlayingForImmersive();
+        boolean hasTimed = visibleRecycler != null
+                ? hasTimedLyricsForImmersive(visibleRecycler)
+                : hasTimedLyricsForImmersive(null);
+        boolean keyguardLocked = isDeviceKeyguardLocked(effective);
+        immersiveControlsController.onScreenOn(
+                keyguardLocked,
+                visibleRecycler,
+                playing,
+                hasTimed,
+                effective);
+        notificationCapsuleController.onScreenOn(keyguardLocked);
+    }
+
+    private void reconcileImmersiveInteractiveWakeState(Context context) {
+        if (!runtimeAppearanceSettings.immersiveLyricControls) {
+            return;
+        }
+        Context effective = context != null ? context : currentApplicationContext();
+        if (!isDeviceInteractiveAndNotDozing(effective)) {
+            return;
+        }
+        ensureScreenTimeoutReceiver(effective);
+        View shownRecycler = firstShownImmersiveLyricsRecyclerView();
+        boolean playing = currentPlayingForImmersive();
+        boolean hasTimed = shownRecycler != null
+                ? hasTimedLyricsForImmersive(shownRecycler)
+                : hasTimedLyricsForImmersive(null);
+        immersiveControlsController.reconcileActiveWakeState(
+                isDeviceKeyguardLocked(effective),
+                shownRecycler,
+                playing,
+                hasTimed,
+                effective);
+    }
+
+    private void activateImmersiveRecyclerIfAlreadyVisible() {
+        if (!runtimeAppearanceSettings.immersiveLyricControls
+                || immersiveControlsController.isLyricModeActive()) {
+            return;
+        }
+        View visibleRecycler = firstAttachedVisibleImmersiveLyricsRecyclerView();
+        if (visibleRecycler == null || !visibleRecycler.isShown()) {
+            return;
+        }
+        ensureScreenTimeoutReceiver(visibleRecycler.getContext());
+        boolean hasTimed = hasTimedLyricsForImmersive(visibleRecycler);
+        immersiveControlsController.onLyricsRecyclerVisible(
+                visibleRecycler,
+                isDeviceKeyguardLocked(visibleRecycler.getContext()),
+                currentPlayingForImmersive(),
+                hasTimed);
+        if (!ZhiBridgeRuntime.active() && !hasTimed) {
+            scheduleStandaloneTimedLyricRecheck(visibleRecycler);
+        }
+    }
+
+    private void scheduleImmersiveRecyclerShownPostCheck(View recycler, boolean checkStandaloneTimed) {
+        if (recycler == null) {
+            return;
+        }
+        WeakReference<View> ref = new WeakReference<>(recycler);
+        recycler.post(() -> {
+            View target = ref.get();
+            if (!runtimeAppearanceSettings.immersiveLyricControls
+                    || target == null
+                    || !target.isAttachedToWindow()
+                    || target.getVisibility() != View.VISIBLE
+                    || !target.isShown()) {
+                return;
+            }
+            ensureScreenTimeoutReceiver(target.getContext());
+            boolean hasTimed = hasTimedLyricsForImmersive(target);
+            immersiveControlsController.onLyricsRecyclerVisible(
+                    target,
+                    isDeviceKeyguardLocked(target.getContext()),
+                    currentPlayingForImmersive(),
+                    hasTimed);
+            if (checkStandaloneTimed && !ZhiBridgeRuntime.active() && !hasTimed) {
+                scheduleStandaloneTimedLyricRecheck(target);
+            }
+        });
+    }
+
+    private void scheduleImmersiveTrackTransitionRecheck() {
+        mainHandler.removeCallbacks(immersiveTrackTransitionRecheckRunnable);
+        mainHandler.postDelayed(
+                immersiveTrackTransitionRecheckRunnable,
+                IMMERSIVE_TRACK_TRANSITION_GRACE_MS + 100L);
+    }
+
+    private void notifyImmersivePlaybackStateChanged() {
+        Context context = currentApplicationContext();
+        if (runtimeAppearanceSettings.immersiveLyricControls
+                && (immersiveControlsController.needsInteractiveWakeHeal()
+                || !immersiveControlsController.isLyricModeActive())
+                && isDeviceInteractiveAndNotDozing(context)) {
+            reconcileImmersiveInteractiveWakeState(context);
+            return;
+        }
+        immersiveControlsController.onPlaybackStateChanged(
+                isDeviceKeyguardLocked(context),
+                currentPlayingForImmersive(),
+                hasTimedLyricsForImmersive(null));
+    }
+
+    private void scheduleStandaloneTimedLyricRecheck(View recycler) {
+        if (recycler == null) {
+            return;
+        }
+        WeakReference<View> ref = new WeakReference<>(recycler);
+        mainHandler.postDelayed(() -> {
+            View target = ref.get();
+            if (ZhiBridgeRuntime.active()
+                    || target == null
+                    || !target.isAttachedToWindow()
+                    || target.getVisibility() != View.VISIBLE
+                    || !target.isShown()) {
+                return;
+            }
+            if (readLyricsRecyclerAdapterItemCount(target) > 1) {
+                immersiveControlsController.onPlaybackStateChanged(
+                        isDeviceKeyguardLocked(target.getContext()),
+                        currentPlayingForImmersive(),
+                        true);
+            }
+        }, 350L);
+    }
+
+    private void syncAllLyricsMarginsForImmersive() {
+        if (!ZhiBridgeRuntime.enabled()) {
+            return;
+        }
+        for (View recycler : snapshotLyricsRecyclerViews()) {
+            if (recycler != null
+                    && recycler.isAttachedToWindow()
+                    && recycler.getHeight() > 0) {
+                syncLyricsRecyclerPositionMargins(
+                        recycler,
+                        resolveConfiguredOrNativeLineSpacingPx(recycler));
+            }
+        }
+    }
+
+    private int resolveLyricAnchorHeightPx(View recyclerView) {
+        if (recyclerView == null) {
+            return 0;
+        }
+        int height = recyclerView.getHeight();
+        int extra = immersiveControlsController.extraBottomPxForRecycler(recyclerView);
+        return extra > 0 && height > extra ? height - extra : height;
+    }
+
+    @SuppressLint("PrivateApi") // LSPosed hooks target ColorOS 17 lockscreen immersive SystemUI classes.
+    private synchronized void tryInstallLockscreenImmersiveControlsHooks(ClassLoader classLoader) {
+        if (lockscreenImmersiveControlsHooksInstalled || classLoader == null) {
+            return;
+        }
+        immersiveControlsController.setNotificationCapsuleBridge(notificationCapsuleController);
+        notificationCapsuleController.setUserInteractionCallback(
+                immersiveControlsController::onUserInteraction);
+        notificationCapsuleController.setSafeBoundsProvider(
+                immersiveControlsController::computeBottomShortcutSafeHorizontalBounds);
+        notificationCapsuleController.setNotificationPresenceChangedCallback(
+                immersiveControlsController::onNotificationPresenceChanged);
+        immersiveControlsController.setRevealVisualTickCallback(() -> {
+            if (useHeaderTopLeftTranslationButton(currentApplicationContext())) {
+                headerTranslationButtonController.refreshAll();
+            }
+        });
+        immersiveControlsController.setPostWakeReconcileCallback(
+                () -> reconcileImmersiveInteractiveWakeState(currentApplicationContext()));
+        immersiveControlsController.setLayoutSettledCallback(() -> {
+            if (!ZhiBridgeRuntime.enabled() || currentWordLyricModel == null) {
+                return;
+            }
+            for (View recycler : snapshotLyricsRecyclerViews()) {
+                int pendingGen =
+                        immersiveControlsController.peekPendingSettledBlurSyncGeneration(recycler);
+                if (pendingGen <= 0) {
+                    officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                            recycler, true, currentWordLyricModel);
+                } else {
+                    scheduleSettledBlurFallback(recycler, pendingGen);
+                }
+            }
+        });
+        immersiveControlsController.setMaxExpandChangedCallback(this::syncAllLyricsMarginsForImmersive);
+        immersiveControlsController.setPrepareBeforeExpandCallback(this::syncAllLyricsMarginsForImmersive);
+        immersiveControlsController.setCurtainVisualBoundsChangedCallback(recycler -> {
+            if (ZhiBridgeRuntime.enabled() && currentWordLyricModel != null && recycler != null) {
+                officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                        recycler, false, currentWordLyricModel);
+            }
+        });
+        int hooked = 0;
+        try {
+            Class<?> bgContainerClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.immersive.OplusImmersiveBgContainer");
+            Method onMeasure = bgContainerClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(bgContainerClass, "onMeasure", int.class, int.class);
+            if (onMeasure != null) {
+                onMeasure.setAccessible(true);
+                hook(onMeasure)
+                        .setId("zhicolor:immersive-bg-container-measure")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            Object self = chain.getThisObject();
+                            if (self instanceof ViewGroup
+                                    && (runtimeAppearanceSettings.immersiveLyricControls
+                                            || runtimeAppearanceSettings.lockscreenMusicNotificationTextLine)) {
+                                ViewGroup container = (ViewGroup) self;
+                                ensureScreenTimeoutReceiver(container.getContext());
+                                if (runtimeAppearanceSettings.lockscreenMusicNotificationTextLine) {
+                                    notificationCapsuleController.observeImmersiveBgContainer(container);
+                                }
+                                if (runtimeAppearanceSettings.immersiveLyricControls) {
+                                    if (immersiveControlsController.needsInteractiveWakeHeal()) {
+                                        reconcileImmersiveInteractiveWakeState(container.getContext());
+                                    }
+                                    activateImmersiveRecyclerIfAlreadyVisible();
+                                    immersiveControlsController.onImmersiveBgContainerMeasured(
+                                            container,
+                                            ((Number) chain.getArg(0)).intValue(),
+                                            ((Number) chain.getArg(1)).intValue());
+                                }
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+            Method onLayout = bgContainerClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(
+                            bgContainerClass,
+                            "onLayout",
+                            boolean.class,
+                            int.class,
+                            int.class,
+                            int.class,
+                            int.class);
+            if (onLayout != null) {
+                onLayout.setAccessible(true);
+                hook(onLayout)
+                        .setId("zhicolor:immersive-bg-container-layout")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object self = chain.getThisObject();
+                            if (self instanceof ViewGroup
+                                    && runtimeAppearanceSettings.immersiveLyricControls) {
+                                immersiveControlsController.onImmersiveBgContainerBeforeLayout(
+                                        (ViewGroup) self);
+                            }
+                            Object result = chain.proceed();
+                            if (self instanceof ViewGroup
+                                    && runtimeAppearanceSettings.immersiveLyricControls) {
+                                immersiveControlsController.onImmersiveBgContainerLaidOut(
+                                        (ViewGroup) self);
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusImmersiveBgContainer#onMeasure", t);
+        }
+
+        try {
+            Class<?> touchHandlerClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.immersive.OplusImmersiveTouchHandler");
+            Class<?> gestureTypeClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.immersive.OplusImmersiveTouchHandler$GestureType");
+            if (touchHandlerClass != null) {
+                Method onTouchEvent = findMethodIncludingSuperclasses(
+                        touchHandlerClass, "onTouchEvent", MotionEvent.class);
+                if (onTouchEvent != null) {
+                    onTouchEvent.setAccessible(true);
+                    hook(onTouchEvent)
+                            .setId("zhicolor:immersive-touch-handler-event")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (runtimeAppearanceSettings.immersiveLyricControls) {
+                                    immersiveControlsController.observeTouchHandler(
+                                            chain.getThisObject());
+                                }
+                                Object arg0 = chain.getArg(0);
+                                if (arg0 instanceof MotionEvent) {
+                                    MotionEvent motionEvent = (MotionEvent) arg0;
+                                    if (motionEvent.getActionMasked() == MotionEvent.ACTION_DOWN
+                                            && runtimeAppearanceSettings.immersiveLyricControls
+                                            && (!immersiveControlsController.isLyricModeActive()
+                                            || immersiveControlsController.needsInteractiveWakeHeal())) {
+                                        Object self = chain.getThisObject();
+                                        Context touchContext = self instanceof View
+                                                ? ((View) self).getContext()
+                                                : currentApplicationContext();
+                                        reconcileImmersiveInteractiveWakeState(touchContext);
+                                    }
+                                    if (immersiveControlsController.isTrackingUserActivity()) {
+                                        immersiveControlsController.onLockscreenTouchEvent(motionEvent);
+                                    }
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                }
+                if (gestureTypeClass != null) {
+                    Method handleGesture = findMethodIncludingSuperclasses(
+                            touchHandlerClass, "handleGesture", gestureTypeClass, float.class, float.class);
+                    if (handleGesture != null) {
+                        handleGesture.setAccessible(true);
+                        hook(handleGesture)
+                                .setId("zhicolor:immersive-touch-handler-gesture")
+                                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                .intercept(chain -> {
+                                    if (immersiveControlsController.tryConsumeWakeTapGesture(chain.getArg(0))) {
+                                        return null;
+                                    }
+                                    return chain.proceed();
+                                });
+                        hooked++;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusImmersiveTouchHandler", t);
+        }
+
+        try {
+            Class<?> shadeWindowClass = optionalClass(
+                    classLoader,
+                    "com.android.systemui.shade.NotificationShadeWindowView");
+            Method dispatchTouchEvent = shadeWindowClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(shadeWindowClass, "dispatchTouchEvent", MotionEvent.class);
+            if (dispatchTouchEvent != null) {
+                dispatchTouchEvent.setAccessible(true);
+                hook(dispatchTouchEvent)
+                        .setId("zhicolor:immersive-shade-window-dispatch-touch")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object arg0 = chain.getArg(0);
+                            if (arg0 instanceof MotionEvent) {
+                                MotionEvent motionEvent = (MotionEvent) arg0;
+                                if (motionEvent.getActionMasked() == MotionEvent.ACTION_DOWN
+                                        && runtimeAppearanceSettings.immersiveLyricControls
+                                        && (!immersiveControlsController.isLyricModeActive()
+                                        || immersiveControlsController.needsInteractiveWakeHeal())) {
+                                    Object self = chain.getThisObject();
+                                    Context touchContext = self instanceof View
+                                            ? ((View) self).getContext()
+                                            : currentApplicationContext();
+                                    reconcileImmersiveInteractiveWakeState(touchContext);
+                                }
+                                if (notificationCapsuleController.isTrackingOutsideCollapseTap()) {
+                                    notificationCapsuleController.onShadeWindowTouchEvent(
+                                            motionEvent, immersiveControlsController);
+                                }
+                                if (immersiveControlsController.isTrackingUserActivity()
+                                        && immersiveControlsController.onShadeWindowTouchEvent(motionEvent)) {
+                                    MotionEvent cancel = MotionEvent.obtain(motionEvent);
+                                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                                    try {
+                                        chain.proceed(new Object[]{ cancel });
+                                    } finally {
+                                        cancel.recycle();
+                                    }
+                                    return Boolean.TRUE;
+                                }
+                            }
+                            return chain.proceed();
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook NotificationShadeWindowView#dispatchTouchEvent", t);
+        }
+
+        try {
+            Class<?> binderClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.keyguard.ui.binder.OplusKeyguardBottomAreaViewBinder");
+            Method bindMethod = null;
+            if (binderClass != null) {
+                for (Method candidate : binderClass.getDeclaredMethods()) {
+                    if (!"bind".equals(candidate.getName())) {
+                        continue;
+                    }
+                    Class<?>[] params = candidate.getParameterTypes();
+                    if (params.length == 6 && View.class.isAssignableFrom(params[1])) {
+                        bindMethod = candidate;
+                        break;
+                    }
+                }
+            }
+            if (bindMethod != null) {
+                bindMethod.setAccessible(true);
+                hook(bindMethod)
+                        .setId("zhicolor:immersive-bottom-area-bind")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            Object viewArg = chain.getArg(1);
+                            if (viewArg instanceof ViewGroup) {
+                                immersiveControlsController.observeBottomAreaBinding(
+                                        (ViewGroup) viewArg,
+                                        chain.getArg(3),
+                                        chain.getArg(4));
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusKeyguardBottomAreaViewBinder#bind", t);
+        }
+
+        try {
+            Class<?> bottomAreaViewClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.keyguard.ui.view.OplusKeyguardBottomAreaView");
+            Method onAttached = bottomAreaViewClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(bottomAreaViewClass, "onAttachedToWindow");
+            if (onAttached != null) {
+                onAttached.setAccessible(true);
+                hook(onAttached)
+                        .setId("zhicolor:immersive-bottom-area-attached")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            Object self = chain.getThisObject();
+                            if (self instanceof ViewGroup) {
+                                ViewGroup bottomView = (ViewGroup) self;
+                                ensureScreenTimeoutReceiver(bottomView.getContext());
+                                immersiveControlsController.observeBottomAreaView(bottomView);
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusKeyguardBottomAreaView#onAttachedToWindow", t);
+        }
+
+        try {
+            Class<?> styleBaseUiClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.keyguard.clockstyle.OplusKeyguardStyleBaseUIControllerImpl");
+            Method tryUpdateAffordance = styleBaseUiClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(
+                            styleBaseUiClass, "tryUpdateAffordanceContainer");
+            if (tryUpdateAffordance != null) {
+                tryUpdateAffordance.setAccessible(true);
+                hook(tryUpdateAffordance)
+                        .setId("zhicolor:immersive-style-baseui-affordance")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            immersiveControlsController.observeStyleBaseUIController(
+                                    chain.getThisObject());
+                            return result;
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusKeyguardStyleBaseUIControllerImpl#tryUpdateAffordanceContainer", t);
+        }
+
+        try {
+            Class<?> sbStateClass = optionalClass(
+                    classLoader,
+                    "com.android.systemui.statusbar.StatusBarStateControllerImpl");
+            Method setIsDozing = sbStateClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(sbStateClass, "setIsDozing", boolean.class);
+            Method isDozing = sbStateClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(sbStateClass, "isDozing");
+            if (isDozing != null) {
+                isDozing.setAccessible(true);
+                statusBarIsDozingMethod = isDozing;
+            }
+            if (setIsDozing != null) {
+                setIsDozing.setAccessible(true);
+                hook(setIsDozing)
+                        .setId("zhicolor:immersive-statusbar-dozing")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object self = chain.getThisObject();
+                            if (self != null) {
+                                statusBarStateControllerRef = new WeakReference<>(self);
+                            }
+                            Object result = chain.proceed();
+                            Object arg0 = chain.getArg(0);
+                            if (arg0 instanceof Boolean) {
+                                boolean dozing = (Boolean) arg0;
+                                statusBarDozing = dozing;
+                                if (runtimeAppearanceSettings.immersiveLyricControls
+                                        || runtimeAppearanceSettings.lockscreenMusicNotificationTextLine) {
+                                    if (dozing) {
+                                        immersiveControlsController.onAodChanged(true);
+                                        notificationCapsuleController.onAodChanged(true);
+                                    } else {
+                                        Context ctx = currentApplicationContext();
+                                        if (isScreenInteractiveForImmersive(ctx)) {
+                                            notifyImmersiveWakeFromAodOrScreenOn(ctx);
+                                        } else {
+                                            immersiveControlsController.onAodChanged(false);
+                                            notificationCapsuleController.onAodChanged(false);
+                                        }
+                                    }
+                                }
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook StatusBarStateControllerImpl#setIsDozing", t);
+        }
+
+        try {
+            Class<?> immersiveCardControlClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.immersive.ImmersiveCardControl");
+            Method hideImmersive = immersiveCardControlClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(
+                            immersiveCardControlClass,
+                            "hide",
+                            int.class,
+                            int.class,
+                            boolean.class,
+                            String.class);
+            if (hideImmersive != null) {
+                hideImmersive.setAccessible(true);
+                hook(hideImmersive)
+                        .setId("zhicolor:immersive-card-control-hide")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            if (runtimeAppearanceSettings.immersiveLyricControls
+                                    || runtimeAppearanceSettings.lockscreenMusicNotificationTextLine) {
+                                Object arg1 = chain.getArg(1);
+                                Object arg2 = chain.getArg(2);
+                                Object arg3 = chain.getArg(3);
+                                int toState = arg1 instanceof Number
+                                        ? ((Number) arg1).intValue() : -1;
+                                boolean animate = Boolean.TRUE.equals(arg2);
+                                String reason = arg3 instanceof String ? (String) arg3 : "";
+                                boolean keyguardLocked =
+                                        isDeviceKeyguardLocked(currentApplicationContext());
+                                if (runtimeAppearanceSettings.immersiveLyricControls) {
+                                    immersiveControlsController.onImmersiveCardControlHide(
+                                            toState,
+                                            animate,
+                                            reason,
+                                            keyguardLocked);
+                                }
+                                notificationCapsuleController.onImmersiveCardControlHide(
+                                        toState, keyguardLocked);
+                            }
+                            return chain.proceed();
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook ImmersiveCardControl#hide", t);
+        }
+
+        try {
+            Class<?> viewManagerClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.immersive.OplusImmersiveViewManager");
+            Method applyVisibility = viewManagerClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(viewManagerClass, "applyImmersiveVisibility");
+            if (applyVisibility != null) {
+                Field bouncerShowingField = resolveCachedField(viewManagerClass, "bouncerShowing");
+                Field allowShowField = resolveCachedField(viewManagerClass, "isAllowToShowImmersiveView");
+                Field suppressedField = resolveCachedField(viewManagerClass, "immersiveShowSuppressed");
+                applyVisibility.setAccessible(true);
+                hook(applyVisibility)
+                        .setId("zhicolor:immersive-apply-visibility")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            if (runtimeAppearanceSettings.immersiveLyricControls
+                                    || runtimeAppearanceSettings.lockscreenMusicNotificationTextLine) {
+                                Object self = chain.getThisObject();
+                                boolean bouncer =
+                                        Boolean.TRUE.equals(readField(self, bouncerShowingField));
+                                Object allowVal = readField(self, allowShowField);
+                                boolean allow =
+                                        !(allowVal instanceof Boolean) || (Boolean) allowVal;
+                                boolean suppressedFlag =
+                                        Boolean.TRUE.equals(readField(self, suppressedField));
+                                boolean suppressed = bouncer || !allow || suppressedFlag;
+                                if (runtimeAppearanceSettings.immersiveLyricControls) {
+                                    immersiveControlsController
+                                            .onSystemUiImmersiveSuppressionChanged(suppressed);
+                                    if (!suppressed) {
+                                        reconcileImmersiveInteractiveWakeState(
+                                                currentApplicationContext());
+                                    }
+                                }
+                                notificationCapsuleController
+                                        .onSystemUiSuppressionChanged(suppressed);
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusImmersiveViewManager#applyImmersiveVisibility", t);
+        }
+
+        try {
+            Class<?> customRowClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.statusbar.notification.customcard.OplusCustomRow");
+            Method updateResource = customRowClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(customRowClass, "updateResource", boolean.class);
+            if (updateResource != null) {
+                updateResource.setAccessible(true);
+                hook(updateResource)
+                        .setId("zhicolor:immersive-custom-row-update-resource")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            if (Boolean.TRUE.equals(chain.getArg(0))) {
+                                Object self = chain.getThisObject();
+                                if (self instanceof ViewGroup
+                                        && immersiveControlsController.isCardActivelyManaged((ViewGroup) self)) {
+                                    immersiveControlsController.onCardBackgroundRebuilt((ViewGroup) self);
+                                }
+                            }
+                            return result;
+                        });
+                hooked++;
+            }
+            Method setTranslationY = customRowClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(customRowClass, "setTranslationY", float.class);
+            if (setTranslationY != null) {
+                setTranslationY.setAccessible(true);
+                hook(setTranslationY)
+                        .setId("zhicolor:immersive-custom-row-set-translation-y")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object self = chain.getThisObject();
+                            Object arg0 = chain.getArg(0);
+                            if (!immersiveControlsController.isApplyingManagedCardVisual()
+                                    && self instanceof ViewGroup
+                                    && arg0 instanceof Number
+                                    && immersiveControlsController.isCardActivelyManaged((ViewGroup) self)) {
+                                ViewGroup card = (ViewGroup) self;
+                                float incomingY = ((Number) arg0).floatValue();
+                                float rewrittenY = immersiveControlsController
+                                        .onExternalCardSetTranslationY(card, incomingY);
+                                float savedCurrentTy = immersiveControlsController
+                                        .decoupleCustomRowCurrentTranslationY(card, rewrittenY);
+                                try {
+                                    return chain.proceed(new Object[]{ Float.valueOf(rewrittenY) });
+                                } finally {
+                                    immersiveControlsController
+                                            .restoreCustomRowCurrentTranslationY(card, savedCurrentTy);
+                                }
+                            }
+                            return chain.proceed();
+                        });
+                hooked++;
+            }
+            Method dispatchTouchEvent = customRowClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(
+                            customRowClass, "dispatchTouchEvent", MotionEvent.class);
+            if (dispatchTouchEvent != null) {
+                dispatchTouchEvent.setAccessible(true);
+                hook(dispatchTouchEvent)
+                        .setId("zhicolor:immersive-custom-row-dispatch-touch")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object self = chain.getThisObject();
+                            if (self instanceof ViewGroup
+                                    && immersiveControlsController.shouldBlockCardTouch((ViewGroup) self)) {
+                                return Boolean.FALSE;
+                            }
+                            return chain.proceed();
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusCustomRow#updateResource/setTranslationY/dispatchTouchEvent", t);
+        }
+
+        try {
+            Class<?> expandableViewExClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.statusbar.notification.row.OplusExpandableViewExImpl");
+            Method onDispatchTouchEvent = expandableViewExClass == null
+                    ? null
+                    : findMethodIncludingSuperclasses(
+                            expandableViewExClass, "onDispatchTouchEvent", MotionEvent.class);
+            if (onDispatchTouchEvent != null) {
+                onDispatchTouchEvent.setAccessible(true);
+                hook(onDispatchTouchEvent)
+                        .setId("zhicolor:immersive-expandable-ex-dispatch-touch")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            if (immersiveControlsController.shouldBlockExpandableViewExTouch(
+                                    chain.getThisObject())) {
+                                return null;
+                            }
+                            return chain.proceed();
+                        });
+                hooked++;
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusExpandableViewExImpl#onDispatchTouchEvent", t);
+        }
+
+        try {
+            Class<?> customRowViewStateClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.statusbar.notification.customcard.OplusCustomRow$OplusCustomRowViewState");
+            if (customRowViewStateClass != null) {
+                Method applyToView = customRowViewStateClass.getDeclaredMethod("applyToView", View.class);
+                applyToView.setAccessible(true);
+                hook(applyToView)
+                        .setId("zhicolor:immersive-custom-row-viewstate-apply")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object viewArg = chain.getArg(0);
+                            Object result = chain.proceed();
+                            if (viewArg instanceof ViewGroup
+                                    && immersiveControlsController.isCardActivelyManaged((ViewGroup) viewArg)) {
+                                immersiveControlsController.onManagedCardViewStateApplied(
+                                        (ViewGroup) viewArg, chain.getThisObject());
+                            }
+                            return result;
+                        });
+                hooked++;
+
+                Class<?> animationPropsClass = optionalClass(
+                        classLoader,
+                        "com.android.systemui.statusbar.notification.stack.AnimationProperties");
+                if (animationPropsClass != null) {
+                    Method animateTo = customRowViewStateClass.getDeclaredMethod(
+                            "animateTo", View.class, animationPropsClass);
+                    animateTo.setAccessible(true);
+                    hook(animateTo)
+                            .setId("zhicolor:immersive-custom-row-viewstate-animate")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object viewArg = chain.getArg(0);
+                                boolean intercepted = viewArg instanceof ViewGroup
+                                        && immersiveControlsController
+                                        .shouldInterceptViewStateAnimateTo((ViewGroup) viewArg);
+                                if (intercepted) {
+                                    immersiveControlsController
+                                            .prepareManagedCardForViewStateAnimateTo((ViewGroup) viewArg);
+                                }
+                                try {
+                                    return chain.proceed();
+                                } finally {
+                                    if (intercepted) {
+                                        immersiveControlsController.onManagedCardViewStateApplied(
+                                                (ViewGroup) viewArg, chain.getThisObject());
+                                    }
+                                }
+                            });
+                    hooked++;
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook OplusCustomRow$OplusCustomRowViewState", t);
+        }
+
+        lockscreenImmersiveControlsHooksInstalled = true;
+        infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED,
+                "Installed lockscreen immersive controls hooks, count=" + hooked);
+    }
+
+    @SuppressLint("PrivateApi") // LSPosed hooks target ColorOS 15/16/17 lockscreen capsule classes with soft probing.
+    private synchronized void tryInstallLockscreenNotificationCapsuleHooks(ClassLoader classLoader) {
+        if (lockscreenNotificationCapsuleHooksInstalled || classLoader == null) {
+            return;
+        }
+        int hooked = 0;
+        try {
+            Class<?> ctrlClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.capsule.NotificationCapsuleContainerControllerImpl");
+            if (ctrlClass != null) {
+                Method onViewAttached = findMethodIncludingSuperclasses(ctrlClass, "onViewAttached");
+                if (onViewAttached != null) {
+                    onViewAttached.setAccessible(true);
+                    hook(onViewAttached)
+                            .setId("zhicolor:capsule-ctrl-view-attached")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                notificationCapsuleController.observeContainerController(
+                                        chain.getThisObject());
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method onViewDetached = findMethodIncludingSuperclasses(ctrlClass, "onViewDetached");
+                if (onViewDetached != null) {
+                    onViewDetached.setAccessible(true);
+                    hook(onViewDetached)
+                            .setId("zhicolor:capsule-ctrl-view-detached")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                notificationCapsuleController.onContainerControllerDetached(
+                                        chain.getThisObject());
+                                return chain.proceed();
+                            });
+                    hooked++;
+                }
+                Method updateAlpha = findMethodIncludingSuperclasses(
+                        ctrlClass, "updateKeyguardCapsuleViewAlpha", float.class);
+                if (updateAlpha != null) {
+                    updateAlpha.setAccessible(true);
+                    hook(updateAlpha)
+                            .setId("zhicolor:capsule-ctrl-update-alpha")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object arg0 = chain.getArg(0);
+                                if (arg0 instanceof Number
+                                        && !notificationCapsuleController.isApplyingManagedCapsuleVisual()) {
+                                    float incoming = ((Number) arg0).floatValue();
+                                    float rewritten = notificationCapsuleController
+                                            .onExternalCapsuleAlphaFromController(
+                                                    chain.getThisObject(), incoming);
+                                    if (Float.compare(rewritten, incoming) != 0) {
+                                        return chain.proceed(new Object[]{ Float.valueOf(rewritten) });
+                                    }
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                }
+                Method updateScale = findMethodIncludingSuperclasses(
+                        ctrlClass, "updateScaleWithPivot", float.class, float.class, float.class);
+                if (updateScale != null) {
+                    updateScale.setAccessible(true);
+                    hook(updateScale)
+                            .setId("zhicolor:capsule-ctrl-update-scale")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                boolean external = !notificationCapsuleController
+                                        .isApplyingManagedCapsuleVisual();
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                if (external) {
+                                    Object arg0 = chain.getArg(0);
+                                    Object arg1 = chain.getArg(1);
+                                    Object arg2 = chain.getArg(2);
+                                    if (arg0 instanceof Number
+                                            && arg1 instanceof Number
+                                            && arg2 instanceof Number) {
+                                        notificationCapsuleController
+                                                .onExternalCapsuleScaleWithPivot(
+                                                        self,
+                                                        ((Number) arg0).floatValue(),
+                                                        ((Number) arg1).floatValue(),
+                                                        ((Number) arg2).floatValue());
+                                    } else {
+                                        notificationCapsuleController.observeContainerController(
+                                                self);
+                                    }
+                                } else {
+                                    notificationCapsuleController.observeContainerController(self);
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook NotificationCapsuleContainerControllerImpl", t);
+        }
+
+        try {
+            Class<?> containerClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.capsule.NotificationCapsuleContainer");
+            if (containerClass != null) {
+                Method addContainerView = findMethodIncludingSuperclasses(
+                        containerClass, "addContainerView", View.class);
+                if (addContainerView != null) {
+                    addContainerView.setAccessible(true);
+                    hook(addContainerView)
+                            .setId("zhicolor:capsule-container-add")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                if (self instanceof ViewGroup) {
+                                    notificationCapsuleController.onCapsuleChildrenChanged(
+                                            (ViewGroup) self);
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method addContainerViewAt = findMethodIncludingSuperclasses(
+                        containerClass, "addContainerViewAt", View.class, int.class);
+                if (addContainerViewAt != null) {
+                    addContainerViewAt.setAccessible(true);
+                    hook(addContainerViewAt)
+                            .setId("zhicolor:capsule-container-add-at")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                if (self instanceof ViewGroup) {
+                                    notificationCapsuleController.onCapsuleChildrenChanged(
+                                            (ViewGroup) self);
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method removeContainerView = findMethodIncludingSuperclasses(
+                        containerClass, "removeContainerView", View.class);
+                if (removeContainerView != null) {
+                    removeContainerView.setAccessible(true);
+                    hook(removeContainerView)
+                            .setId("zhicolor:capsule-container-remove")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                if (self instanceof ViewGroup) {
+                                    notificationCapsuleController.onCapsuleChildrenChanged(
+                                            (ViewGroup) self);
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method updateColor = findMethodIncludingSuperclasses(
+                        containerClass, "updateCapsuleContentColor", boolean.class);
+                if (updateColor != null) {
+                    updateColor.setAccessible(true);
+                    hook(updateColor)
+                            .setId("zhicolor:capsule-container-color")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object arg0 = chain.getArg(0);
+                                if (arg0 instanceof Boolean) {
+                                    notificationCapsuleController.onSystemWallpaperLightChanged(
+                                            (Boolean) arg0);
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method setVisibility = findMethodIncludingSuperclasses(
+                        containerClass, "setVisibility", int.class);
+                if (setVisibility != null) {
+                    setVisibility.setAccessible(true);
+                    hook(setVisibility)
+                            .setId("zhicolor:capsule-container-visibility")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                Object arg0 = chain.getArg(0);
+                                if (self instanceof ViewGroup && arg0 instanceof Number) {
+                                    notificationCapsuleController.onExternalCapsuleVisibility(
+                                            (ViewGroup) self, ((Number) arg0).intValue());
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method setShowing = findMethodIncludingSuperclasses(
+                        containerClass, "setShowing", boolean.class);
+                if (setShowing != null) {
+                    setShowing.setAccessible(true);
+                    hook(setShowing)
+                            .setId("zhicolor:capsule-container-showing")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                Object arg0 = chain.getArg(0);
+                                if (self instanceof ViewGroup && arg0 instanceof Boolean) {
+                                    notificationCapsuleController.onCapsuleContainerShowingChanged(
+                                            (ViewGroup) self, (Boolean) arg0);
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+                Method onInterceptTouch = findMethodIncludingSuperclasses(
+                        containerClass, "onInterceptTouchEvent", MotionEvent.class);
+                if (onInterceptTouch != null) {
+                    onInterceptTouch.setAccessible(true);
+                    hook(onInterceptTouch)
+                            .setId("zhicolor:capsule-container-intercept-touch")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object self = chain.getThisObject();
+                                if (self instanceof ViewGroup
+                                        && notificationCapsuleController.shouldBlockCapsuleTouch(
+                                                (ViewGroup) self)) {
+                                    return Boolean.FALSE;
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                }
+                Method onTouch = findMethodIncludingSuperclasses(
+                        containerClass, "onTouchEvent", MotionEvent.class);
+                if (onTouch != null) {
+                    onTouch.setAccessible(true);
+                    hook(onTouch)
+                            .setId("zhicolor:capsule-container-touch")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object self = chain.getThisObject();
+                                if (self instanceof ViewGroup
+                                        && notificationCapsuleController.shouldBlockCapsuleTouch(
+                                                (ViewGroup) self)) {
+                                    return Boolean.FALSE;
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                }
+                for (Method candidate : containerClass.getDeclaredMethods()) {
+                    if ("generateStackAnimation".equals(candidate.getName())) {
+                        candidate.setAccessible(true);
+                        hook(candidate)
+                                .setId("zhicolor:capsule-container-stack-anim")
+                                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                .intercept(chain -> {
+                                    notificationCapsuleController.onStackAnimationTriggered();
+                                    return chain.proceed();
+                                });
+                        hooked++;
+                        break;
+                    }
+                }
+                for (Method candidate : containerClass.getDeclaredMethods()) {
+                    if ("updateImmersiveCard".equals(candidate.getName())
+                            && candidate.getParameterTypes().length == 2) {
+                        candidate.setAccessible(true);
+                        hook(candidate)
+                                .setId("zhicolor:capsule-container-update-immersive-card")
+                                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                .intercept(chain -> {
+                                    Object result = chain.proceed();
+                                    Object self = chain.getThisObject();
+                                    Object arg0 = chain.getArg(0);
+                                    if (self instanceof ViewGroup) {
+                                        notificationCapsuleController.onImmersiveCardUpdated(
+                                                (ViewGroup) self,
+                                                arg0 instanceof View ? (View) arg0 : null);
+                                    }
+                                    return result;
+                                });
+                        hooked++;
+                        break;
+                    }
+                }
+                Method setScrimAlpha = findMethodIncludingSuperclasses(
+                        containerClass, "setScrimAlpha", float.class);
+                if (setScrimAlpha != null) {
+                    setScrimAlpha.setAccessible(true);
+                    hook(setScrimAlpha)
+                            .setId("zhicolor:capsule-set-scrim-alpha")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object self = chain.getThisObject();
+                                Object arg0 = chain.getArg(0);
+                                if (self instanceof ViewGroup && arg0 instanceof Number) {
+                                    notificationCapsuleController.onExternalAodProgress(
+                                            (ViewGroup) self, ((Number) arg0).floatValue());
+                                }
+                                return result;
+                            });
+                    hooked++;
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook NotificationCapsuleContainer", t);
+        }
+
+        try {
+            Class<?> cardViewClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.notification.CapsuleNotificationCardView");
+            if (cardViewClass != null) {
+                for (Method candidate : cardViewClass.getDeclaredMethods()) {
+                    if ("bind".equals(candidate.getName())
+                            && candidate.getParameterTypes().length == 1) {
+                        candidate.setAccessible(true);
+                        hook(candidate)
+                                .setId("zhicolor:capsule-card-bind")
+                                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                .intercept(chain -> {
+                                    Object result = chain.proceed();
+                                    Object self = chain.getThisObject();
+                                    if (self instanceof View) {
+                                        notificationCapsuleController.onNotificationCardBound(
+                                                (View) self, chain.getArg(0));
+                                    }
+                                    return result;
+                                });
+                        hooked++;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook CapsuleNotificationCardView#bind", t);
+        }
+
+        try {
+            Class<?> notifContainerClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.notification.CapsuleNotificationContainerView");
+            if (notifContainerClass != null) {
+                String[] names = new String[]{ "showSingle", "showAggregate", "showCapsule" };
+                for (String targetName : names) {
+                    for (Method candidate : notifContainerClass.getDeclaredMethods()) {
+                        if (targetName.equals(candidate.getName())) {
+                            candidate.setAccessible(true);
+                            hook(candidate)
+                                    .setId("zhicolor:capsule-notif-" + targetName)
+                                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                    .intercept(chain -> {
+                                        Object result = chain.proceed();
+                                        Object self = chain.getThisObject();
+                                        if (self instanceof View) {
+                                            notificationCapsuleController
+                                                    .onNotificationContainerUpdated((View) self);
+                                        }
+                                        return result;
+                                    });
+                            hooked++;
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook CapsuleNotificationContainerView", t);
+        }
+
+        try {
+            Class<?> capsuleCardControlClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.capsule.CapsuleCardControl");
+            if (capsuleCardControlClass != null) {
+                Method isInCapsuleArea = findMethodIncludingSuperclasses(
+                        capsuleCardControlClass, "isInCapsuleArea", float.class, float.class);
+                if (isInCapsuleArea != null) {
+                    isInCapsuleArea.setAccessible(true);
+                    hook(isInCapsuleArea)
+                            .setId("zhicolor:capsule-card-control-in-area")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                notificationCapsuleController.observeCapsuleCardControl(
+                                        chain.getThisObject());
+                                if (notificationCapsuleController
+                                        .shouldOverrideIsInCapsuleAreaFalse()) {
+                                    return Boolean.FALSE;
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook CapsuleCardControl#isInCapsuleArea", t);
+        }
+
+        try {
+            Class<?> extStateManagerClass = optionalClass(
+                    classLoader,
+                    "com.oplus.systemui.notification.lockscreen.statemanager.LockScreenNotificationExtStateManager");
+            if (extStateManagerClass != null) {
+                Method goToExtState = findMethodIncludingSuperclasses(
+                        extStateManagerClass,
+                        "goToExtState",
+                        boolean.class,
+                        int.class,
+                        String.class,
+                        int.class,
+                        Bundle.class);
+                if (goToExtState != null) {
+                    goToExtState.setAccessible(true);
+                    hook(goToExtState)
+                            .setId("zhicolor:capsule-ext-state-goto")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object result = chain.proceed();
+                                Object arg1 = chain.getArg(1);
+                                int newState = arg1 instanceof Number
+                                        ? ((Number) arg1).intValue() : -1;
+                                Object arg4 = chain.getArg(4);
+                                Bundle extra = arg4 instanceof Bundle ? (Bundle) arg4 : null;
+                                notificationCapsuleController.onExtStateManagerUpdated(
+                                        chain.getThisObject(), newState, extra);
+                                return result;
+                            });
+                    hooked++;
+                }
+            }
+        } catch (Throwable t) {
+            error("Failed to hook LockScreenNotificationExtStateManager#goToExtState", t);
+        }
+
+        lockscreenNotificationCapsuleHooksInstalled = true;
+        infoAlways(BridgeDebugArea.BOOTSTRAP, BridgeEvents.HOOK_INSTALLED,
+                "Installed lockscreen notification capsule hooks, count=" + hooked);
     }
 
     @SuppressLint("PrivateApi") // LSPosed hook targets the vendor plugin class loader by name.
@@ -9503,6 +12735,8 @@ public final class LockscreenLyricsModule extends XposedModule {
             NativeLyricsAnchorPolicy.restoreAll();
             resetLockscreenBackdropContrast();
             backgroundHost.reset();
+            immersiveControlsController.restoreAll();
+            notificationCapsuleController.restoreAll();
             staleHandles = new ArrayList<>(activePluginHookHandles);
             activePluginHookHandles.clear();
             activePluginClassLoader = new WeakReference<>(pluginLoader);
@@ -9524,6 +12758,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             officialLyricsRecyclerBindings.clear();
             unavailableOfficialLyricsRecyclerBindings.clear();
         }
+        LYRICS_RECYCLER_FIELD_ACCESSOR.clearCache();
         for (XposedInterface.HookHandle handle : staleHandles) {
             try {
                 handle.unhook();
@@ -9562,10 +12797,125 @@ public final class LockscreenLyricsModule extends XposedModule {
                         if (runtimeAppearanceSettings.anyBackgroundEnabled()) {
                             backgroundHost.nativeAodChanged((View) chain.getThisObject());
                         }
+                        if (chain.getArg(0) instanceof Boolean
+                                && (runtimeAppearanceSettings.immersiveLyricControls
+                                        || runtimeAppearanceSettings.lockscreenMusicNotificationTextLine)) {
+                            boolean aod = (Boolean) chain.getArg(0);
+                            Object self = chain.getThisObject();
+                            Context viewContext = self instanceof View
+                                    ? ((View) self).getContext()
+                                    : currentApplicationContext();
+                            if (aod && isDeviceInteractiveAndNotDozing(viewContext)) {
+                                // Ignore stale AOD-true updates delivered after display wake.
+                            } else if (!aod && isDeviceInteractiveAndNotDozing(viewContext)) {
+                                notifyImmersiveWakeFromAodOrScreenOn(viewContext);
+                            } else {
+                                if (runtimeAppearanceSettings.immersiveLyricControls) {
+                                    immersiveControlsController.onAodChanged(aod);
+                                }
+                                notificationCapsuleController.onAodChanged(aod);
+                            }
+                        }
                         return result;
                     }));
         } catch (ReflectiveOperationException | RuntimeException failure) {
             Log.w("ZHIAdvanced", "native AOD callback unavailable; observing native state at traversal", failure);
+        }
+        try {
+            Class<?> lyric = Class.forName(LYRICS_RECYCLER_VIEW_CLASS, false, loader);
+            Method drawMethod = findMethodIncludingSuperclasses(lyric, "draw", Canvas.class);
+            if (drawMethod != null) {
+                drawMethod.setAccessible(true);
+                rememberPluginHookHandle(loader, hook(drawMethod)
+                        .setId("zhicolor:lyrics-curtain-fade-draw")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            if (!immersiveControlsController.hasActiveCurtainClip()) {
+                                return chain.proceed();
+                            }
+                            Object self = chain.getThisObject();
+                            Object arg0 = chain.getArg(0);
+                            if (!(self instanceof View) || !(arg0 instanceof Canvas)) {
+                                return chain.proceed();
+                            }
+                            View view = (View) self;
+                            Canvas canvas = (Canvas) arg0;
+                            int clipBottom = immersiveControlsController.resolveCurtainClipBottomPx(view);
+                            int width = view.getWidth();
+                            int height = view.getHeight();
+                            if (clipBottom <= 0
+                                    || clipBottom >= height
+                                    || width <= 0
+                                    || !view.isVerticalFadingEdgeEnabled()) {
+                                return chain.proceed();
+                            }
+                            int fadeLen = Math.min(view.getVerticalFadingEdgeLength(), clipBottom / 2);
+                            if (fadeLen <= 0) {
+                                return chain.proceed();
+                            }
+                            int fadeTop = clipBottom - fadeLen;
+                            if (view instanceof ViewGroup) {
+                                ViewGroup group = (ViewGroup) view;
+                                boolean hasRowNearEdge = false;
+                                int childCount = group.getChildCount();
+                                for (int i = 0; i < childCount; i++) {
+                                    View child = group.getChildAt(i);
+                                    if (child != null
+                                            && child.getVisibility() != View.GONE
+                                            && child.getBottom() + child.getTranslationY() > fadeTop) {
+                                        hasRowNearEdge = true;
+                                        break;
+                                    }
+                                }
+                                if (!hasRowNearEdge) {
+                                    return chain.proceed();
+                                }
+                            }
+                            if (curtainBottomFadePaint == null) {
+                                curtainBottomFadePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                                curtainBottomFadePaint.setXfermode(
+                                        new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+                                curtainBottomFadeShader = new LinearGradient(
+                                        0f, 0f, 0f, 1f,
+                                        0x00000000, 0xFF000000,
+                                        Shader.TileMode.CLAMP);
+                                curtainBottomFadePaint.setShader(curtainBottomFadeShader);
+                            }
+                            int sx = view.getScrollX();
+                            int sy = view.getScrollY();
+                            curtainBottomFadeMatrix.setScale(1f, (float) fadeLen);
+                            curtainBottomFadeMatrix.postTranslate(0f, (float) (sy + fadeTop));
+                            curtainBottomFadeShader.setLocalMatrix(curtainBottomFadeMatrix);
+                            if (fadeTop > 0) {
+                                int topSave = canvas.save();
+                                try {
+                                    canvas.clipRect(sx, sy, sx + width, sy + fadeTop);
+                                    chain.proceed();
+                                } finally {
+                                    canvas.restoreToCount(topSave);
+                                }
+                            }
+                            int fadeSave = canvas.saveLayer(
+                                    (float) sx,
+                                    (float) (sy + fadeTop),
+                                    (float) (sx + width),
+                                    (float) (sy + clipBottom),
+                                    null);
+                            try {
+                                chain.proceed();
+                                canvas.drawRect(
+                                        (float) sx,
+                                        (float) (sy + fadeTop),
+                                        (float) (sx + width),
+                                        (float) (sy + clipBottom),
+                                        curtainBottomFadePaint);
+                            } finally {
+                                canvas.restoreToCount(fadeSave);
+                            }
+                            return null;
+                        }));
+            }
+        } catch (Throwable ignored) {
         }
         try {
             Class<?> lyric = Class.forName(LYRICS_RECYCLER_VIEW_CLASS, false, loader);
@@ -9603,6 +12953,46 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
         installMediaSeekBarPluginHooks(loader);
         installMediaControlGlowPluginHooks(loader);
+        installCardArtworkTransitionHook(loader);
+    }
+
+    private void installCardArtworkTransitionHook(ClassLoader loader) {
+        try {
+            LockscreenCardArtworkTransition binding = LockscreenCardArtworkTransition.resolve(loader);
+            rememberPluginHookHandle(loader, hook(binding.build)
+                    .setId("zhicolor:card-artwork-return")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object transition = chain.proceed();
+                        if (!ZhiBridgeRuntime.enabledFor(ZhiBridgeRuntime.currentPackage())) {
+                            return transition;
+                        }
+                        try {
+                            View cover = binding.returningArtwork(chain.getThisObject(), transition,
+                                    chain.getArg(0), chain.getArg(1), chain.getArg(2));
+                            if (cover != null) {
+                                headerTranslationButtonController.onCardArtworkReturning(
+                                        binding, transition, cover);
+                            } else {
+                                View enteringCover = binding.enteringArtwork(
+                                        chain.getThisObject(),
+                                        transition,
+                                        chain.getArg(0),
+                                        chain.getArg(1),
+                                        chain.getArg(2));
+                                if (enteringCover != null) {
+                                    headerTranslationButtonController.onCardTransitionEntering(
+                                            binding, transition, enteringCover);
+                                }
+                            }
+                        } catch (ReflectiveOperationException | RuntimeException ignored) {
+                            // Never replay the builder or replace an OEM transition on failure.
+                        }
+                        return transition;
+                    }));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            // Other plugin generations retain their native card transition.
+        }
     }
 
     private void installMediaControlGlowPluginHooks(ClassLoader loader) {
@@ -9662,6 +13052,15 @@ public final class LockscreenLyricsModule extends XposedModule {
                                         && useHeaderTopLeftTranslationButton(((View) owner).getContext())) {
                                     headerTranslationButtonController.onBackgroundViewName(owner, name);
                                 }
+                                if (owner instanceof View) {
+                                    if ("MP_Notification".equals(name)) {
+                                        immersiveControlsController.observeNotificationCardFromBackgroundView(
+                                                (View) owner);
+                                    } else if ("MP_StatusBar".equals(name)) {
+                                        immersiveControlsController.forgetStatusBarCardFromBackgroundView(
+                                                (View) owner);
+                                    }
+                                }
                                 boolean glowActive = runtimeAppearanceSettings.appleBackground
                                         && runtimeAppearanceSettings.cardGlowSync;
                                 boolean cardTrackActive = (runtimeAppearanceSettings.appleBackground
@@ -9692,11 +13091,14 @@ public final class LockscreenLyricsModule extends XposedModule {
             Class<?> modelClass = optionalClass(
                     loader,
                     "com.oplus.systemui.plugins.shared.template.component.model.F");
+            String lightVariant = "NONE";
             if (lightClass != null && modelClass != null) {
-                Method shadowMethod = findMethodIncludingSuperclasses(lightClass, "n", modelClass);
-                if (shadowMethod != null) {
-                    shadowMethod.setAccessible(true);
-                    XposedInterface.HookHandle handle = hook(shadowMethod)
+                MediaLightDrawableContract.ResolvedMapping mapping =
+                        MediaLightDrawableContract.resolve(loader, lightClass, modelClass);
+                if (mapping != null) {
+                    lightVariant = mapping.variant.name();
+                    mapping.shadowMethod.setAccessible(true);
+                    XposedInterface.HookHandle shadowHandle = hook(mapping.shadowMethod)
                             .setId("zhicolor:media-glow-light-shadow")
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                             .intercept(chain -> {
@@ -9707,13 +13109,11 @@ public final class LockscreenLyricsModule extends XposedModule {
                                 }
                                 return result;
                             });
-                    rememberPluginHookHandle(loader, handle);
+                    rememberPluginHookHandle(loader, shadowHandle);
                     hooked++;
-                }
-                Method outlineMethod = findMethodIncludingSuperclasses(lightClass, "o", modelClass);
-                if (outlineMethod != null) {
-                    outlineMethod.setAccessible(true);
-                    XposedInterface.HookHandle handle = hook(outlineMethod)
+
+                    mapping.outlineMethod.setAccessible(true);
+                    XposedInterface.HookHandle outlineHandle = hook(mapping.outlineMethod)
                             .setId("zhicolor:media-glow-light-outline")
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                             .intercept(chain -> {
@@ -9724,14 +13124,27 @@ public final class LockscreenLyricsModule extends XposedModule {
                                 }
                                 return result;
                             });
-                    rememberPluginHookHandle(loader, handle);
+                    rememberPluginHookHandle(loader, outlineHandle);
                     hooked++;
+                } else {
+                    infoAlways(
+                            BridgeDebugArea.BOOTSTRAP,
+                            "CONTROL_GLOW_LIGHT_UNSUPPORTED",
+                            "Media control glow light contract unsupported for "
+                                    + lightClass.getName()
+                                    + " / "
+                                    + modelClass.getName());
                 }
             }
 
             if (hooked > 0) {
-                infoAlways(BridgeDebugArea.BOOTSTRAP, "CONTROL_GLOW_HOOKS_READY",
-                        "Media control glow hooks ready, hooks=" + hooked);
+                infoAlways(
+                        BridgeDebugArea.BOOTSTRAP,
+                        "CONTROL_GLOW_HOOKS_READY",
+                        "Media control glow hooks ready, hooks="
+                                + hooked
+                                + ", lightVariant="
+                                + lightVariant);
             }
         } catch (Throwable failure) {
             error("Media control glow hooks unavailable for this plugin", failure);
@@ -10045,6 +13458,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void cancelActiveScrubAndResetMotion() {
+        immersiveControlsController.onScrubbingChanged(false);
         lyricScrubSyncPolicy.cancelScrub();
         scrubTrackingBlurTransition.reset();
         scrubSecondaryHandoffForceAnimate = false;
@@ -10069,6 +13483,9 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private void onMediaSeekBarScrubStart(View seekBar) {
+        if (seekBar != null && runtimeAppearanceSettings.immersiveLyricControls) {
+            immersiveControlsController.onScrubbingChanged(true);
+        }
         if (!isLyricScrubSyncEnabled() || seekBar == null) {
             return;
         }
@@ -10196,6 +13613,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (seekBar == null) {
             return;
         }
+        immersiveControlsController.onScrubbingChanged(false);
         if (activeScrubSeekBar.get() == seekBar) {
             activeScrubSeekBar = new WeakReference<>(null);
         }
@@ -11444,6 +14862,10 @@ public final class LockscreenLyricsModule extends XposedModule {
                                 OfficialLyricViewportSupport.resetAppleLyricCascadePreserveEntry(recycler);
                             }
                             Object result = chain.proceed();
+                            if (owner instanceof View) {
+                                OfficialLyricViewportSupport.sanitizeDirtyAttachedChildren(
+                                        (View) owner);
+                            }
                             if (owner instanceof View
                                     && (hasWaitingDotsInModel(currentWordLyricModel)
                                             || hasSecondaryVocalsInModel(currentWordLyricModel))) {
@@ -11598,6 +15020,56 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
+    private boolean maybeArmLockscreenTrackChangeEntrySpring(View recycler, WordLyricModel model) {
+        if (!ZhiBridgeRuntime.enabled()
+                || recycler == null
+                || model == null
+                || currentWordLyricModel != model
+                || !recycler.isAttachedToWindow()
+                || recycler.getVisibility() != View.VISIBLE
+                || runtimeLyricUiConfig == null
+                || !runtimeLyricUiConfig.lyricEnterSpringEnabled
+                || runtimeLyricUiConfig.motionMode == LyricUiConfig.MOTION_OFF
+                || isAodLowFrameRateLyricMode()
+                || officialLyricTextRenderer.wakeTransition.isArmed()
+                || officialLyricTextRenderer.wakeTransition.isRunning()
+                || isLyricScrubbingNow()
+                || isLyricScrubOrCommitActive()) {
+            return false;
+        }
+        if (lastTrackChangeEntryArmedModels.get(recycler) == model) {
+            return OfficialLyricViewportSupport.hasActiveOrArmedEntrySpring(recycler);
+        }
+        boolean armed = OfficialLyricViewportSupport.armSystemUiEntrySpring(
+                recycler,
+                lyricFrameScheduler.sampleTimeMillis(),
+                -1,
+                true,
+                1_500L,
+                () -> resolveLockscreenIntroDotsAdapterIndex(recycler, model),
+                r -> currentWordLyricModel == model
+                        && pendingBrightLyricGeometryModel != model
+                        && hasBoundRecyclerChildForModel(r, model),
+                this::runAppleCascadePreDraw);
+        if (armed) {
+            lastTrackChangeEntryArmedModels.put(recycler, model);
+            requestLyricAnimationFrame(recycler);
+        }
+        return armed;
+    }
+
+    private int resolveLockscreenIntroDotsAdapterIndex(View recycler, WordLyricModel model) {
+        if (model == null || currentWordLyricModel != model) {
+            return -1;
+        }
+        WordLine introLine = resolveActiveLockscreenIntroDotsLine(
+                model,
+                recycler,
+                resolvePlaybackPositionForLockscreenEntryDots(model),
+                canAnimateLockscreenEntryDots());
+        return introLine == null ? -1 : model.adapterIndexOfLine(introLine);
+    }
+
     private void maybeStartAppleLyricCascade(View recycler, int targetPos, float directionDeltaPx) {
         int motionMode = runtimeLyricUiConfig == null
                 ? LyricUiConfig.MOTION_APPLE
@@ -11639,6 +15111,7 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private void refreshAppleLyricCascadeIfActive(View recycler) {
         if (!OfficialLyricViewportSupport.hasActiveAppleCascade(recycler)) {
+            OfficialLyricViewportSupport.sanitizeDirtyAttachedChildren(recycler);
             return;
         }
         int motionMode = runtimeLyricUiConfig == null
@@ -11731,20 +15204,38 @@ public final class LockscreenLyricsModule extends XposedModule {
         boolean staticMethod = java.lang.reflect.Modifier.isStatic(chain.getExecutable().getModifiers());
         Object textView = chain.getArg(staticMethod ? 1 : 0);
         if (textView instanceof TextView) {
+            TextView tv = (TextView) textView;
             if (!staticMethod && LyricsRecyclerFieldAccessor.isColorOs17Layout(
                     chain.getExecutable().getDeclaringClass())) {
                 // The native style method also replaces RenderEffect on cancellation paths.
-                // Let the next draw restore the current continuous blur sample.
-                OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode((TextView) textView);
+                // Re-apply ZHIColor's cached effect immediately only if still bound to the same
+                // adapter position; otherwise clear stale blur so recycled rows never flash sharp.
+                boolean stillBound = OfficialLyricViewportSupport
+                        .isViewVisualEffectBoundToCurrentPosition(tv);
+                if (!stillBound
+                        || !OfficialLyricViewportSupport.reapplyCachedViewVisualEffect(
+                                tv, ZhiBridgeRuntime.enabled())) {
+                    OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(tv);
+                    officialLyricTextRenderer.invalidateRowViewportEffectState(tv);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        tv.setRenderEffect(null);
+                    }
+                    tv.invalidate();
+                }
             }
-            applyOfficialLyricScalePivot((TextView) textView);
+            applyOfficialLyricScalePivot(tv);
         }
         return result;
     }
 
     private static boolean isLyricsRecyclerModelUpdateMethod(Method method) {
-        if (method == null || method.getReturnType() != void.class
-                || !LyricsRecyclerFieldAccessor.isColorOs17Layout(method.getDeclaringClass())) return false;
+        if (method == null || method.getReturnType() != void.class) {
+            return false;
+        }
+        if (OfficialImmersiveLyricEntryPolicy.matches(method, method.getDeclaringClass())) {
+            return true;
+        }
+        if (!LyricsRecyclerFieldAccessor.isColorOs17Layout(method.getDeclaringClass())) return false;
         Class<?>[] args = method.getParameterTypes();
         if (args.length != 2 || args[1] != boolean.class) return false;
         // The verified model contains its lyric list and current row index, with no clock scalar.
@@ -11820,6 +15311,10 @@ public final class LockscreenLyricsModule extends XposedModule {
         try {
             focusedModel = OfficialLyricOverlapModelAdapter.clampTrailingPlaceholderRow(
                     focusedModel, lyricModel);
+            if (!scrubOrCommitActive && lyricModel != null && position >= 0L) {
+                focusedModel = OfficialLyricOverlapModelAdapter.withFocusedWaitingDotsRow(
+                        focusedModel, lyricModel, position);
+            }
             preOverlapModel = focusedModel;
             if (!moduleScrubDriven && scrubOrCommitActive && lyricModel != null && position >= 0L) {
                 int scrubTarget = resolveScrubTargetAdapterIndex(lyricModel, position);
@@ -12093,7 +15588,6 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (textView == null) {
             return;
         }
-        OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(textView);
         WordLyricModel model = currentWordLyricModel;
         WordLine line = model == null ? null : model.lineAtOfficialDisplayIndex(adapterPosition);
         LyricUiConfig config = runtimeLyricUiConfig;
@@ -12101,6 +15595,47 @@ public final class LockscreenLyricsModule extends XposedModule {
                 ? 1f
                 : LockscreenIntegrationPolicy.officialInactiveRowScale(
                         config.scaleEnabled, config.inactiveScalePercent);
+        long position = estimatePlaybackPositionMillis();
+        boolean scrubNeutralized = isLyricScrubScaleNeutralized();
+        boolean expanded = !scrubNeutralized
+                && isAdapterRowScaleExpanded(owner, model, line, adapterPosition, position);
+        if (OfficialLyricViewportSupport.isViewVisualEffectBoundTo(
+                textView, adapterPosition, line)) {
+            if (!OfficialLyricViewportSupport.reapplyCachedViewVisualEffect(
+                    textView, ZhiBridgeRuntime.enabled())) {
+                OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(textView);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    textView.setRenderEffect(null);
+                }
+                textView.invalidate();
+            }
+        } else {
+            OfficialLyricViewportSupport.invalidateCachedViewVisualEffectMode(textView);
+            officialLyricTextRenderer.invalidateRowViewportEffectState(textView);
+            OfficialLyricViewportSupport.bindViewVisualEffectIdentity(
+                    textView, adapterPosition, line);
+            if (ZhiBridgeRuntime.enabled()
+                    && owner instanceof View
+                    && textView.getWidth() > 0
+                    && textView.getHeight() > 0) {
+                boolean animating = immersiveControlsController.isLayoutAnimatingForRecycler(
+                        (View) owner);
+                officialLyricTextRenderer.syncSingleRowViewportBlur(
+                        (View) owner,
+                        textView,
+                        adapterPosition,
+                        model,
+                        line,
+                        expanded,
+                        animating);
+                textView.invalidate();
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    textView.setRenderEffect(null);
+                }
+                textView.invalidate();
+            }
+        }
         float desiredScale;
         if (config == null || !config.scaleEnabled) {
             desiredScale = 1f;
@@ -12108,9 +15643,6 @@ public final class LockscreenLyricsModule extends XposedModule {
             long now = officialLyricTextRenderer.lyricAnimationTimeMillis();
             desiredScale = line.visualScale.value(now);
         } else {
-            long position = estimatePlaybackPositionMillis();
-            boolean expanded = !isLyricScrubScaleNeutralized()
-                    && isAdapterRowScaleExpanded(owner, model, line, adapterPosition, position);
             desiredScale = expanded ? 1f : inactiveScale;
             if (line != null) {
                 line.visualScale.reset(desiredScale);
@@ -12239,7 +15771,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             }
             current = current.getSuperclass();
         }
-        return null;
+        return LyricRecyclerAdapterContract.findBaseClass(adapter);
     }
 
     private synchronized void tryInstallRecyclerAdapterNotifyHook(
@@ -13061,6 +16593,9 @@ public final class LockscreenLyricsModule extends XposedModule {
             return playbackLine;
         }
         if (officialLine != null
+                && !(playbackLine != null
+                        && playbackLine.isWaitingDots
+                        && officialLine != playbackLine)
                 && !(officialLine.isWaitingDots
                         && !LyricWaitingDotsPolicy.isInBreakWindow(officialLine, position))
                 && LockscreenIntegrationPolicy.shouldTrustOfficialRecyclerActiveLine(
@@ -13095,6 +16630,12 @@ public final class LockscreenLyricsModule extends XposedModule {
             TextView textView,
             View recycler,
             long now) {
+        if (textView != null && recycler != null && ZhiBridgeRuntime.enabled()) {
+            ZhiBridgeRuntime.captureLyricViewState(textView);
+            if (!lyricsRecyclerHookInstallAttempted) {
+                tryInstallLyricsRecyclerViewHook(recycler.getClass());
+            }
+        }
         if (textView == null
                 || recycler == null
                 || recycler.getVisibility() != View.VISIBLE) {
@@ -13283,8 +16824,9 @@ public final class LockscreenLyricsModule extends XposedModule {
         }
     }
 
-    private static int resolveAppleTopInsetPx(View recyclerView) {
-        if (recyclerView == null || recyclerView.getHeight() <= 0) {
+    private int resolveAppleTopInsetPx(View recyclerView) {
+        int anchorHeight = resolveLyricAnchorHeightPx(recyclerView);
+        if (recyclerView == null || anchorHeight <= 0) {
             return 0;
         }
         int fadeLengthPx = recyclerView.isVerticalFadingEdgeEnabled()
@@ -13293,7 +16835,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         int minTopPx = Math.max(
                 dp(recyclerView.getContext(), LyricPositionPolicy.APPLE_MIN_TOP_INSET_DP),
                 fadeLengthPx + dp(recyclerView.getContext(), 4f));
-        return LyricPositionPolicy.appleTopInsetPx(recyclerView.getHeight(), minTopPx);
+        return LyricPositionPolicy.appleTopInsetPx(anchorHeight, minTopPx);
     }
 
     private int resolveConfiguredOrNativeLineSpacingPx(View recyclerView) {
@@ -13392,6 +16934,9 @@ public final class LockscreenLyricsModule extends XposedModule {
                 }
             }
         }
+        if (OfficialLyricViewportSupport.hasDirtyCascadeViews()) {
+            OfficialLyricViewportSupport.sanitizeDirtyCascadeChild(itemView, recycler);
+        }
         float fallbackWidthPx = 0f;
         if (recycler != null && recycler.getWidth() > 0) {
             fallbackWidthPx = Math.max(
@@ -13485,9 +17030,17 @@ public final class LockscreenLyricsModule extends XposedModule {
         boolean applePosition = ZhiBridgeRuntime.enabled() && runtimeAppearanceSettings.applePosition;
         int topInset = applePosition ? resolveAppleTopInsetPx(recycler) : 0;
         int minLastRowPx = dp(recycler.getContext(), WordLyricRenderConstants.LYRIC_SLOT_MIN_HEIGHT_DP);
-        int bottomInset = applePosition
-                ? LyricPositionPolicy.appleBottomInsetPx(recycler.getHeight(), topInset, minLastRowPx, 0)
+        int anchorBaseHeight = resolveLyricAnchorHeightPx(recycler);
+        int maxImmersiveExpand = runtimeAppearanceSettings.immersiveLyricControls
+                ? immersiveControlsController.maxExpandPxForRecycler(recycler)
                 : 0;
+        int lastBottomMargin = LyricPositionPolicy.lastItemBottomMarginPx(
+                applePosition,
+                recycler.getHeight(),
+                anchorBaseHeight,
+                maxImmersiveExpand,
+                topInset,
+                minLastRowPx);
         boolean isFirst = adapterPosition == 0;
         boolean isLast = itemCount > 0 && adapterPosition == itemCount - 1;
         WordLyricModel model = currentWordLyricModel;
@@ -13495,7 +17048,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         int desiredTop = (applePosition && isFirst) ? topInset : 0;
         int desiredBottom;
         if (isLast) {
-            desiredBottom = applePosition ? bottomInset : 0;
+            desiredBottom = lastBottomMargin;
         } else if (line != null && line.isWaitingDots) {
             desiredBottom = Math.round(
                     normalSpacing * officialLyricTextRenderer.waitingDotsLayoutAmount(line));
@@ -13643,7 +17196,19 @@ public final class LockscreenLyricsModule extends XposedModule {
             if (resolved == null) {
                 source = "DexKit semantics";
                 try {
-                    resolved = OfficialLyricsRecyclerDexKitResolver.resolve(recyclerView);
+                    OfficialLyricsRecyclerDexKitResolver.Resolution resolution =
+                            OfficialLyricsRecyclerDexKitResolver.resolve(recyclerView);
+                    if (resolution != null) {
+                        resolved = resolution.layout;
+                        if (resolution.currentIndex != null) {
+                            LYRICS_RECYCLER_FIELD_ACCESSOR.registerCurrentIndexField(
+                                    recyclerClass,
+                                    resolution.currentIndex);
+                            infoAlways(BridgeDebugArea.RENDERER, BridgeEvents.RENDER_STATE_CHANGED,
+                                    "Resolved official lyric current row field via DexKit semantics, field="
+                                            + resolution.currentIndex.getName());
+                        }
+                    }
                 } catch (Throwable t) {
                     error("Failed to resolve LyricsRecyclerView fields via DexKit", t);
                 }
@@ -13728,6 +17293,71 @@ public final class LockscreenLyricsModule extends XposedModule {
                 textView, resolveOfficialLyricAlignment(textView));
     }
 
+    private void loadPlayerAlignmentPreferences(SharedPreferences preferences) {
+        perAppAlignmentEnabled = LyricUiSettings.perAppAlignmentEnabled(preferences);
+        playerAlignmentByPackage.clear();
+        if (preferences == null) {
+            return;
+        }
+        String prefix = LyricUiSettings.alignmentKeyForPackage("");
+        for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (!LyricUiSettings.isPlayerAlignmentKey(key) || !(entry.getValue() instanceof Number)) {
+                continue;
+            }
+            String pkg = key.substring(prefix.length());
+            int value = ((Number) entry.getValue()).intValue();
+            if (!pkg.isEmpty()
+                    && value >= LyricUiConfig.ALIGN_START
+                    && value <= LyricUiConfig.ALIGN_DEFAULT) {
+                playerAlignmentByPackage.put(pkg, value);
+            }
+        }
+    }
+
+    private int resolveEffectiveAlignment(int globalAlignment) {
+        if (!perAppAlignmentEnabled) {
+            return globalAlignment;
+        }
+        String pkg = !TextUtils.isEmpty(currentLyricProviderPackage)
+                ? currentLyricProviderPackage
+                : ZhiBridgeRuntime.currentPackage();
+        if (TextUtils.isEmpty(pkg)) {
+            return globalAlignment;
+        }
+        Integer override = playerAlignmentByPackage.get(pkg);
+        return override == null ? globalAlignment : override;
+    }
+
+    private LyricUiConfig effectiveLyricUiConfig(LyricUiConfig base) {
+        LyricUiConfig safe = base == null ? LyricUiConfig.defaults() : base;
+        int effective = resolveEffectiveAlignment(safe.alignment);
+        return effective == safe.alignment ? safe : safe.buildUpon().alignment(effective).build();
+    }
+
+    private void syncEffectiveAlignmentForCurrentPlayer() {
+        LyricUiConfig effective = effectiveLyricUiConfig(lyricUiConfig);
+        LyricUiConfig previous = runtimeLyricUiConfig;
+        runtimeLyricUiConfig = effective;
+        officialLyricTextRenderer.setConfig(effective);
+        if (previous == null || previous.alignment != effective.alignment) {
+            resetOfficialRowScaleState();
+            redrawLyricRenderTargets(true, true);
+        }
+    }
+
+    private void syncEffectiveAlignmentIfNeeded() {
+        LyricUiConfig base = lyricUiConfig;
+        int expected = resolveEffectiveAlignment(base == null ? LyricUiConfig.ALIGN_DEFAULT : base.alignment);
+        if (runtimeLyricUiConfig == null
+                || runtimeLyricUiConfig.alignment != expected
+                || officialLyricTextRenderer.uiConfig.alignment != expected) {
+            LyricUiConfig effective = effectiveLyricUiConfig(base);
+            runtimeLyricUiConfig = effective;
+            officialLyricTextRenderer.setConfig(effective);
+        }
+    }
+
     private static int resolveOfficialLyricAlignment(TextView textView) {
         View container = findContainingLyricsRecyclerView(textView);
         if (container instanceof LyricsViewportContainer) {
@@ -13754,13 +17384,95 @@ public final class LockscreenLyricsModule extends XposedModule {
                 }
             };
 
-    private static final View.OnLayoutChangeListener
+    private final View.OnLayoutChangeListener
             LYRICS_RECYCLER_BOUNDS_LAYOUT_LISTENER =
             (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                if ((bottom - top) != (oldBottom - oldTop) && (bottom - top) > 0) {
-                    invalidateLyricsRecyclerDescendants(view);
+                boolean widthChanged = (right - left) != (oldRight - oldLeft);
+                boolean heightChanged = (bottom - top) != (oldBottom - oldTop);
+                if (widthChanged || heightChanged) {
+                    syncLockscreenEntryDotsOverlayBounds(view);
+                }
+                if ((bottom - top) > 0 && (widthChanged || heightChanged)) {
+                    if (immersiveControlsController.isVisualCurtainActiveForRecycler(view)) {
+                        if (widthChanged) {
+                            invalidateLyricsRecyclerDescendants(view);
+                        }
+                        return;
+                    }
+                    boolean consumedSettled =
+                            immersiveControlsController.consumePendingSettledBlurSync(view);
+                    if (widthChanged) {
+                        invalidateLyricsRecyclerDescendants(view);
+                        if (consumedSettled
+                                && ZhiBridgeRuntime.enabled()
+                                && currentWordLyricModel != null) {
+                            officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                                    view, true, currentWordLyricModel);
+                        }
+                    } else if (consumedSettled
+                            && ZhiBridgeRuntime.enabled()
+                            && currentWordLyricModel != null) {
+                        officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                                view, true, currentWordLyricModel);
+                    } else if (immersiveControlsController.isLayoutAnimatingForRecycler(view)
+                            && ZhiBridgeRuntime.enabled()
+                            && currentWordLyricModel != null) {
+                        officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                                view, false, currentWordLyricModel);
+                    } else {
+                        invalidateLyricsRecyclerDescendants(view);
+                    }
                 }
             };
+
+    private void scheduleSettledBlurFallback(View recycler, int pendingGen) {
+        if (recycler == null || pendingGen <= 0) {
+            return;
+        }
+        Integer alreadyScheduled = scheduledSettledBlurFallbackGen.get(recycler);
+        if (alreadyScheduled != null && alreadyScheduled.intValue() == pendingGen) {
+            return;
+        }
+        scheduledSettledBlurFallbackGen.put(recycler, pendingGen);
+        WeakReference<View> recyclerRef = new WeakReference<>(recycler);
+        Runnable runFallback = () -> {
+            View target = recyclerRef.get();
+            if (target == null) {
+                return;
+            }
+            Integer currentScheduled = scheduledSettledBlurFallbackGen.get(target);
+            if (currentScheduled != null && currentScheduled.intValue() == pendingGen) {
+                scheduledSettledBlurFallbackGen.remove(target);
+            }
+            if (immersiveControlsController.consumePendingSettledBlurSyncIfGeneration(
+                    target, pendingGen)
+                    && ZhiBridgeRuntime.enabled()
+                    && currentWordLyricModel != null) {
+                officialLyricTextRenderer.syncViewportBlurForBoundsChange(
+                        target, true, currentWordLyricModel);
+            }
+        };
+        ViewTreeObserver vto = recycler.isAttachedToWindow() ? recycler.getViewTreeObserver() : null;
+        if (vto != null && vto.isAlive()) {
+            vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    View current = recyclerRef.get();
+                    ViewTreeObserver liveVto =
+                            current != null ? current.getViewTreeObserver() : null;
+                    if (liveVto != null && liveVto.isAlive()) {
+                        liveVto.removeOnPreDrawListener(this);
+                    } else if (vto.isAlive()) {
+                        vto.removeOnPreDrawListener(this);
+                    }
+                    runFallback.run();
+                    return true;
+                }
+            });
+        } else {
+            recycler.post(runFallback);
+        }
+    }
 
     private static int synchronizeBoundLyricItemSpacing(
             View recyclerView, int previousSpacing, int requestedSpacing) {
@@ -14082,7 +17794,8 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private void scheduleLyricSurfaceReactivation(String reason) {
         if (systemUiLyricModeKeepAwakeActive
-                || (currentWordLyricModel == null && !systemUiHasOfficialLyric)) {
+                || (currentWordLyricModel == null && !systemUiHasOfficialLyric
+                && !lockscreenTrackLoadingPolicy.isLoading() && pendingEntryDotsHandoffModel == null)) {
             return;
         }
         cancelLyricSurfaceReactivationCallbacks();
@@ -14944,6 +18657,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                         if (anyBackground) {
                             backgroundHost.stateChanged();
                         }
+                        immersiveControlsController.onScreenOff();
+                        notificationCapsuleController.onScreenOff();
                         screenTimeoutPausedByScreenOff = true;
                         screenTimeoutPausedByUserPresent = false;
                         screenTurnedOffForLockState = true;
@@ -14978,6 +18693,7 @@ public final class LockscreenLyricsModule extends XposedModule {
                         screenTimeoutPausedByScreenOff = false;
                         screenTimeoutPausedByUserPresent = false;
                         invalidateScreenTimeoutKeyguardCache();
+                        notifyImmersiveWakeFromAodOrScreenOn(receiverContext);
                         if (!lyricActive) {
                             if (!isDeviceKeyguardLocked(receiverContext)) {
                                 screenTurnedOffForLockState = false;
@@ -15006,6 +18722,8 @@ public final class LockscreenLyricsModule extends XposedModule {
                         screenTimeoutPausedByUserPresent = true;
                         releaseScreenTimeoutWakeLock("user present");
                         screenTurnedOffForLockState = false;
+                        immersiveControlsController.onUserPresent();
+                        notificationCapsuleController.onUserPresent();
                         if (!lyricActive) {
                             return;
                         }
@@ -15044,6 +18762,7 @@ public final class LockscreenLyricsModule extends XposedModule {
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private void ensureLyricUiSettingsReceiver(Context context) {
         if (context == null) return;
+        ensureScreenTimeoutReceiver(context);
         LyriconPlayerRegistry.refresh(context);
         if (lyricUiSettingsReceiverRegistered) return;
         synchronized (this) {
@@ -15780,6 +19499,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         acceptCurrentLyricProvider(
                 chain,
                 payload,
+                originalPayload,
                 packageName,
                 observedTitle,
                 observedArtist);
@@ -15790,6 +19510,10 @@ public final class LockscreenLyricsModule extends XposedModule {
             screenTimeoutLyricEvidenceGraceUntilElapsedMs = 0L;
         }
         if (!rawTimed) {
+            if (!lockscreenTrackLoadingPolicy.isLoading()
+                    && !ZhiBridgeRuntime.hasPendingLyricHandoff()) {
+                systemUiLyricParseFailedForCurrentPayload = true;
+            }
             clearWordLyricModelState(
                     BridgeDebugArea.MEDIA,
                     BridgeEvents.DETAIL,
@@ -15797,6 +19521,7 @@ public final class LockscreenLyricsModule extends XposedModule {
             return true;
         }
         if (assembled == null) {
+            notifyImmersivePlaybackStateChanged();
             updateScreenTimeoutWakeLock(currentApplicationContext());
             return true;
         }
@@ -15836,6 +19561,10 @@ public final class LockscreenLyricsModule extends XposedModule {
             for (WordLine line : model.lines) line.sentenceWindowExpanded = true;
         }
         if (model.lines.isEmpty()) {
+            if (!lockscreenTrackLoadingPolicy.isLoading()
+                    && !ZhiBridgeRuntime.hasPendingLyricHandoff()) {
+                systemUiLyricParseFailedForCurrentPayload = true;
+            }
             clearWordLyricModelState(
                     BridgeDebugArea.RENDERER,
                     BridgeEvents.RENDER_STATE_CHANGED,
@@ -15879,13 +19608,26 @@ public final class LockscreenLyricsModule extends XposedModule {
         lyricModelReplacementInProgress = false;
         info(area, event, message);
         mainHandler.post(this::refreshTranslationActionViewVisibility);
-        finishOfficialLyricTrackHandoff();
+        if (!lockscreenTrackLoadingPolicy.isLoading()
+                && !ZhiBridgeRuntime.hasPendingLyricHandoff()) {
+            finishOfficialLyricTrackHandoff();
+        }
+        notifyImmersivePlaybackStateChanged();
         updateScreenTimeoutWakeLock(currentApplicationContext());
     }
 
     private boolean publishWordLyricModel(WordLyricModel model, String signature,
             String payloadKey, long loadEpoch) {
         String translationPackage = currentLyricProviderPackage;
+        LyricAuxiliaryMode available = LyricAuxiliaryMode.available(model);
+        WordLyricModel previousModel = currentWordLyricModel;
+        long previousPosMs = estimatePlaybackPositionMillis();
+        boolean sameTrack = previousModel != null && !payloadKey.isEmpty()
+                && payloadKey.equals(currentWordLyricModelTrackKey) && available == availableAuxiliary;
+        if (!sameTrack && previousModel != null) {
+            recordPendingTrackSwitchDotOrigin(previousModel, previousPosMs);
+        }
+        int selectionGeneration = translationLayoutGeneration;
         int[] committedGeometry = new int[1];
         // Only these short state writes share the epoch lock. Parsing, vendor calls,
         // cache cleanup and UI work stay outside it.
@@ -15893,9 +19635,11 @@ public final class LockscreenLyricsModule extends XposedModule {
                 || !ZhiBridgeRuntime.hasCurrentPayload()
                 || !systemUiLyricPublicationGate.commitIfCurrent(loadEpoch, () -> {
                     committedGeometry[0] = beginBrightLyricGeometryCommit(model, translationPackage);
+                    availableAuxiliary = available;
                     currentWordLyricModel = model;
                     currentWordLyricModelSignature = signature;
                     currentWordLyricModelTrackKey = payloadKey;
+                    systemUiLyricParseFailedForCurrentPayload = false;
                 })) return false;
         int geometryCommitGeneration = committedGeometry[0];
         resetAdaptiveLineTimedRecyclerFollow();
@@ -15910,8 +19654,27 @@ public final class LockscreenLyricsModule extends XposedModule {
                         + ", lines=" + model.lines.size()
                         + ", translations=" + model.translationCount());
         maybeLogWordLyricModelSlotIntegrity(model, "systemui-cache");
-        mainHandler.post(() -> preparePublishedLyricModelGeometry(
-                model, geometryCommitGeneration));
+        final boolean handoffEntryDots = lockscreenTrackLoadingPolicy.isLoading()
+                || lockscreenEntryTransition.isLoadingOrActive()
+                || pendingEntryDotsHandoffModel != null
+                || (!sameTrack && hasFreshPendingTrackSwitchDotOrigin(SystemClock.elapsedRealtime()));
+        if (handoffEntryDots) {
+            pendingEntryDotsHandoffModel = model;
+            lockscreenMorphTargetMissingSinceMs = -1L;
+            lockscreenMorphHasCachedTarget = false;
+        }
+        mainHandler.post(() -> {
+            if (currentWordLyricModel != model) return;
+            if (!sameTrack) {
+                officialLyricTextRenderer.clearRowViewportEffectStates();
+            }
+            // Preserve a running toggle on a lyric refresh or a tap after publication.
+            applyAuxiliarySelection(!sameTrack && selectionGeneration == translationLayoutGeneration);
+            preparePublishedLyricModelGeometry(model, geometryCommitGeneration);
+        });
+        if (handoffEntryDots) {
+            mainHandler.post(() -> armPendingLockscreenEntryDotsHandoff(model));
+        }
         mainHandler.post(() -> {
             if (currentWordLyricModel != model
                     || !translationPackage.equals(currentLyricProviderPackage)
@@ -15922,12 +19685,13 @@ public final class LockscreenLyricsModule extends XposedModule {
                 return;
             }
             String rebindKey = translationPackage + "|" + payloadKey
-                    + "|" + (currentTranslationCountForAction() > 0);
+                    + "|" + available;
             if (!rebindKey.equals(lastTranslationModelRebindKey)
                     && requestOplusTranslationActionRebind(translationPackage)) {
                 lastTranslationModelRebindKey = rebindKey;
             }
         });
+        notifyImmersivePlaybackStateChanged();
         updateScreenTimeoutWakeLock(currentApplicationContext());
         return true;
     }
@@ -15954,7 +19718,7 @@ public final class LockscreenLyricsModule extends XposedModule {
         if (isLyricLayoutDiagnosticsEnabled()) {
             info(BridgeDebugArea.RENDERER, BridgeEvents.RENDER_STATE_CHANGED, "Suppressing official lyric frames during track handoff, reason=" + reason);
         }
-        mainHandler.post(() -> {
+        runOnMainThread(() -> {
             suppressRememberedLyricsRecyclerViews();
             invalidateRememberedLyricViews();
         });
@@ -16093,7 +19857,12 @@ public final class LockscreenLyricsModule extends XposedModule {
     }
 
     private boolean shouldSuppressOfficialLyricForTrackHandoff() {
+        if (lockscreenTrackLoadingPolicy.isLoading()) {
+            return true;
+        }
         if (ZhiBridgeRuntime.hasPendingLyricHandoff()
+                || pendingEntryDotsHandoffModel != null
+                || lyricModelReplacementInProgress
                 || (currentWordLyricModel != null
                 && pendingBrightLyricGeometryModel == currentWordLyricModel)) return true;
         long deadline = officialLyricDrawSuppressedUntilElapsedMs;
@@ -16208,8 +19977,13 @@ public final class LockscreenLyricsModule extends XposedModule {
 
     private boolean shouldStartOfficialLyricTrackHandoff(long now) {
         if (hasVisibleLyricsSurfaceForTrackHandoff(now)
+                || lockscreenTrackLoadingPolicy.isLoading()
+                || ZhiBridgeRuntime.hasPendingLyricHandoff()
                 || now < officialLyricDrawSuppressedUntilElapsedMs
                 || now <= lyricRecyclerFadeInUntilElapsedMs) {
+            return true;
+        }
+        if (currentWordLyricModel != null && hasAttachedLyricsRecyclerView()) {
             return true;
         }
         if (!systemUiLyricModeKeepAwakeActive) {
@@ -16266,16 +20040,18 @@ public final class LockscreenLyricsModule extends XposedModule {
     private long rawBasePlaybackPositionMillis(long now) {
         long base = lastComputedPositionMs;
         long elapsed = lastComputedPositionElapsedMs;
-        if (base >= 0 && (!lastPlaybackIsPlaying || elapsed < 0)) {
+        if (base < 0L) {
+            return -1L;
+        }
+        if (!lastPlaybackIsPlaying || elapsed < 0L || now < elapsed) {
             return base;
         }
-        if (base >= 0 && elapsed >= 0) {
-            long delta = now - elapsed;
-            return delta >= 0
-                    ? Math.max(0L, base + (long) (lastPlaybackSpeed * delta))
-                    : base;
-        }
-        return -1L;
+        return Math.max(0L, LockscreenIntegrationPolicy.slewedPlayingPosition(
+                base,
+                now - elapsed,
+                lastPlaybackSpeed,
+                clockSlewMs,
+                LyricTimingTuningConstants.LyricGeneral.PLAYBACK_CLOCK_SLEW_RATE));
     }
 
     private long estimatePlaybackPositionMillis() {

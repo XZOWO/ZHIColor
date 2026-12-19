@@ -2,8 +2,8 @@ package com.naivety.zhicolor.ui.components.motion
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,10 +27,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
-import com.naivety.zhicolor.ui.components.LocalGlassOverlayActive
+import com.itos.coui.theme.CouiTheme
 import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActive
 import kotlinx.coroutines.flow.collect
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** The real openness is shared by normal show/hide and system-back seeking. */
 @Stable
@@ -45,9 +44,18 @@ internal class PredictiveBackDismissState(initialOpenFraction: Float = 0f) {
 
     suspend fun animateOpenTo(target: Float) {
         val bounded = PredictiveBackMotionPolicy.fraction(target)
-        val duration = PredictiveBackMotionPolicy.durationMillis(openFraction.value, bounded)
-        if (duration == 0) openFraction.snapTo(bounded)
-        else openFraction.animateTo(bounded, tween(duration, easing = LinearEasing))
+        if (kotlin.math.abs(openFraction.value - bounded) <= 0.001f) {
+            openFraction.snapTo(bounded)
+        } else {
+            openFraction.animateTo(
+                bounded,
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 480f,
+                    visibilityThreshold = 0.002f,
+                ),
+            )
+        }
     }
 
     fun beginGesture(): Int {
@@ -130,7 +138,7 @@ fun <T> PredictiveBackPage(
     val motion = remember { PredictiveBackDismissState(if (targetState == backTarget) 0f else 1f) }
     var retainedChild by remember { mutableStateOf(targetState) }
     val currentBack by rememberUpdatedState(onBack)
-    val hasOverlay = LocalGlassOverlayActive.current
+    val hasOverlay = false
     val mainTabActive = LocalMainTabActive.current
     val hasRetainedChild = retainedChild != backTarget
     val canHandleBack = mainTabActive && PredictiveBackMotionPolicy.shouldHandlePageBack(targetState == backTarget, hasOverlay, hasRetainedChild)
@@ -179,7 +187,7 @@ fun <T> PredictiveBackPage(
             }
         }
     }
-    val pageColor = if (LocalArtworkBackgroundActive.current) Color.Transparent else MiuixTheme.colorScheme.background
+    val pageColor = if (LocalArtworkBackgroundActive.current) Color.Transparent else CouiTheme.colorScheme.background
     Box(modifier.fillMaxSize().clipToBounds().background(pageColor)) {
         Box(
             Modifier.fillMaxSize()

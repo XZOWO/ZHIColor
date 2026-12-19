@@ -65,6 +65,92 @@ final class OfficialLyricOverlapModelAdapter {
         return -1;
     }
 
+    /**
+     * Prevents ColorOS from scrolling past leading intro waiting dots onto opening metadata
+     * credits (such as lyricist/composer rows) while the intro break window is active.
+     */
+    static Object withFocusedWaitingDotsRow(Object nativeModel, WordLyricModel model, long position)
+            throws ReflectiveOperationException {
+        if (nativeModel == null || model == null || position < 0L) {
+            return nativeModel;
+        }
+        WordLine activeDots = LyricWaitingDotsPolicy.activeWaitingDotsLine(model, position);
+        if (activeDots == null) {
+            return nativeModel;
+        }
+        int dotsAdapter = model.adapterIndexOfLine(activeDots);
+        if (dotsAdapter < 0) {
+            return nativeModel;
+        }
+        Field linesField = nativeModel.getClass().getDeclaredField("a");
+        Field indexField = nativeModel.getClass().getDeclaredField("b");
+        if (!List.class.isAssignableFrom(linesField.getType()) || indexField.getType() != int.class) {
+            return nativeModel;
+        }
+        linesField.setAccessible(true);
+        indexField.setAccessible(true);
+        Object value = linesField.get(nativeModel);
+        if (!(value instanceof List<?>)) {
+            return nativeModel;
+        }
+        List<?> nativeLines = (List<?>) value;
+        int requestedAdapter = indexField.getInt(nativeModel);
+        if (!shouldHoldWaitingDotsFocus(model, activeDots, dotsAdapter, requestedAdapter)
+                || dotsAdapter >= nativeLines.size()) {
+            return nativeModel;
+        }
+        Constructor<?> constructor =
+                nativeModel.getClass().getDeclaredConstructor(List.class, int.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(nativeLines, dotsAdapter);
+    }
+
+    static boolean shouldHoldWaitingDotsFocus(
+            WordLyricModel model,
+            WordLine activeDots,
+            int dotsAdapter,
+            int requestedAdapter) {
+        if (model == null || activeDots == null || dotsAdapter < 0 || requestedAdapter <= dotsAdapter) {
+            return false;
+        }
+        if (!model.officialLines.isEmpty()) {
+            WordLine officialSlot = model.rawOfficialLineAt(requestedAdapter);
+            if (officialSlot != null) {
+                return !officialSlot.isWaitingDots
+                        && officialSlot.timeMillis < activeDots.endTimeMillis
+                        && !LyricWaitingDotsPolicy.isSingableLine(officialSlot);
+            }
+            int firstSingableOfficial = firstSingableOfficialIndex(model);
+            return firstSingableOfficial > dotsAdapter && requestedAdapter < firstSingableOfficial;
+        }
+        WordLine requestedLine = model.lineAt(requestedAdapter);
+        return requestedLine != null
+                && !requestedLine.isWaitingDots
+                && requestedLine.timeMillis < activeDots.endTimeMillis
+                && !LyricWaitingDotsPolicy.isSingableLine(requestedLine);
+    }
+
+    static boolean hasOpeningNonSingableRowsAfterDots(WordLyricModel model, int dotsAdapter) {
+        if (model == null || dotsAdapter < 0) {
+            return false;
+        }
+        int firstSingableOfficial = firstSingableOfficialIndex(model);
+        return firstSingableOfficial > dotsAdapter + 1;
+    }
+
+    private static int firstSingableOfficialIndex(WordLyricModel model) {
+        if (model == null) {
+            return -1;
+        }
+        for (int i = 0; i < model.officialLines.size(); i++) {
+            WordLine line = model.officialLines.get(i);
+            if (line != null && !line.isWaitingDots && LyricWaitingDotsPolicy.isSingableLine(line)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     static Object withFocusedOverlapRow(Object nativeModel, WordLyricModel model, long position)
             throws ReflectiveOperationException {
         if (nativeModel == null || model == null) {

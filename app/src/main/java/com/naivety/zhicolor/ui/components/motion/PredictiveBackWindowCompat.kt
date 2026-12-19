@@ -2,6 +2,7 @@ package com.naivety.zhicolor.ui.components.motion
 
 import android.app.Activity
 import android.os.Build
+import android.view.Window
 
 /**
  * Android 17+ (`SDK_INT >= 37`) sets app-side progress generation during initial view attachment,
@@ -15,9 +16,12 @@ internal object PredictiveBackWindowCompat {
         sdkInt >= ANDROID_17_SDK_INT
 
     fun onActivityAttachedToWindow(activity: Activity, sdkInt: Int = Build.VERSION.SDK_INT) {
-        if (!shouldSyncWindowAttributesAfterAttach(sdkInt)) return
+        onWindowAttached(activity.window, sdkInt)
+    }
+
+    fun onWindowAttached(window: Window?, sdkInt: Int = Build.VERSION.SDK_INT) {
+        if (!shouldSyncWindowAttributesAfterAttach(sdkInt) || window == null) return
         runCatching {
-            val window = activity.window ?: return
             window.attributes = window.attributes
         }
     }

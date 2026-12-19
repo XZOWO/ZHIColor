@@ -209,4 +209,19 @@ public class ZhiToolLyricMotionTest {
             previousStep = step;
         }
     }
+
+    @Test
+    public void appleFocusInterruptionPreservesFocusCurveVelocityIntoPhysicsSpring() {
+        ZhiToolLyricMotion.Value scale = new ZhiToolLyricMotion.Value();
+        scale.reset(0.90f);
+        scale.retargetFocus(1.00f, 0L, 300L, true, true);
+        float at100 = scale.value(100L);
+        assertTrue(at100 > 0.90f && at100 < 1.00f);
+
+        // Retarget into a physics spring to target 0.90f: with non-zero upward velocity preserved,
+        // displacement briefly rises or stays near at100 at +1ms rather than snapping downward.
+        scale.retargetSpring(0.90f, 100L, 250d, 30d, true);
+        assertTrue(scale.value(101L) >= at100 - 0.001f);
+        assertEquals(0.90f, scale.value(2_000L), 0.001f);
+    }
 }

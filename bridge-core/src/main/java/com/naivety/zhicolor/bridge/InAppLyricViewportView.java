@@ -230,9 +230,17 @@ public final class InAppLyricViewportView extends ViewGroup implements LyricsVie
                 || this.baseArgb != nextBaseArgb
                 || this.glowArgb != nextGlowArgb
                 || this.glowAllowed != nextGlowAllowed;
+        long providerPosMs = nextPositionProvider != null
+                ? Math.max(0L, nextPositionProvider.positionMillis())
+                : -1L;
+        boolean pausedPositionChanged = !nextPlaying
+                && !nextScrubbing
+                && providerPosMs >= 0L
+                && Math.abs(providerPosMs - lastSampledPlaybackPosMs) > 16L;
         boolean stateChanged = this.playing != nextPlaying
                 || this.scrubbing != nextScrubbing
-                || (nextScrubbing && this.scrubPositionMs != nextScrubPositionMs);
+                || (nextScrubbing && this.scrubPositionMs != nextScrubPositionMs)
+                || pausedPositionChanged;
 
         LyricTrackEntryTransition.DotSnapshot capturedSlotDots = null;
         if (modelChanged || !hasNextLines) {
@@ -262,10 +270,18 @@ public final class InAppLyricViewportView extends ViewGroup implements LyricsVie
                 .build();
         boolean uiChanged = !nextUi.equals(this.effectiveUiConfig);
         if (uiChanged) {
+            boolean enterSpringDisabled = this.effectiveUiConfig != null
+                    && this.effectiveUiConfig.lyricEnterSpringEnabled
+                    && !nextUi.lyricEnterSpringEnabled;
             this.effectiveUiConfig = nextUi;
             renderer.setConfig(nextUi);
+            if (enterSpringDisabled) {
+                OfficialLyricViewportSupport.resetInAppAppleCascade(this);
+            }
         }
-        renderer.setAppearance(safeConfig.appearanceFontChoice(), safeConfig.romanizationEnabled);
+        renderer.setAppearance(safeConfig.appearanceFontChoice());
+        renderer.setAuxiliaryMode(LyricAuxiliaryMode.of(
+                safeConfig.translationEnabled, safeConfig.romanizationEnabled), modelChanged);
 
         boolean entryMotionAllowed = nextUi.motionMode != LyricUiConfig.MOTION_OFF
                 && ValueAnimator.areAnimatorsEnabled();
@@ -295,7 +311,6 @@ public final class InAppLyricViewportView extends ViewGroup implements LyricsVie
         if (modelChanged) {
             resetScrubMotionState();
             renderer.resetInAppTrackState();
-            renderer.setTranslationEnabledImmediately(safeConfig.translationEnabled);
             OfficialLyricViewportSupport.resetInAppAppleCascade(this);
             detachAllActiveRows();
             frameHeader.clear();
@@ -333,7 +348,6 @@ public final class InAppLyricViewportView extends ViewGroup implements LyricsVie
                 lastContentTrackKey = safeTrackKey;
                 hadLoadingOrEmptyOnCurrentTrack = false;
             }
-            renderer.setTranslationEnabled(safeConfig.translationEnabled);
             if (layoutConfigChanged || uiChanged) {
                 layoutForceDirty = true;
                 settledFullPassDone = false;
@@ -970,7 +984,7 @@ public final class InAppLyricViewportView extends ViewGroup implements LyricsVie
                     targetDotsLine.waitingDotsPreEntered = true;
                 }
             }
-            if (shouldRiseRows && canAnimateEntry) {
+            if (shouldRiseRows && canAnimateEntry && effectiveUiConfig.lyricEnterSpringEnabled) {
                 int leadPos = resolveEntryLeadPosition(winStart, winEnd, stationaryRow, anchorIndex);
                 OfficialLyricViewportSupport.startInAppEntryRise(
                         this,

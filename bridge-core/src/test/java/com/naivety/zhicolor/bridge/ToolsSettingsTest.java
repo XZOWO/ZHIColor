@@ -88,6 +88,97 @@ public final class ToolsSettingsTest {
     }
 
     @Test
+    public void faceUnlockIconFlagsUseRequestedDefaultsAndRemainIndependent() {
+        PreferenceTestContext context = new PreferenceTestContext();
+
+        assertFalse(ToolsSettings.hideLockscreenFaceUnlockIcon(context));
+        assertTrue(ToolsSettings.hideLockscreenFaceUnlockIconOnlyAfterUnlock(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON, true);
+        assertTrue(ToolsSettings.hideLockscreenFaceUnlockIcon(context));
+        assertTrue(ToolsSettings.hideLockscreenFaceUnlockIconOnlyAfterUnlock(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK, false);
+        assertTrue(ToolsSettings.hideLockscreenFaceUnlockIcon(context));
+        assertFalse(ToolsSettings.hideLockscreenFaceUnlockIconOnlyAfterUnlock(context));
+        assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON, false);
+        assertFalse(ToolsSettings.hideLockscreenFaceUnlockIcon(context));
+        assertFalse(ToolsSettings.hideLockscreenFaceUnlockIconOnlyAfterUnlock(context));
+        assertTrue(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+    }
+
+    @Test
+    public void realtimeContourHighlightFlagDefaultsOffAndRemainsIndependent() {
+        PreferenceTestContext context = new PreferenceTestContext();
+
+        assertFalse(ToolsSettings.DEFAULT_REALTIME_CONTOUR_HIGHLIGHT);
+        assertFalse(ToolsSettings.realtimeContourHighlight(context));
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT, true);
+        assertTrue(ToolsSettings.realtimeContourHighlight(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+        assertTrue(ToolsSettings.hideControlCenterMusicApp(context));
+        assertTrue(ToolsSettings.hideFluidCloudMusicApp(context));
+        assertFalse(ToolsSettings.hideLockscreenFaceUnlockIcon(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT, false);
+        assertFalse(ToolsSettings.realtimeContourHighlight(context));
+        assertTrue(ToolsSettings.enhanceFluidCloudAudioAnimation(context));
+    }
+
+    @Test
+    public void realtimeContourHighlightStyleDefaultsToIosNormalizesAndRemainsIndependent() {
+        PreferenceTestContext context = new PreferenceTestContext();
+
+        assertEquals(ToolsSettings.CONTOUR_STYLE_IOS, ToolsSettings.DEFAULT_REALTIME_CONTOUR_HIGHLIGHT_STYLE);
+        assertEquals(ToolsSettings.CONTOUR_STYLE_IOS, ToolsSettings.realtimeContourHighlightStyle(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT_STYLE, ToolsSettings.CONTOUR_STYLE_COLOROS_DYNAMIC);
+        assertEquals(ToolsSettings.CONTOUR_STYLE_COLOROS_DYNAMIC,
+                ToolsSettings.realtimeContourHighlightStyle(context));
+        assertFalse(ToolsSettings.realtimeContourHighlight(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT_STYLE, ToolsSettings.CONTOUR_STYLE_IOS);
+        assertEquals(ToolsSettings.CONTOUR_STYLE_IOS, ToolsSettings.realtimeContourHighlightStyle(context));
+
+        assertEquals(ToolsSettings.CONTOUR_STYLE_COLOROS_DYNAMIC,
+                ToolsSettings.normalizeContourHighlightStyle(ToolsSettings.CONTOUR_STYLE_COLOROS_DYNAMIC));
+        assertEquals(ToolsSettings.CONTOUR_STYLE_IOS,
+                ToolsSettings.normalizeContourHighlightStyle(ToolsSettings.CONTOUR_STYLE_IOS));
+        assertEquals(ToolsSettings.CONTOUR_STYLE_IOS,
+                ToolsSettings.normalizeContourHighlightStyle(99));
+    }
+
+    @Test
+    public void realtimeContourPowerSaveFlagDefaultsOnAndRemainsIndependent() {
+        PreferenceTestContext context = new PreferenceTestContext();
+
+        assertTrue(ToolsSettings.DEFAULT_REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE);
+        assertTrue(ToolsSettings.realtimeContourDisableInPowerSave(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE, false);
+        assertFalse(ToolsSettings.realtimeContourDisableInPowerSave(context));
+        assertFalse(ToolsSettings.realtimeContourHighlight(context));
+        assertTrue(ToolsSettings.hideLockscreenMusicApp(context));
+
+        context.values(ToolsSettings.PREFERENCES)
+                .put(ToolsSettings.REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE, true);
+        assertTrue(ToolsSettings.realtimeContourDisableInPowerSave(context));
+        org.junit.Assert.assertNotNull(ToolsSettings.snapshot(context));
+    }
+
+    @Test
     public void cachedSnapshotRequiresCachedMarkerFlag() {
         PreferenceTestContext context = new PreferenceTestContext();
         org.junit.Assert.assertNull(ToolsSettings.cachedSnapshot(context));

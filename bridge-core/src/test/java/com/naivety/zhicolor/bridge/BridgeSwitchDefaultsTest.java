@@ -26,6 +26,8 @@ public final class BridgeSwitchDefaultsTest {
         Map<String,Object> main=context.values(LyricUiSettings.PREFERENCES_NAME);
         main.put("future_saved_text","retain");
         main.put(LyricUiSettings.KEY_DEFAULT_TRANSLATION_BUTTON,false);
+        main.put(LyricUiSettings.KEY_PER_APP_ALIGNMENT_ENABLED,true);
+        main.put(LyricUiSettings.alignmentKeyForPackage("com.example.player"),LyricUiConfig.ALIGN_START);
         main.put(LyricUiSettings.translationDefaultKeyForPackage("com.example.player"),true);
         main.put(LyricUiSettings.translationButtonKeyForPackage("com.example.player"),false);
         String cleanup="{\"schema\":1,\"copyright\":true,\"production\":true,\"titleArtist\":true,\"learned\":[{\"type\":\"exact\",\"value\":\"Credits\"}],\"tracks\":[{\"track\":\"track-key\",\"first\":\"first-line\"}],\"future\":\"retain\"}";
@@ -41,7 +43,16 @@ public final class BridgeSwitchDefaultsTest {
         controls.put(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,false);
         controls.put(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,false);
         controls.put(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,false);
+        controls.put(LyricAppearanceSettings.LOCKSCREEN_LYRIC_ENTRANCE,false);
         controls.put(LyricAppearanceSettings.ROMANIZATION,false);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_LYRIC_CONTROLS,false);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_HIDE_BOTTOM_SHORTCUTS,false);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_HIDE_NOTIFICATION_CAPSULE,true);
+        controls.put(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_TEXT_LINE,false);
+        controls.put(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_APP_ICONS,true);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_TRACK_CHANGE,false);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_SCREEN_OFF_TRACK_CHANGE,true);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_IDLE_DELAY_SECONDS,9);
         controls.put("provider.com.apple.android.music","custom.provider");
         controls.put("future_control_value",73);
         context.values(BridgeDebugConfig.PREFS_NAME).put(BridgeDebugConfig.KEY_MASTER,true);
@@ -54,6 +65,11 @@ public final class BridgeSwitchDefaultsTest {
         tools.put(ToolsSettings.REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO,false);
         tools.put(ToolsSettings.REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO,false);
         tools.put(ToolsSettings.REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO,false);
+        tools.put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,true);
+        tools.put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,false);
+        tools.put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT,true);
+        tools.put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT_STYLE,ToolsSettings.CONTOUR_STYLE_COLOROS_DYNAMIC);
+        tools.put(ToolsSettings.REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,false);
         tools.put(ToolsSettings.REVISION,123L);
         tools.put("future_tool_value","retain");
 
@@ -78,12 +94,23 @@ public final class BridgeSwitchDefaultsTest {
         assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST));
         assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.AOD_MEDIA_SUPPORT));
         assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.LOCKSCREEN_LYRIC_ENTRANCE));
         assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.ROMANIZATION));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.IMMERSIVE_LYRIC_CONTROLS));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.IMMERSIVE_HIDE_BOTTOM_SHORTCUTS));
+        assertEquals(Boolean.FALSE,controls.get(LyricAppearanceSettings.IMMERSIVE_HIDE_NOTIFICATION_CAPSULE));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_TEXT_LINE));
+        assertEquals(Boolean.FALSE,controls.get(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_APP_ICONS));
+        assertEquals(Boolean.TRUE,controls.get(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_TRACK_CHANGE));
+        assertEquals(Boolean.FALSE,controls.get(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_SCREEN_OFF_TRACK_CHANGE));
+        assertEquals(9,controls.get(LyricAppearanceSettings.IMMERSIVE_IDLE_DELAY_SECONDS));
         assertEquals("retain",main.get("future_saved_text"));
-        // Player translation modes are three-way choices, not switches owned by this reset.
+        // Player translation & alignment overrides are per-app choices, not switches owned by this reset.
         assertEquals(Boolean.TRUE,main.get(LyricUiSettings.translationDefaultKeyForPackage("com.example.player")));
         assertEquals(Boolean.FALSE,main.get(LyricUiSettings.translationButtonKeyForPackage("com.example.player")));
+        assertEquals(LyricUiConfig.ALIGN_START,main.get(LyricUiSettings.alignmentKeyForPackage("com.example.player")));
         assertTrue(BridgeSettings.defaultTranslationButton(context));
+        assertFalse(BridgeSettings.perAppAlignmentEnabled(context));
         JSONObject resetCleanup=new JSONObject((String)main.get(LyricContentCleanupRepository.PREFERENCE_KEY));
         JSONObject originalCleanup=new JSONObject(cleanup);
         assertFalse(resetCleanup.getBoolean("copyright"));
@@ -101,6 +128,12 @@ public final class BridgeSwitchDefaultsTest {
         assertTrue(ToolsSettings.replaceLockscreenMusicAppAudio(context));
         assertTrue(ToolsSettings.replaceControlCenterMusicAppAudio(context));
         assertTrue(ToolsSettings.replaceFluidCloudMusicAppAudio(context));
+        assertFalse(ToolsSettings.hideLockscreenFaceUnlockIcon(context));
+        assertTrue(ToolsSettings.hideLockscreenFaceUnlockIconOnlyAfterUnlock(context));
+        assertFalse(ToolsSettings.realtimeContourHighlight(context));
+        assertTrue(ToolsSettings.realtimeContourDisableInPowerSave(context));
+        assertEquals(ToolsSettings.CONTOUR_STYLE_COLOROS_DYNAMIC,
+                ToolsSettings.realtimeContourHighlightStyle(context));
         assertEquals(123L,tools.get(ToolsSettings.REVISION));
         assertEquals("retain",tools.get("future_tool_value"));
     }

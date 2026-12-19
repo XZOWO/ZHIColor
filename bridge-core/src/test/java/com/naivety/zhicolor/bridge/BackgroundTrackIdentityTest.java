@@ -49,16 +49,33 @@ public class BackgroundTrackIdentityTest {
     }
     @Test public void backdropLiveLyricIdentityPreservesIdlessTracksAcrossPlayersAndFormats() {
         assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
-                "读心术", "卓文萱", 260_300L, "仿佛我只须轻轻地闭上眼", "读心术", 260_300L));
+                "读心术", "卓文萱", "幸福氧气", 260_300L, "仿佛我只须轻轻地闭上眼", "读心术", "幸福氧气", 260_300L));
         assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
-                "晴天", "周杰伦", 269_000L, "故事的小黄花", "晴天 | 周杰伦", 269_000L));
+                "晴天", "周杰伦", "叶惠美", 269_000L, "故事的小黄花", "晴天 | 周杰伦", "", 269_000L));
         assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
-                "晴天", "周杰伦", 269_000L, "晴天 - 周杰伦", "", 269_000L));
+                "晴天", "周杰伦", "叶惠美", 269_000L, "晴天 - 周杰伦", "", "", 269_000L));
         assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
-                "晴天", "周杰伦", 269_000L, " ", "晴天", 269_000L));
+                "晴天", "周杰伦", "叶惠美", 269_000L, " ", "晴天", "", 269_000L));
         assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
-                "晴天", "周杰伦", 269_000L, "七里香", "周杰伦", 269_000L));
+                "晴天", "周杰伦", "叶惠美", 269_000L, "七里香", "周杰伦", "七里香", 269_000L));
         assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
-                "读心术", "卓文萱", 260_300L, "仿佛我只须轻轻地闭上眼", "读心术", 180_000L));
+                "读心术", "卓文萱", "幸福氧气", 260_300L, "仿佛我只须轻轻地闭上眼", "读心术", "幸福氧气", 180_000L));
+        assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "读心术", "卓文萱", "幸福氧气", 0L, "仿佛我只须轻轻地闭上眼", "读心术", "幸福氧气", 260_300L));
+        assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "Queen", "Perfume Genius", "Too Bright", 200_000L, "Bohemian Rhapsody", "Queen", "A Night at the Opera", 201_500L));
+        assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "Queen", "Perfume Genius", "", 200_000L, "Bohemian Rhapsody", "Queen", "", 201_500L));
+    }
+    @Test public void strongLiveLyricMatchesTolerateMissingDurationAndFormatRoutesSortIds() {
+        assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", "叶惠美", 0L, "故事的小黄花", "晴天 | 周杰伦", "", 269_000L));
+        assertTrue(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", "叶惠美", 269_000L, "晴天 - 周杰伦", "", "", 0L));
+        assertFalse(LyricBackgroundHost.isSameTrackLiveLyricMetadata(
+                "晴天", "周杰伦", "叶惠美", 269_000L, "晴天 - 周杰伦", "", "", 180_000L));
+        assertEquals("", LyricBackgroundHost.formatRouteIds(null));
+        assertEquals("", LyricBackgroundHost.formatRouteIds(java.util.Collections.emptyList()));
+        assertEquals("2,14877", LyricBackgroundHost.formatRouteIds(java.util.Arrays.asList(14877, 2)));
     }
 }

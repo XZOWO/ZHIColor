@@ -230,5 +230,12 @@ class LockscreenMusicAppPolicyTest {
         assertEquals(0xFFFFFFFF.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFFE0E0E0.toInt()))
         assertEquals(0xE61C1C1E.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFF181818.toInt()))
         assertEquals(0xE61C1C1E.toInt(), LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFF202020.toInt()))
+
+        // Mid-luminance gray interpolates smoothly instead of hard-snapping at a single threshold.
+        val midLow = LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFF707070.toInt())
+        val midHigh = LockscreenMusicAppPolicy.resolveBarColorFromLuminance(0xFF909090.toInt())
+        assertTrue((midLow and 0xFF) in 0x1F..0xFE)
+        assertTrue((midHigh and 0xFF) > (midLow and 0xFF))
+        assertTrue((midHigh ushr 24) >= (midLow ushr 24))
     }
 }

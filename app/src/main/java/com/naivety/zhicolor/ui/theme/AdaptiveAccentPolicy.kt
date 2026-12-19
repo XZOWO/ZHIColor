@@ -383,7 +383,7 @@ internal object AdaptiveAccentPolicy {
 
     /**
      * Estimates rendered GL backdrop luminance directly from cover pixels prior to async PBO readback,
-     * mirroring ArtworkGlRenderer exposure, scrim, and whiteLift uniforms.
+     * mirroring ArtworkGlRenderer scrim, whiteLift, and lower-half darkening uniforms.
      */
     fun estimateBackdropLuminanceFromCover(
         pixels: IntArray,
@@ -394,9 +394,8 @@ internal object AdaptiveAccentPolicy {
         if (pixels.isEmpty() || width <= 0 || height <= 0 || pixels.size < width * height) {
             return BackdropLuminanceSnapshot(0f, 0f, 0f)
         }
-        val blackScrim = if (systemDark) 0.50f else 0.12f
-        val whiteLift = if (systemDark) 0.10f else 0f
-        val exposure = if (systemDark) 0f else 0.24f
+        val blackScrim = if (systemDark) 0.50f else 0.35f
+        val whiteLift = 0.10f
         val transformed = IntArray(pixels.size)
         for (y in 0 until height) {
             val glFragCoordNormY = 1f - ((y + 0.5f) / height.toFloat())
@@ -407,21 +406,12 @@ internal object AdaptiveAccentPolicy {
                 var r = (((argb ushr 16) and 0xFF) / 255f) * (1f - blackScrim)
                 var g = (((argb ushr 8) and 0xFF) / 255f) * (1f - blackScrim)
                 var b = ((argb and 0xFF) / 255f) * (1f - blackScrim)
-                if (whiteLift > 0f) {
-                    r += (1f - r) * whiteLift
-                    g += (1f - g) * whiteLift
-                    b += (1f - b) * whiteLift
-                }
+                r += (1f - r) * whiteLift
+                g += (1f - g) * whiteLift
+                b += (1f - b) * whiteLift
                 r *= lowerHalfFactor
                 g *= lowerHalfFactor
                 b *= lowerHalfFactor
-                if (exposure > 0f) {
-                    val peak = max(r, max(g, b))
-                    val gain = (1f + exposure) / (1f + exposure * peak)
-                    r *= gain
-                    g *= gain
-                    b *= gain
-                }
                 val ri = (r.coerceIn(0f, 1f) * 255f).roundToInt()
                 val gi = (g.coerceIn(0f, 1f) * 255f).roundToInt()
                 val bi = (b.coerceIn(0f, 1f) * 255f).roundToInt()

@@ -79,6 +79,14 @@ interface OfficialLyricRendererHost {
         return true;
     }
 
+    default boolean isImmersiveLayoutAnimating(View view) {
+        return false;
+    }
+
+    default int resolveCurtainBlurViewportHeightPx(View recycler) {
+        return -1;
+    }
+
     default boolean isLayoutDiagnosticsEnabled() {
         return false;
     }

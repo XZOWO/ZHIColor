@@ -10,13 +10,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -187,62 +188,65 @@ internal fun HomeCardLyricViewport(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        if (!mediaAvailable) {
+        val stage = HomeCardPolicy.resolveCardLyricStage(
+            mediaAvailable = mediaAvailable,
+            targetTrackKey = targetTrackKey,
+            assembledTrackKey = assembledState.trackKey,
+            assembledHasRows = assembledState.cardModel.rows.isNotEmpty(),
+            hasCandidateInput = hasCandidateInput,
+            loadingTimedOut = targetTrackKey.isNotEmpty() && timedOutTrackKey == targetTrackKey,
+            initialBuildPending = assembledState.key == null,
+            resumeSyncing = resumeSyncing,
+        )
+        val isRtl = layoutDirection == LayoutDirection.Rtl
+        val boundModel = if (mediaAvailable && stage.shouldBindAssembledModel) {
+            assembledState.cardModel.model
+        } else {
+            null
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx -> InAppLyricViewportView(ctx) },
+            update = { view ->
+                view.setHoldPositionForPendingTrackSwitch(false)
+                view.bind(
+                    boundModel,
+                    config,
+                    colors.primaryArgb,
+                    colors.baseArgb,
+                    colors.glowArgb,
+                    colors.glowAllowed,
+                    effectiveMainFontTenthsSp,
+                    isPlaying,
+                    isScrubbing,
+                    scrubPositionMs,
+                    stablePositionProvider,
+                    compactLandscape,
+                    isRtl,
+                    if (mediaAvailable) targetTrackKey else "",
+                    mediaAvailable && stage.showLoadingDots,
+                )
+            },
+        )
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !mediaAvailable,
+            enter = fadeIn(tween(durationMillis = 220, delayMillis = 60)),
+            exit = fadeOut(tween(durationMillis = 140)),
+        ) {
             EmptyCardLyricNotice(
                 text = stringResource(R.string.scr_no_track),
                 colorArgb = colors.baseArgb,
             )
-        } else {
-            val stage = HomeCardPolicy.resolveCardLyricStage(
-                mediaAvailable = true,
-                targetTrackKey = targetTrackKey,
-                assembledTrackKey = assembledState.trackKey,
-                assembledHasRows = assembledState.cardModel.rows.isNotEmpty(),
-                hasCandidateInput = hasCandidateInput,
-                loadingTimedOut = targetTrackKey.isNotEmpty() && timedOutTrackKey == targetTrackKey,
-                initialBuildPending = assembledState.key == null,
-                resumeSyncing = resumeSyncing,
+        }
+        AnimatedVisibility(
+            visible = mediaAvailable && stage.showNoLyricsNotice,
+            enter = fadeIn(tween(durationMillis = 220, delayMillis = 80)),
+            exit = fadeOut(tween(durationMillis = 140)),
+        ) {
+            EmptyCardLyricNotice(
+                text = stringResource(R.string.scr_no_lyrics),
+                colorArgb = colors.baseArgb,
             )
-            val isRtl = layoutDirection == LayoutDirection.Rtl
-            val boundModel = if (stage.shouldBindAssembledModel) {
-                assembledState.cardModel.model
-            } else {
-                null
-            }
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx -> InAppLyricViewportView(ctx) },
-                update = { view ->
-                    view.setHoldPositionForPendingTrackSwitch(false)
-                    view.bind(
-                        boundModel,
-                        config,
-                        colors.primaryArgb,
-                        colors.baseArgb,
-                        colors.glowArgb,
-                        colors.glowAllowed,
-                        effectiveMainFontTenthsSp,
-                        isPlaying,
-                        isScrubbing,
-                        scrubPositionMs,
-                        stablePositionProvider,
-                        compactLandscape,
-                        isRtl,
-                        targetTrackKey,
-                        stage.showLoadingDots,
-                    )
-                },
-            )
-            AnimatedVisibility(
-                visible = stage.showNoLyricsNotice,
-                enter = fadeIn(tween(durationMillis = 220, delayMillis = 80)),
-                exit = fadeOut(tween(durationMillis = 140)),
-            ) {
-                EmptyCardLyricNotice(
-                    text = stringResource(R.string.scr_no_lyrics),
-                    colorArgb = colors.baseArgb,
-                )
-            }
         }
     }
 }
@@ -257,12 +261,15 @@ private fun EmptyCardLyricNotice(
         animationSpec = tween(durationMillis = ADAPTIVE_THEME_TRANSITION_MS, easing = FastOutSlowInEasing),
         label = "emptyCardLyricNoticeColor",
     )
-    Text(
+    BasicText(
         text = text,
-        color = animatedColor,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
-        textAlign = TextAlign.Center,
+        style = TextStyle(
+            color = animatedColor,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        ),
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.padding(horizontal = 20.dp),

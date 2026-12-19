@@ -11,13 +11,14 @@
       "upstream_path": "catalog/src/main/java/com/kyant/backdrop/catalog/components/LiquidBottomTabs.kt",
       "upstream_sha256": "4dfbafaf008b058bf71ceebbc568c900f7a74acaf94f2fe774c6155367ff0155",
       "local_path": "app/src/main/java/com/naivety/zhicolor/ui/components/navigation/kyant/components/LiquidBottomTabs.kt",
-      "local_sha256": "e0456a4da7f222535b2ee88c82c9ca608fd0192213baa49b70b503b5027cdbc7",
+      "local_sha256": "89316d67e2cbd04d94898b3fc168d3e433abde874b88538831d6e798b6b29883",
       "adaptations": [
         "Relocate the package and utility imports; add the original copyright and Apache-2.0 identifier.",
-        "Expose Miuix accent/surface colors, shadow visibility and scalable content height; preserve the 64dp/56dp default geometry.",
+        "Expose COUI-Kit adaptive accent/surface colors, shadow visibility and scalable content height; preserve the 64dp/56dp default geometry.",
         "Observe pager selection without emitting a selection callback; dispatch callbacks only on a completed user drag.",
         "Restore the external page on drag cancellation; refresh remembered geometry for width/density/RTL changes and bound width calculations.",
-        "Let an active indicator drag own its target; external pager synchronization skips active drags without echoing callbacks."
+        "Let an active indicator drag own its target; external pager synchronization skips active drags without echoing callbacks.",
+        "Layer optional real-time contour highlight overlay renderers across the bar, tabs backdrop and indicator, and flatten horizontal drag deformation symmetrically in both directions."
       ]
     },
     {
@@ -69,8 +70,8 @@
   "local_adapters": [
     {
       "path": "app/src/main/java/com/naivety/zhicolor/ui/components/navigation/AppNavigationBar.kt",
-      "sha256": "a959ea2bea5870d62c36331db6659d06c03d4e0e9e4d8067e7a03511bb6e637b",
-      "description": "Independent project route/resource/theme/inset/geometry adapter. Dispatch every valid tab selection so the host can cancel an unfinished page transition, including a selection of the currently displayed page."
+      "sha256": "1b5b07329cf2773258f6a742e3093920fd835ca03d10acfeef65f1ea7c6ea92a",
+      "description": "Independent project route/resource/COUI-Kit theme/inset/geometry adapter. Dispatch every valid tab selection so the host can cancel an unfinished page transition, including a selection of the currently displayed page."
     }
   ],
   "dependencies": [

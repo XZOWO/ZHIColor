@@ -25,6 +25,6 @@
     <string name="about_credit_bridge">Andrea-lyz: lock screen lyrics</string>
     <string name="about_credit_lyricon">Lyricon contributors: lyric communication</string>
     <string name="about_credit_androidx">Application framework</string>
-    <string name="about_credit_miuix">UI components</string>
+    <string name="about_credit_coui">UI components</string>
     <string name="about_credit_kyant">Glass effects</string>
 </resources>

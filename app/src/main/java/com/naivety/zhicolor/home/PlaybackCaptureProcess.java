@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PlaybackCaptureProcess {
     public static final int MAGIC = 0x5a484950;
     public static final int MAGIC_V2 = 0x5a484951;
+    public static final int MAGIC_V3 = 0x5a484952;
     private static final int RATE = 48000;
     // Matches iOS 27 MPCProcessAudioTap (audioAnalysisRefreshRate = 30 -> exp2(ceil(log2(48000/30))) = 2048).
     private static final int FRAMES = 2048;
@@ -78,7 +79,7 @@ public final class PlaybackCaptureProcess {
             endOfOwner.setDaemon(true); endOfOwner.start();
             record.startRecording();
             final DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out));
-            output.writeInt(MAGIC_V2); output.flush();
+            output.writeInt(MAGIC_V3); output.flush();
             final Object handoffLock = new Object();
             final short[] latestSnapshot = new short[FRAMES * 2];
             final long[] latestCapturedAtNanos = new long[1];
@@ -90,6 +91,8 @@ public final class PlaybackCaptureProcess {
                 float[] left = new float[FRAMES], right = new float[FRAMES];
                 WaveformSpectrum fftLeft = new WaveformSpectrum(), fftRight = new WaveformSpectrum();
                 RawBackgroundSpectrum backgroundSpectrum = new RawBackgroundSpectrum();
+                int cachedOutputLatencyMs = queryOutputLatencyMs(manager);
+                int latencyRefreshCounter = 0;
                 try {
                     while (running.get()) {
                         long capturedAtNanos;
@@ -101,6 +104,10 @@ public final class PlaybackCaptureProcess {
                             System.arraycopy(latestSnapshot, 0, work, 0, work.length);
                             capturedAtNanos = latestCapturedAtNanos[0];
                             snapshotReady[0] = false;
+                        }
+                        if (++latencyRefreshCounter >= 24) {
+                            latencyRefreshCounter = 0;
+                            cachedOutputLatencyMs = queryOutputLatencyMs(manager);
                         }
                         float peak = 0f;
                         for (int i = 0; i < FRAMES; i++) {
@@ -116,7 +123,9 @@ public final class PlaybackCaptureProcess {
                         BackgroundAudioFrame background = backgroundSpectrum.analyzeStereo(left, right, RATE * 1000);
                         output.writeFloat(background.getLow()); output.writeFloat(background.getMid()); output.writeFloat(background.getHigh());
                         output.writeFloat(background.getLevel());
-                        output.writeLong(capturedAtNanos); output.flush();
+                        output.writeLong(capturedAtNanos);
+                        output.writeInt(cachedOutputLatencyMs);
+                        output.flush();
                     }
                 } catch (InterruptedException ignored) {
                 } catch (Throwable error) {
@@ -178,5 +187,20 @@ public final class PlaybackCaptureProcess {
             AudioManager.class.getMethod("unregisterAudioPolicy", policyClass).invoke(manager, policy);
         }
     }
+    private static int queryOutputLatencyMs(AudioManager manager) {
+        if (manager == null) return 0;
+        try {
+            Object value = AudioManager.class
+                .getMethod("getOutputLatency", int.class)
+                .invoke(manager, AudioManager.STREAM_MUSIC);
+            if (value instanceof Integer) {
+                int ms = (Integer) value;
+                return (ms > 0 && ms <= 2000) ? ms : 0;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
     private static float powerMean(float a, float b) { return (float) Math.sqrt((a * a + b * b) * 0.5f); }
 }

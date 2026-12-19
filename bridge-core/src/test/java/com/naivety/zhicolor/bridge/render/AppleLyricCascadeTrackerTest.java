@@ -280,4 +280,97 @@ public final class AppleLyricCascadeTrackerTest {
         assertTrue("rows above bottom lag upward (negative ty) in reverse scroll",
                 out[2] < 0f && out[1] < out[2] && out[0] < out[1]);
     }
+
+    @Test
+    public void isTrackingPositionReflectsActiveTrackedRowsOnly() {
+        AppleLyricCascadeTracker tracker = new AppleLyricCascadeTracker();
+        assertFalse(tracker.isTrackingPosition(6));
+
+        int[] pos = {5, 6, 7};
+        float[] startTops = {200f, 300f, 400f};
+        float[] carry = {0f, 0f, 0f};
+        assertTrue(tracker.start(6, 100f, 1000L, DUR, DAMPING, RESPONSE, pos, startTops, carry, 3));
+        assertTrue(tracker.isTrackingPosition(5));
+        assertTrue(tracker.isTrackingPosition(6));
+        assertTrue(tracker.isTrackingPosition(7));
+        assertFalse(tracker.isTrackingPosition(4));
+        assertFalse(tracker.isTrackingPosition(8));
+        assertFalse(tracker.isTrackingPosition(-1));
+
+        float[] curTops = {180f, 280f, 380f, 480f};
+        float[] out = new float[4];
+        assertTrue(tracker.sample(1100L, new int[]{5, 6, 7, 8}, curTops, 4, out));
+        assertTrue("entering row becomes tracked after first sample", tracker.isTrackingPosition(8));
+
+        tracker.reset();
+        assertFalse(tracker.isTrackingPosition(6));
+        assertFalse(tracker.isTrackingPosition(8));
+    }
+
+    @Test
+    public void newlyEnteringRowDuringMidFlightRetargetInheritsNeighborCarryWithoutOverlap() {
+        AppleLyricCascadeTracker tracker = new AppleLyricCascadeTracker();
+        int[] initialPos = {6, 7};
+        float[] initialTops = {300f, 530f};
+        // Mid-flight interrupt on row 7 already carrying +240px downward lag.
+        float[] carry = {0f, 240f};
+        assertTrue(tracker.start(6, 230f, 1000L, DUR, DAMPING, RESPONSE,
+                initialPos, initialTops, carry, 2));
+
+        float[] out = new float[3];
+        for (long dt = 0L; dt <= DUR + 120L; dt += 16L) {
+            float p = spring(dt);
+            int[] posWith8 = {6, 7, 8};
+            float[] curTops = {
+                    300f - 230f * p,
+                    530f - 230f * p,
+                    760f - 230f * p
+            };
+            tracker.sample(1000L + dt, posWith8, curTops, 3, out);
+            float vis6 = curTops[0] + out[0];
+            float vis7 = curTops[1] + out[1];
+            float vis8 = curTops[2] + out[2];
+            assertTrue("row 7 must not overlap row 8 at dt=" + dt
+                    + " vis7=" + vis7 + " vis8=" + vis8,
+                    vis8 - vis7 >= 230f * 0.75f - 0.01f);
+            assertTrue("row 6 must stay above row 7 at dt=" + dt,
+                    vis7 - vis6 >= 230f * 0.75f - 0.01f);
+            if (dt == 0L) {
+                assertTrue("entering row 8 should inherit neighbor carry instead of 0",
+                        out[2] > 180f);
+            }
+        }
+    }
+
+    @Test
+    public void pathologicalConflictingCarryNeverCausesRowOverlapOrInversion() {
+        AppleLyricCascadeTracker tracker = new AppleLyricCascadeTracker();
+        // Mirrors the real lockscreen failure geometry: rows k-1..k+5 spaced by 230px,
+        // with stale conflicting carry (+560px on k-1, +300px on k+4) against 0px neighbors.
+        int[] pos = {10, 11, 12, 13, 14, 15, 16};
+        float[] startTops = {530f, 760f, 990f, 1220f, 1450f, 1680f, 1910f};
+        float[] carry = {560f, 0f, 0f, 0f, 160f, 300f, 0f};
+        assertTrue(tracker.start(11, 230f, 2000L, DUR, DAMPING, RESPONSE,
+                pos, startTops, carry, pos.length));
+
+        float[] out = new float[pos.length];
+        float[] curTops = new float[pos.length];
+        for (long dt = 0L; dt <= DUR + 140L; dt += 16L) {
+            float p = spring(dt);
+            for (int i = 0; i < pos.length; i++) {
+                curTops[i] = startTops[i] - 230f * p;
+            }
+            tracker.sample(2000L + dt, pos, curTops, pos.length, out);
+            for (int i = 0; i < pos.length - 1; i++) {
+                float visA = curTops[i] + out[i];
+                float visB = curTops[i + 1] + out[i + 1];
+                float layoutGap = curTops[i + 1] - curTops[i];
+                assertTrue("rows " + pos[i] + " and " + pos[i + 1]
+                        + " must never invert or overlap at dt=" + dt
+                        + " visA=" + visA + " visB=" + visB,
+                        visB - visA >= layoutGap * 0.75f - 0.01f);
+            }
+            assertEquals("target row k stays anchored", 0f, out[1], 0.001f);
+        }
+    }
 }

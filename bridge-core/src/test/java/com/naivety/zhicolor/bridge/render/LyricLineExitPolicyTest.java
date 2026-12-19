@@ -390,6 +390,19 @@ public final class LyricLineExitPolicyTest {
         assertEquals(3_500L, skippedUpper.renderPosition());
     }
 
+    @Test
+    public void backwardScrubReentryDuringExitPreservesExitingLiftActivation() {
+        LyricLineExitPolicy line = new LyricLineExitPolicy();
+        line.sample(true, 2_000L, 100L, true, 3_000L, 300L, false, 1_000L, false);
+        // Rapid forward scrub exits the line while highlight & lift were at 1f (exitFromLift = 1f).
+        line.sample(false, 5_000L, 116L, true, 3_000L, 300L, true, 1_000L, false);
+        assertTrue(line.isExiting());
+        // Scrub backward onto this line after highlight faded partway (366ms): liftEntrance resumes from exitFromLift (1f).
+        line.sample(true, 2_200L, 366L, true, 3_000L, 300L, true, 1_000L, false);
+        assertEquals(1f, line.liftActivationAmount(), 0.0001f);
+        assertTrue(line.liftActivationAmount() > line.highlightAmount());
+    }
+
     private static LyricLineExitPolicy exiting() {
         LyricLineExitPolicy state = new LyricLineExitPolicy();
         state.sample(true, 990L, 0L, true, 1_320L, 300L);

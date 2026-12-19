@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +36,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,7 +47,7 @@ import com.naivety.zhicolor.home.HomeCardPolicy
 import com.naivety.zhicolor.ui.theme.LocalDarkFraction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.itos.coui.theme.CouiTheme
 import kotlin.math.hypot
 
 /**
@@ -59,7 +62,7 @@ internal fun HomeTransportControls(
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tint = MiuixTheme.colorScheme.onSurface
+    val tint = CouiTheme.colorScheme.onSurface
     var previousPulse by remember { mutableIntStateOf(0) }
     var nextPulse by remember { mutableIntStateOf(0) }
 
@@ -122,11 +125,24 @@ private fun TransportIconButton(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val darkFraction = LocalDarkFraction.current
-    val highlightColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.11f + (0.16f - 0.11f) * darkFraction)
+    val highlightColor = CouiTheme.colorScheme.onSurface.copy(alpha = 0.11f + (0.16f - 0.11f) * darkFraction)
     val interactionSource = remember { MutableInteractionSource() }
+    val tiltSuppression = LocalCardTiltSuppression.current
+    var holdingTiltSuppression by remember { mutableStateOf(false) }
     val pressScale = remember { Animatable(1f) }
     val highlightAlpha = remember { Animatable(0f) }
     var pressedAtMs by remember { mutableLongStateOf(0L) }
+
+    DisposableEffect(tiltSuppression) {
+        onDispose {
+            if (holdingTiltSuppression) {
+                holdingTiltSuppression = false
+                tiltSuppression?.let {
+                    it.activeChildren = (it.activeChildren - 1).coerceAtLeast(0)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(interactionSource) {
         var pressJob: kotlinx.coroutines.Job? = null
@@ -166,6 +182,23 @@ private fun TransportIconButton(
         modifier = Modifier
             .size(buttonSize)
             .clip(CircleShape)
+            .pointerInput(tiltSuppression) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val anyPressed = event.changes.any { it.pressed }
+                        if (anyPressed && !holdingTiltSuppression) {
+                            holdingTiltSuppression = true
+                            tiltSuppression?.let { it.activeChildren++ }
+                        } else if (!anyPressed && holdingTiltSuppression) {
+                            holdingTiltSuppression = false
+                            tiltSuppression?.let {
+                                it.activeChildren = (it.activeChildren - 1).coerceAtLeast(0)
+                            }
+                        }
+                    }
+                }
+            }
             .semantics { contentDescription = contentDescriptionText }
             .clickable(
                 interactionSource = interactionSource,

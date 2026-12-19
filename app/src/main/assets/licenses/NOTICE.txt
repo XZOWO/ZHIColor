@@ -6,7 +6,7 @@ This project includes code adapted from:
   GPL-3.0. Portions of the home screen and lyric animations are adapted
   from this project.
 
-- ColorOS-Live-Lyrics-Bridge (Andrea-lyz), v4.4.0 through v5.1.2 (commit 66f2ac3).
+- ColorOS-Live-Lyrics-Bridge (Andrea-lyz), v4.4.0 through v5.1.3 (commit 47c956b).
   Apache-2.0. Original copyrights remain with its contributors.
   Changes include package relocation, Lyricon integration,
   settings, rendering, dynamic artwork playback runtime relocation,

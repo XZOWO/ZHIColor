@@ -58,6 +58,34 @@ public final class LyricsRecyclerFieldAccessorTest {
         assertEquals(-1, accessor.readCurrentIndex(new StaticLegacyRecycler(), -1));
     }
 
+    @Test
+    public void registersAndClearsDexKitResolvedCurrentIndexField() throws Exception {
+        UnknownLayoutRecycler recycler = new UnknownLayoutRecycler();
+        assertEquals(-1, accessor.readCurrentIndex(recycler, -1));
+
+        accessor.registerCurrentIndexField(
+                UnknownLayoutRecycler.class,
+                UnknownLayoutRecycler.class.getDeclaredField("q"));
+        assertEquals(21, accessor.readCurrentIndex(recycler, -1));
+        assertTrue(accessor.writeCurrentIndex(recycler, 25));
+        assertEquals(25, recycler.q);
+
+        // Invalid registrations must not overwrite a working binding.
+        accessor.registerCurrentIndexField(
+                UnknownLayoutRecycler.class,
+                UnknownLayoutRecycler.class.getDeclaredField("badStatic"));
+        accessor.registerCurrentIndexField(
+                UnknownLayoutRecycler.class,
+                UnknownLayoutRecycler.class.getDeclaredField("badText"));
+        accessor.registerCurrentIndexField(
+                UnknownLayoutRecycler.class,
+                WrongDeclaringRecycler.class.getDeclaredField("q"));
+        assertEquals(25, accessor.readCurrentIndex(recycler, -1));
+
+        accessor.clearCache();
+        assertEquals(-1, accessor.readCurrentIndex(recycler, -1));
+    }
+
     private static class PrimitiveBase {
         private int n = 7;
 
@@ -128,5 +156,15 @@ public final class LyricsRecyclerFieldAccessorTest {
 
     private static final class StaticLegacyRecycler {
         static int n = 5;
+    }
+
+    private static final class UnknownLayoutRecycler {
+        int q = 21;
+        static int badStatic = 1;
+        String badText = "ignored";
+    }
+
+    private static final class WrongDeclaringRecycler {
+        int q = 99;
     }
 }

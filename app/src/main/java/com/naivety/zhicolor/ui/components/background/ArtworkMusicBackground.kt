@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -31,8 +34,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import com.naivety.zhicolor.home.BackgroundAudioFrame
 import com.naivety.zhicolor.ui.theme.AdaptiveAccentPolicy
+import com.itos.coui.theme.CouiTheme
 import com.naivety.zhicolor.ui.theme.BackdropLuminanceSnapshot
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
@@ -56,7 +59,8 @@ internal fun ArtworkMusicBackground(
     val dark = isSystemInDarkTheme()
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
     var dimensions by remember { mutableStateOf(IntSize.Zero) }
-    val frame = remember { mutableStateOf<ImageBitmap?>(null) }
+    val latestFrameRef = remember { AtomicReference<ImageBitmap?>(null) }
+    var hasFrame by remember { mutableStateOf(false) }
     val frameTick = remember { mutableIntStateOf(0) }
     var renderer by remember { mutableStateOf<ArtworkGlRenderer?>(null) }
     val latestReady by rememberUpdatedState(onArtworkReady)
@@ -67,12 +71,17 @@ internal fun ArtworkMusicBackground(
     val latestPlaying by rememberUpdatedState(playing)
     val latestDark by rememberUpdatedState(dark)
     val latestReduced by rememberUpdatedState(reducedMotion)
+    val latestActive by rememberUpdatedState(active)
+    val latestDimensions by rememberUpdatedState(dimensions)
     val latestLuminance by rememberUpdatedState(onBackdropLuminance)
-    DisposableEffect(artwork != null, active, dimensions, density) {
+    val hasBounds = dimensions.width > 0 && dimensions.height > 0
+    DisposableEffect(artwork != null, hasBounds, density) {
         val main = Handler(Looper.getMainLooper())
         var disposed = false
         var notified: ImageBitmap? = null
         var lastLuminanceSampleMs = 0L
+        var lastDeliveredW = 0
+        var lastDeliveredH = 0
         var displayedBitmap: Bitmap? = null
         var retiringBitmap: Bitmap? = null
         val imageCache = IdentityHashMap<Bitmap, ImageBitmap>(6)
@@ -82,6 +91,11 @@ internal fun ArtworkMusicBackground(
             val prepared = pending.getAndSet(null)
             if (!disposed && prepared != null) {
                 val bitmap = prepared.first
+                if (bitmap.width != lastDeliveredW || bitmap.height != lastDeliveredH) {
+                    lastDeliveredW = bitmap.width
+                    lastDeliveredH = bitmap.height
+                    imageCache.clear()
+                }
                 val previousDisplayed = displayedBitmap
                 val previousRetiring = retiringBitmap
                 displayedBitmap = bitmap
@@ -96,7 +110,10 @@ internal fun ArtworkMusicBackground(
                     lastLuminanceSampleMs = nowUptime
                     AdaptiveAccentPolicy.sampleBitmapLuminance(bitmap)?.let(luminanceCallback)
                 }
-                frame.value = imageCache.getOrPut(bitmap) { bitmap.asImageBitmap() }
+                latestFrameRef.set(imageCache.getOrPut(bitmap) { bitmap.asImageBitmap() })
+                if (!hasFrame) {
+                    hasFrame = true
+                }
                 frameTick.intValue++
                 if (isNewArtwork) {
                     notified = prepared.second
@@ -104,8 +121,15 @@ internal fun ArtworkMusicBackground(
                 }
             }
         }
-        instance = if (artwork != null && active && dimensions.width > 0 && dimensions.height > 0) {
-            ArtworkGlRenderer(context.applicationContext, dimensions.width, dimensions.height, density) { bitmap, preparedArtwork, _ ->
+        val initialSize = latestDimensions
+        instance = if (artwork != null && initialSize.width > 0 && initialSize.height > 0) {
+            ArtworkGlRenderer(
+                context.applicationContext,
+                initialSize.width,
+                initialSize.height,
+                density,
+                initialRunning = latestActive,
+            ) { bitmap, preparedArtwork, _ ->
                 if (disposed) {
                     instance?.recycleFrame(bitmap)
                 } else {
@@ -132,7 +156,11 @@ internal fun ArtworkMusicBackground(
             }
         } else null
         renderer = instance
-        if (artwork == null) frame.value = null
+        if (artwork == null) {
+            latestFrameRef.set(null)
+            hasFrame = false
+            frameTick.intValue++
+        }
         onDispose {
             disposed = true
             main.removeCallbacks(deliver)
@@ -142,6 +170,14 @@ internal fun ArtworkMusicBackground(
             imageCache.clear()
             instance?.release()
             renderer = null
+        }
+    }
+    LaunchedEffect(renderer, active) {
+        renderer?.setActive(active)
+    }
+    LaunchedEffect(renderer, dimensions) {
+        if (dimensions.width > 0 && dimensions.height > 0) {
+            renderer?.resize(dimensions.width, dimensions.height)
         }
     }
     AudioSyncEffect(
@@ -154,16 +190,25 @@ internal fun ArtworkMusicBackground(
         backgroundAudio = backgroundAudio,
         backgroundAudioProvider = backgroundAudioProvider,
     )
-    Box(modifier.background(MiuixTheme.colorScheme.background).onSizeChanged { dimensions = it }) {
+    val frameAlphaState = animateFloatAsState(
+        targetValue = if (hasFrame) 1f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "artworkBackdropReveal",
+    )
+    Box(modifier.background(CouiTheme.colorScheme.background).onSizeChanged { dimensions = it }) {
         if (artwork != null) Canvas(Modifier.matchParentSize()) {
             @Suppress("UNUSED_VARIABLE")
             val tick = frameTick.intValue
-            frame.value?.let { image ->
-                drawImage(
-                    image,
-                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                    filterQuality = FilterQuality.Low,
-                )
+            val alpha = frameAlphaState.value
+            latestFrameRef.get()?.let { image ->
+                if (alpha > 0.005f) {
+                    drawImage(
+                        image,
+                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                        alpha = alpha,
+                        filterQuality = FilterQuality.Low,
+                    )
+                }
             }
         }
     }
@@ -213,21 +258,6 @@ private fun AudioSyncEffect(
                 trackKey = latestTrackKey,
                 backgroundAudio = frame,
             )
-        }
-    }
-    if (backgroundAudioProvider == null) {
-        SideEffect {
-            artwork?.let {
-                renderer?.update(
-                    it,
-                    emptyList(),
-                    playing,
-                    dark,
-                    reducedMotion,
-                    trackKey = trackKey,
-                    backgroundAudio = latestBackgroundAudio,
-                )
-            }
         }
     }
 }

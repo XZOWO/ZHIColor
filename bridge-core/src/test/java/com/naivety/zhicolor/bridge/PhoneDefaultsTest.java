@@ -73,7 +73,15 @@ public final class PhoneDefaultsTest {
         controls.put(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,true);
         controls.put(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,true);
         controls.put(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,true);
+        controls.put(LyricAppearanceSettings.LOCKSCREEN_LYRIC_ENTRANCE,true);
         controls.put(LyricAppearanceSettings.ROMANIZATION,true);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_LYRIC_CONTROLS,true);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_HIDE_BOTTOM_SHORTCUTS,true);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_HIDE_NOTIFICATION_CAPSULE,false);
+        controls.put(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_TEXT_LINE,true);
+        controls.put(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_APP_ICONS,false);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_TRACK_CHANGE,true);
+        controls.put(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_SCREEN_OFF_TRACK_CHANGE,false);
         assertEquals(installed, BridgeSettings.values(context));
         assertEquals(controls, context.values(BridgeSettings.CONTROL_PREFS));
         Map<String, Object> expectedDebug = fixture("zhicolor_lyrics_debug.xml");

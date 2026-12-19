@@ -215,4 +215,120 @@ public class MediaControlGlowSynchronizerTest {
         sync.reset();
         assertEquals(0, sync.activeGlowColor());
     }
+
+    private static final class InvalidModelWithPrimitiveSubColor {
+        final int b = 1;
+        final int c = 0xFF112233;
+        final int d = 0xFF445566;
+    }
+
+    private static final class ShiftedMultiLightDrawable {
+        String b;
+        final FakeShaderParams e = new FakeShaderParams();
+        int rippleColor;
+
+        void m(FakeMultiLightModel model) {
+            if (model == null) {
+                return;
+            }
+            setRgb("u_shadowArray", 11, model.c);
+            setRgb("u_shadowArray", 2, model.d != null ? model.d.intValue() : -1);
+            e.i[0] = 0.20f;
+            e.i[5] = 80.0f;
+        }
+
+        void n(FakeMultiLightModel model) {
+            if (model == null) {
+                return;
+            }
+            setRgb("u_edgeArray", 0, model.c);
+            setRgb("u_edgeArray", 3, model.d != null ? model.d.intValue() : -1);
+            e.n[6] = 2.0f;
+        }
+
+        void o(FakeMultiLightModel model) {
+            if (model != null) {
+                rippleColor = model.c;
+            }
+        }
+
+        private void setRgb(String arrayName, int startIndex, int argb) {
+            e.e(arrayName, startIndex, ((argb >>> 16) & 0xFF) / 255.0f);
+            e.e(arrayName, startIndex + 1, ((argb >>> 8) & 0xFF) / 255.0f);
+            e.e(arrayName, startIndex + 2, (argb & 0xFF) / 255.0f);
+        }
+    }
+
+    private static final class ShiftedMediaBackGroundView {
+        final ShiftedMultiLightDrawable F = new ShiftedMultiLightDrawable();
+    }
+
+    @Test
+    public void shiftedPluginTrackSwitchKeepsOutlineActiveAndRejectsInvalidOrMismatchedModels() {
+        MediaControlGlowSynchronizer sync = new MediaControlGlowSynchronizer();
+        ShiftedMediaBackGroundView bg = new ShiftedMediaBackGroundView();
+        bg.F.b = "MP_Notification";
+        sync.onBackgroundViewName(bg, "MP_Notification");
+
+        int nativeOutline = 0xFF102030;
+        int nativeOutlineSub = 0xFF203040;
+        int nativeShadow = 0xFF506070;
+
+        FakeMultiLightModel outlineModel = new FakeMultiLightModel(1, nativeOutline, nativeOutlineSub);
+        FakeMultiLightModel shadowModel = new FakeMultiLightModel(2, nativeShadow, null);
+        FakeMultiLightModel spreadModel = new FakeMultiLightModel(3, 0xFF010203, null);
+
+        // Simulate shifted c790ed31c412 plugin: m(shadow), n(outline), and unhooked o(null)/o(spread).
+        bg.F.m(shadowModel);
+        sync.onLightModelApplied(bg.F, shadowModel, 2);
+        bg.F.n(outlineModel);
+        sync.onLightModelApplied(bg.F, outlineModel, 1);
+        bg.F.o(null);
+        bg.F.o(spreadModel);
+
+        // Mismatched fallbackType (type=3 with fallbackType=1) and invalid field layout (int d) are ignored.
+        sync.onLightModelApplied(bg.F, spreadModel, 1);
+        sync.onLightModelApplied(bg.F, new InvalidModelWithPrimitiveSubColor(), 1);
+
+        int glowOne = 0xFFFF4488;
+        sync.sync(glowOne);
+        assertRgbEquals(bg.F.e.n, 0, glowOne);
+        assertRgbEquals(bg.F.e.n, 3, glowOne);
+        assertRgbEquals(bg.F.e.i, 11, glowOne);
+
+        int glowTwo = 0xFF22CCAA;
+        sync.sync(glowTwo);
+        assertRgbEquals(bg.F.e.n, 0, glowTwo);
+        assertRgbEquals(bg.F.e.n, 3, glowTwo);
+        assertRgbEquals(bg.F.e.i, 11, glowTwo);
+
+        // Explicit n(null) and m(null) deactivate both layers cleanly.
+        bg.F.n(null);
+        sync.onLightModelApplied(bg.F, null, 1);
+        bg.F.m(null);
+        sync.onLightModelApplied(bg.F, null, 2);
+
+        int glowThree = 0xFF99AA11;
+        sync.sync(glowThree);
+        assertRgbEquals(bg.F.e.n, 0, glowTwo);
+        assertRgbEquals(bg.F.e.i, 11, glowTwo);
+
+        // Next track re-applies models and sync(0) restores native colors.
+        int nextOutline = 0xFF334455;
+        int nextShadow = 0xFF667788;
+        FakeMultiLightModel nextOutlineModel = new FakeMultiLightModel(1, nextOutline, nativeOutlineSub);
+        FakeMultiLightModel nextShadowModel = new FakeMultiLightModel(2, nextShadow, nextShadow);
+        bg.F.n(nextOutlineModel);
+        sync.onLightModelApplied(bg.F, nextOutlineModel, 1);
+        bg.F.m(nextShadowModel);
+        sync.onLightModelApplied(bg.F, nextShadowModel, 2);
+        assertRgbEquals(bg.F.e.n, 0, glowThree);
+        assertRgbEquals(bg.F.e.i, 11, glowThree);
+
+        sync.sync(0);
+        assertRgbEquals(bg.F.e.n, 0, nextOutline);
+        assertRgbEquals(bg.F.e.n, 3, nativeOutlineSub);
+        assertRgbEquals(bg.F.e.i, 11, nextShadow);
+        assertRgbEquals(bg.F.e.i, 2, nextShadow);
+    }
 }

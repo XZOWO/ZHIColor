@@ -1,6 +1,12 @@
 package com.naivety.zhicolor.bridge;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import com.naivety.zhicolor.bridge.render.WordLyricRenderSupport;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.Test;
 
@@ -177,6 +183,94 @@ public final class OplusLyricNormalizerTest {
         assertEquals("[00:00.000]I did something bad\n"
                 + "[00:04.000]以下歌词翻译由 Salt Player 提供\n"
                 + "[00:08.000]Then why's it feel so good?", normalized);
+    }
+
+    @Test
+    public void bracketOnlyLyricDoesNotDisappearFromNativeParser() {
+        String source = "[00:00.000]Opening\n"
+                + "[01:31.440][so simple and clean]\n"
+                + "[01:36.660]The daily things like this\n"
+                + "[01:40.290]and that and what is what";
+        // Mirror the verified native OPlus LRC parser: consecutive [] groups are all consumed,
+        // including a non-time group, so the unescaped bracket-only lyric is lost.
+        assertEquals(3, parseNativeLrcRows(source).size());
+
+        String normalized = OplusLyricNormalizer.normalizeForOfficialList(source);
+        List<NativeLrcRow> nativeRows = parseNativeLrcRows(normalized);
+        assertEquals(4, nativeRows.size());
+        assertEquals(91_440L, nativeRows.get(1).timeMillis);
+        assertEquals("[so simple and clean]",
+                WordLyricRenderSupport.normalizeLine(nativeRows.get(1).text));
+        assertEquals(96_660L, nativeRows.get(2).timeMillis);
+        assertEquals("The daily things like this", nativeRows.get(2).text);
+        assertEquals("and that and what is what", nativeRows.get(3).text);
+    }
+
+    @Test
+    public void leadingBracketAnnotationRemainsPartOfTheDisplayedText() {
+        String normalized = OplusLyricNormalizer.normalizeForOfficialList(
+                "[00:01.000][echo] Sing again");
+        List<NativeLrcRow> nativeRows = parseNativeLrcRows(normalized);
+        assertEquals(1, nativeRows.size());
+        assertEquals("[echo] Sing again",
+                WordLyricRenderSupport.normalizeLine(nativeRows.get(0).text));
+    }
+
+    @Test
+    public void bracketProtectionIsInvisibleAndNormalizationIsIdempotent() {
+        String normalized = OplusLyricNormalizer.normalizeForOfficialList(
+                "[00:01.000]<00:01.000>[echo]<00:02.000>");
+        assertTrue(normalized.startsWith("[00:01.000]"
+                + LyricTextSanitizer.ZERO_WIDTH_SPACE + "[echo]"));
+        assertEquals(normalized, OplusLyricNormalizer.normalizeForOfficialList(normalized));
+    }
+
+    private static final class NativeLrcRow {
+        final long timeMillis;
+        final String text;
+
+        NativeLrcRow(long timeMillis, String text) {
+            this.timeMillis = timeMillis;
+            this.text = text;
+        }
+    }
+
+    private static List<NativeLrcRow> parseNativeLrcRows(String source) {
+        ArrayList<NativeLrcRow> rows = new ArrayList<>();
+        for (String raw : source.split("\\r\\n|\\n|\\r")) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.charAt(0) != '[') {
+                continue;
+            }
+            ArrayList<Long> times = new ArrayList<>();
+            int cursor = 0;
+            while (cursor < line.length() && line.charAt(cursor) == '[') {
+                int close = line.indexOf(']', cursor + 1);
+                if (close < 0) {
+                    break;
+                }
+                String[] parts = line.substring(cursor + 1, close).split("[:.]", 3);
+                if (parts.length == 3) {
+                    try {
+                        long minutes = Long.parseLong(parts[0]);
+                        long seconds = Long.parseLong(parts[1]);
+                        String fraction = parts[2].substring(0, Math.min(2, parts[2].length()));
+                        times.add(minutes * 60_000L + seconds * 1_000L
+                                + Long.parseLong(fraction) * 10L);
+                    } catch (NumberFormatException ignored) {
+                        // Non-time bracketed text is consumed without adding a timestamp.
+                    }
+                }
+                cursor = close + 1;
+            }
+            String text = line.substring(cursor).trim();
+            if (!text.isEmpty()) {
+                for (long time : times) {
+                    rows.add(new NativeLrcRow(time, text));
+                }
+            }
+        }
+        return rows;
     }
 
 }

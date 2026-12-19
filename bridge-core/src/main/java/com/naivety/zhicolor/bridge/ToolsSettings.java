@@ -15,6 +15,28 @@ public final class ToolsSettings {
     public static final String REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO = "replace_lockscreen_music_app_audio";
     public static final String REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO = "replace_control_center_music_app_audio";
     public static final String REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO = "replace_fluid_cloud_music_app_audio";
+    public static final String HIDE_LOCKSCREEN_FACE_UNLOCK_ICON = "hide_lockscreen_face_unlock_icon";
+    public static final String HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK =
+            "hide_lockscreen_face_unlock_icon_only_after_unlock";
+    public static final String REALTIME_CONTOUR_HIGHLIGHT = "realtime_contour_highlight";
+    public static final String REALTIME_CONTOUR_HIGHLIGHT_STYLE = "realtime_contour_highlight_style";
+    public static final String REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE =
+            "realtime_contour_disable_in_power_save";
+    public static final int CONTOUR_STYLE_COLOROS_DYNAMIC = 0;
+    public static final int CONTOUR_STYLE_IOS = 1;
+    public static final boolean DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON = false;
+    public static final boolean DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK = true;
+    public static final boolean DEFAULT_REALTIME_CONTOUR_HIGHLIGHT = false;
+    public static final int DEFAULT_REALTIME_CONTOUR_HIGHLIGHT_STYLE = CONTOUR_STYLE_IOS;
+    public static final boolean DEFAULT_REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE = true;
+    public static final String[] TOOL_BROADCAST_PACKAGES = {
+            "com.android.systemui",
+            "com.android.launcher",
+            "com.android.settings",
+            "com.oplus.uxdesign",
+            "com.coloros.assistantscreen",
+            "com.coloros.smartsidebar",
+    };
     public static final String CHANGED = "com.naivety.zhicolor.action.TOOLS_SETTINGS_CHANGED";
     public static final String SNAPSHOT_METHOD = "tools_snapshot";
     public static final String REVISION = "revision";
@@ -78,13 +100,91 @@ public final class ToolsSettings {
         setFlag(context, REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO, enabled);
     }
 
+    public static boolean hideLockscreenFaceUnlockIcon(Context context) {
+        return preferences(context).getBoolean(
+                HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,
+                DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON);
+    }
+
+    public static void setHideLockscreenFaceUnlockIcon(Context context, boolean hidden) {
+        setFlag(context, HIDE_LOCKSCREEN_FACE_UNLOCK_ICON, hidden);
+    }
+
+    public static boolean hideLockscreenFaceUnlockIconOnlyAfterUnlock(Context context) {
+        return preferences(context).getBoolean(
+                HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,
+                DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK);
+    }
+
+    public static void setHideLockscreenFaceUnlockIconOnlyAfterUnlock(
+            Context context,
+            boolean onlyAfterUnlock) {
+        setFlag(context, HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK, onlyAfterUnlock);
+    }
+
+    public static boolean realtimeContourHighlight(Context context) {
+        return preferences(context).getBoolean(
+                REALTIME_CONTOUR_HIGHLIGHT,
+                DEFAULT_REALTIME_CONTOUR_HIGHLIGHT);
+    }
+
+    public static void setRealtimeContourHighlight(Context context, boolean enabled) {
+        setFlag(context, REALTIME_CONTOUR_HIGHLIGHT, enabled);
+    }
+
+    public static int normalizeContourHighlightStyle(int style) {
+        return style == CONTOUR_STYLE_COLOROS_DYNAMIC
+                ? CONTOUR_STYLE_COLOROS_DYNAMIC
+                : CONTOUR_STYLE_IOS;
+    }
+
+    public static int realtimeContourHighlightStyle(Context context) {
+        return normalizeContourHighlightStyle(preferences(context).getInt(
+                REALTIME_CONTOUR_HIGHLIGHT_STYLE,
+                DEFAULT_REALTIME_CONTOUR_HIGHLIGHT_STYLE));
+    }
+
+    public static void setRealtimeContourHighlightStyle(Context context, int style) {
+        SharedPreferences preferences = preferences(context);
+        SharedPreferences.Editor editor = preferences.edit()
+                .putInt(REALTIME_CONTOUR_HIGHLIGHT_STYLE, normalizeContourHighlightStyle(style));
+        commitRevisionAndBroadcast(context, preferences, editor);
+    }
+
+    public static boolean realtimeContourDisableInPowerSave(Context context) {
+        return preferences(context).getBoolean(
+                REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,
+                DEFAULT_REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE);
+    }
+
+    public static void setRealtimeContourDisableInPowerSave(Context context, boolean disable) {
+        setFlag(context, REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE, disable);
+    }
+
+    public static void sync(Context context) {
+        if (context != null) {
+            broadcastSnapshot(context, snapshot(context));
+        }
+    }
+
+    static void broadcastSnapshot(Context context, Bundle snapshot) {
+        for (String pkg : TOOL_BROADCAST_PACKAGES) {
+            context.sendBroadcast(new Intent(CHANGED).setPackage(pkg).putExtras(snapshot));
+        }
+    }
+
     private static void setFlag(Context context, String key, boolean value) {
         SharedPreferences preferences = preferences(context);
+        commitRevisionAndBroadcast(context, preferences, preferences.edit().putBoolean(key, value));
+    }
+
+    private static void commitRevisionAndBroadcast(
+            Context context,
+            SharedPreferences preferences,
+            SharedPreferences.Editor editor) {
         long revision = Math.max(System.currentTimeMillis(), preferences.getLong(REVISION, 0L) + 1L);
-        preferences.edit().putBoolean(key, value)
-                .putLong(REVISION, revision).apply();
-        context.sendBroadcast(new Intent(CHANGED).setPackage("com.android.systemui")
-                .putExtras(snapshot(context)));
+        editor.putLong(REVISION, revision).apply();
+        broadcastSnapshot(context, snapshot(context));
     }
 
     public static Bundle snapshot(Context context) {
@@ -104,6 +204,22 @@ public final class ToolsSettings {
                 preferences.getBoolean(REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO, true));
         snapshot.putBoolean(REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO,
                 preferences.getBoolean(REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO, true));
+        snapshot.putBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,
+                preferences.getBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,
+                        DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON));
+        snapshot.putBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,
+                preferences.getBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,
+                        DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK));
+        snapshot.putBoolean(REALTIME_CONTOUR_HIGHLIGHT,
+                preferences.getBoolean(REALTIME_CONTOUR_HIGHLIGHT,
+                        DEFAULT_REALTIME_CONTOUR_HIGHLIGHT));
+        snapshot.putInt(REALTIME_CONTOUR_HIGHLIGHT_STYLE,
+                normalizeContourHighlightStyle(preferences.getInt(
+                        REALTIME_CONTOUR_HIGHLIGHT_STYLE,
+                        DEFAULT_REALTIME_CONTOUR_HIGHLIGHT_STYLE)));
+        snapshot.putBoolean(REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,
+                preferences.getBoolean(REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,
+                        DEFAULT_REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE));
         snapshot.putLong(REVISION, preferences.getLong(REVISION, 0L));
         return snapshot;
     }
@@ -134,6 +250,22 @@ public final class ToolsSettings {
                         snapshot.getBoolean(REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO, true))
                 .putBoolean(REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO,
                         snapshot.getBoolean(REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO, true))
+                .putBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,
+                        snapshot.getBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,
+                                DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON))
+                .putBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,
+                        snapshot.getBoolean(HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,
+                                DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK))
+                .putBoolean(REALTIME_CONTOUR_HIGHLIGHT,
+                        snapshot.getBoolean(REALTIME_CONTOUR_HIGHLIGHT,
+                                DEFAULT_REALTIME_CONTOUR_HIGHLIGHT))
+                .putInt(REALTIME_CONTOUR_HIGHLIGHT_STYLE,
+                        normalizeContourHighlightStyle(snapshot.getInt(
+                                REALTIME_CONTOUR_HIGHLIGHT_STYLE,
+                                DEFAULT_REALTIME_CONTOUR_HIGHLIGHT_STYLE)))
+                .putBoolean(REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,
+                        snapshot.getBoolean(REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,
+                                DEFAULT_REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE))
                 .putLong(REVISION, snapshot.getLong(REVISION, 0L))
                 .putBoolean(CACHED, true)
                 .apply();

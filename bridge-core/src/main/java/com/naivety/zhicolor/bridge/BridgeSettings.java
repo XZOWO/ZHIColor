@@ -17,6 +17,7 @@ public final class BridgeSettings {
     static final String TRANSLATION_PLAYER_RESET_REVISION="translation_reset_revision.";
     public static final String PERMISSION="com.naivety.zhicolor.permission.CHANGE_LYRIC_UI_SETTINGS";
     public static final String MASTER="enabled", STYLE="style", APPS="enabled_apps";
+    public static final int ALIGNMENT_FOLLOW_GLOBAL = LyricUiSettings.ALIGNMENT_FOLLOW_GLOBAL;
     static final boolean DEFAULT_ENABLED = true;
     static final int DEFAULT_STYLE = 0;
     private static final Set<String> DEFAULT_APPS = Collections.unmodifiableSet(
@@ -133,6 +134,7 @@ public final class BridgeSettings {
             if(entry.getValue() instanceof Boolean)main.put(entry.getKey(),entry.getValue());
         main.put(LyricUiConfigCodec.SCHEMA,LyricUiConfig.SCHEMA_VERSION);
         main.put(LyricUiSettings.KEY_DEFAULT_TRANSLATION_BUTTON,true);
+        main.put(LyricUiSettings.KEY_PER_APP_ALIGNMENT_ENABLED,false);
         Object cleanup=main.get(LyricContentCleanupRepository.PREFERENCE_KEY);
         if(cleanup instanceof String)try {
             JSONObject config=new JSONObject((String)cleanup);
@@ -153,6 +155,21 @@ public final class BridgeSettings {
         control.put(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST,true);
         control.put(LyricAppearanceSettings.AOD_MEDIA_SUPPORT,true);
         control.put(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK,true);
+        control.put(LyricAppearanceSettings.LOCKSCREEN_LYRIC_ENTRANCE,true);
+        control.put(LyricAppearanceSettings.IMMERSIVE_LYRIC_CONTROLS,
+                LyricAppearanceSettings.DEFAULT_IMMERSIVE_LYRIC_CONTROLS);
+        control.put(LyricAppearanceSettings.IMMERSIVE_HIDE_BOTTOM_SHORTCUTS,
+                LyricAppearanceSettings.DEFAULT_IMMERSIVE_HIDE_BOTTOM_SHORTCUTS);
+        control.put(LyricAppearanceSettings.IMMERSIVE_HIDE_NOTIFICATION_CAPSULE,
+                LyricAppearanceSettings.DEFAULT_IMMERSIVE_HIDE_NOTIFICATION_CAPSULE);
+        control.put(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_TEXT_LINE,
+                LyricAppearanceSettings.DEFAULT_LOCKSCREEN_MUSIC_NOTIFICATION_TEXT_LINE);
+        control.put(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_APP_ICONS,
+                LyricAppearanceSettings.DEFAULT_LOCKSCREEN_MUSIC_NOTIFICATION_APP_ICONS);
+        control.put(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_TRACK_CHANGE,
+                LyricAppearanceSettings.DEFAULT_IMMERSIVE_REVEAL_ON_TRACK_CHANGE);
+        control.put(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_SCREEN_OFF_TRACK_CHANGE,
+                LyricAppearanceSettings.DEFAULT_IMMERSIVE_REVEAL_ON_SCREEN_OFF_TRACK_CHANGE);
         next.put(CONTROL_PREFS,control);
 
         Map<String,Object> debug=new LinkedHashMap<>(next.get(BridgeDebugConfig.PREFS_NAME));
@@ -166,6 +183,14 @@ public final class BridgeSettings {
         tools.put(ToolsSettings.REPLACE_LOCKSCREEN_MUSIC_APP_AUDIO,true);
         tools.put(ToolsSettings.REPLACE_CONTROL_CENTER_MUSIC_APP_AUDIO,true);
         tools.put(ToolsSettings.REPLACE_FLUID_CLOUD_MUSIC_APP_AUDIO,true);
+        tools.put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON,
+                ToolsSettings.DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON);
+        tools.put(ToolsSettings.HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK,
+                ToolsSettings.DEFAULT_HIDE_LOCKSCREEN_FACE_UNLOCK_ICON_ONLY_AFTER_UNLOCK);
+        tools.put(ToolsSettings.REALTIME_CONTOUR_HIGHLIGHT,
+                ToolsSettings.DEFAULT_REALTIME_CONTOUR_HIGHLIGHT);
+        tools.put(ToolsSettings.REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE,
+                ToolsSettings.DEFAULT_REALTIME_CONTOUR_DISABLE_IN_POWER_SAVE);
         next.put(ToolsSettings.PREFERENCES,tools);
 
         // The repository rolls back all domains if any preference commit fails.
@@ -212,6 +237,28 @@ public final class BridgeSettings {
     }
     public static boolean defaultTranslationButton(Context c) {return LyricUiSettings.defaultTranslationButtonEnabled(prefs(c));}
     public static void setDefaultTranslationButton(Context c,boolean value) {prefs(c).edit().putBoolean(LyricUiSettings.KEY_DEFAULT_TRANSLATION_BUTTON,value).apply();sync(c);}
+    public static boolean perAppAlignmentEnabled(Context c) {return LyricUiSettings.perAppAlignmentEnabled(prefs(c));}
+    public static void setPerAppAlignmentEnabled(Context c,boolean value) {prefs(c).edit().putBoolean(LyricUiSettings.KEY_PER_APP_ALIGNMENT_ENABLED,value).apply();sync(c);}
+    public static int playerAlignmentOverride(Context c,String pkg) {return LyricUiSettings.playerAlignmentOverride(prefs(c),pkg);}
+    public static int alignment(Context c,String pkg) {
+        SharedPreferences p=prefs(c);
+        return LyricUiSettings.resolveAlignmentForPackage(p,LyricUiConfigRepository.load(p).alignment,pkg);
+    }
+    public static void setPlayerAlignment(Context c,String pkg,int value) {
+        setPlayerAlignment(prefs(c),pkg,value);sync(c);
+    }
+    static void setPlayerAlignment(SharedPreferences p,String pkg,int value) {
+        requirePlayerPackage(pkg);
+        if(value<LyricUiConfig.ALIGN_START||value>LyricUiConfig.ALIGN_DEFAULT)
+            throw new IllegalArgumentException("对齐方式无效");
+        p.edit().putInt(LyricUiSettings.alignmentKeyForPackage(pkg),value).apply();
+    }
+    public static void followAlignmentDefault(Context c,String pkg) {
+        followAlignmentDefault(prefs(c),pkg);sync(c);
+    }
+    static void followAlignmentDefault(SharedPreferences p,String pkg) {
+        requirePlayerPackage(pkg);p.edit().remove(LyricUiSettings.alignmentKeyForPackage(pkg)).apply();
+    }
     public static boolean translation(Context c,String pkg) { return prefs(c).getBoolean(LyricUiSettings.translationDefaultKeyForPackage(pkg),LyricUiConfigRepository.load(prefs(c)).defaultTranslationEnabled); }
     public static boolean translationButton(Context c,String pkg) { return prefs(c).getBoolean(LyricUiSettings.translationButtonKeyForPackage(pkg),LyricUiSettings.defaultTranslationButtonEnabled(prefs(c))); }
     public static boolean hasTranslationOverride(Context c,String pkg) {return prefs(c).contains(LyricUiSettings.translationDefaultKeyForPackage(pkg));}
@@ -360,7 +407,7 @@ public final class BridgeSettings {
             String key=entry.getKey();
             if(!LyricUiSettings.isTranslationOverrideKey(key))continue;
             boolean clear=false;
-            for(String pkg:clearPackages)if(key.equals(LyricUiSettings.TRANSLATION_PREFERENCE_KEY+"."+pkg))clear=true;
+            for(String pkg:clearPackages)if(LyricAuxiliaryMode.belongsTo(key,pkg))clear=true;
             if(!clear)exact.put(key,entry.getValue());
         }
         for(Map.Entry<String,?> entry:incoming.entrySet()) {
@@ -423,7 +470,6 @@ public final class BridgeSettings {
         SharedPreferences p=context.getSharedPreferences(ToolsSettings.PREFERENCES,0);
         long revision=Math.max(System.currentTimeMillis(),Math.max(previousRevision,p.getLong(ToolsSettings.REVISION,0L))+1L);
         p.edit().putLong(ToolsSettings.REVISION,revision).apply();
-        context.sendBroadcast(new Intent(ToolsSettings.CHANGED).setPackage("com.android.systemui")
-                .putExtras(ToolsSettings.snapshot(context)));
+        ToolsSettings.broadcastSnapshot(context,ToolsSettings.snapshot(context));
     }
 }

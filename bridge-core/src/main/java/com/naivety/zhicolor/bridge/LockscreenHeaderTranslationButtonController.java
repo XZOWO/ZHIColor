@@ -3,13 +3,9 @@ package com.naivety.zhicolor.bridge;
 import android.annotation.SuppressLint;
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.RippleDrawable;
-import android.graphics.drawable.ShapeDrawable;
-import android.graphics.drawable.shapes.OvalShape;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -19,7 +15,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
 import android.widget.RelativeLayout;
 
@@ -59,11 +56,24 @@ final class LockscreenHeaderTranslationButtonController {
 
         boolean isTranslationEnabled(String packageName);
 
+        String actionDescription(String packageName);
+
         Drawable createHeaderTranslationIconDrawable(String packageName);
 
         void onTranslationToggleClicked(String packageName);
 
         float currentCardDarkInkFraction();
+
+        default void onHeaderButtonInteraction() {
+        }
+
+        default float currentCardRevealButtonAlpha() {
+            return 1f;
+        }
+
+        default boolean isCardHiddenByImmersiveControls(ViewGroup cardRoot) {
+            return false;
+        }
     }
 
     static final String PLUGIN_PACKAGE = "com.oplus.systemui.plugins";
@@ -76,17 +86,19 @@ final class LockscreenHeaderTranslationButtonController {
     static final int FALLBACK_TOP_RIGHT_SIZE_DP = 36;
     static final int FALLBACK_TOP_RIGHT_MARGIN_END_DP = 10;
     static final int FALLBACK_TOP_RIGHT_MARGIN_TOP_DP = -6;
-    static final float PRESS_SCALE = 0.90f;
+    static final float PRESS_SCALE = 0.88f;
     static final float ACTIVE_ALPHA_THRESHOLD = 0.01f;
     static final float ALBUM_ART_BLOCKING_ALPHA = 0.35f;
 
-    private static final int RIPPLE_COLOR = 0x22FFFFFF;
-    private static final long PRESS_DOWN_DURATION_MS = 100L;
-    private static final long PRESS_UP_DURATION_MS = 180L;
+    private static final long PRESS_DOWN_DURATION_MS = 110L;
+    private static final long PRESS_UP_DURATION_MS = 260L;
+    private static final long ICON_ALPHA_DURATION_MS = 180L;
     private static final long ROOT_SCAN_THROTTLE_MS = 50L;
     private static final int MAX_ANCESTOR_CARD_DEPTH = 6;
     private static final int MAX_ROOT_SCAN_NODES = 6_000;
-    private static final DecelerateInterpolator PRESS_INTERPOLATOR = new DecelerateInterpolator();
+    private static final PathInterpolator PRESS_DOWN_INTERPOLATOR = new PathInterpolator(0.2f, 0f, 0f, 1f);
+    private static final OvershootInterpolator PRESS_UP_INTERPOLATOR = new OvershootInterpolator(1.25f);
+    private static final PathInterpolator ICON_ALPHA_INTERPOLATOR = new PathInterpolator(0.4f, 0f, 0.2f, 1f);
 
     static final class Placement {
         final int widthPx;
@@ -116,8 +128,10 @@ final class LockscreenHeaderTranslationButtonController {
         float lastDarkInkFraction = -1f;
         float lastTopRightScaleX = 1f;
         float lastTopRightScaleY = 1f;
+        float lastRevealScale = 1f;
         float pressScale = 1f;
         ValueAnimator pressAnimator;
+        ValueAnimator iconAlphaAnimator;
 
         CardHeaderSlot(
                 RelativeLayout header,
@@ -182,6 +196,18 @@ final class LockscreenHeaderTranslationButtonController {
         return visible && width > 0 && height > 0 && alpha > ALBUM_ART_BLOCKING_ALPHA;
     }
 
+    static float computeRevealFactor(
+            boolean albumArtVisible, int albumArtWidth, int albumArtHeight, float albumArtAlpha) {
+        if (!albumArtVisible || albumArtWidth <= 0 || albumArtHeight <= 0 || albumArtAlpha <= 0f) {
+            return 1f;
+        }
+        if (albumArtAlpha >= ALBUM_ART_BLOCKING_ALPHA) {
+            return 0f;
+        }
+        float raw = 1f - (albumArtAlpha / ALBUM_ART_BLOCKING_ALPHA);
+        return raw * raw * (3f - 2f * raw);
+    }
+
     static boolean shouldShowHeaderButton(
             boolean featureEnabled,
             boolean userWantsButton,
@@ -205,6 +231,13 @@ final class LockscreenHeaderTranslationButtonController {
 
     private static int dp(int valueDp, float density) {
         return Math.round(valueDp * density);
+    }
+
+    private static float clamp01(float value) {
+        if (!Float.isFinite(value) || value <= 0f) {
+            return 0f;
+        }
+        return Math.min(1f, value);
     }
 
     boolean supportsHeaderTopLeftSlot(Context context) {
@@ -299,6 +332,8 @@ final class LockscreenHeaderTranslationButtonController {
         }
         detachPreDrawListener(slot, (ViewGroup) view);
         cancelPressAnimator(slot);
+        cancelIconAlphaAnimator(slot);
+        slot.lastRevealScale = 1f;
         slot.pressScale = 1f;
     }
 
@@ -607,6 +642,8 @@ final class LockscreenHeaderTranslationButtonController {
         RelativeLayout header = slot.header.get();
         detachPreDrawListener(slot, header);
         cancelPressAnimator(slot);
+        cancelIconAlphaAnimator(slot);
+        slot.lastRevealScale = 1f;
         slot.pressScale = 1f;
         slot.lastPresentedEnabled = null;
         slot.lastDarkInkFraction = -1f;
@@ -662,6 +699,11 @@ final class LockscreenHeaderTranslationButtonController {
                 albumArt.getAlpha());
 
         boolean cardVisible = LockscreenMediaCardContrastSynchronizer.isCardVisible(cardRoot);
+        if (!cardVisible && host.isCardHiddenByImmersiveControls(cardRoot) && slot.button != null) {
+            cancelPressAnimator(slot);
+            slot.pressScale = 1f;
+            return true;
+        }
         boolean shouldShow = shouldShowHeaderButton(
                 true,
                 host.userWantsButton(packageName),
@@ -676,9 +718,14 @@ final class LockscreenHeaderTranslationButtonController {
         if (!shouldShow) {
             if (slot.button != null) {
                 cancelPressAnimator(slot);
+                cancelIconAlphaAnimator(slot);
+                slot.lastRevealScale = 1f;
                 slot.pressScale = 1f;
-                if (slot.button.getVisibility() != View.GONE) {
-                    slot.button.setVisibility(View.GONE);
+                if (Float.compare(slot.button.getAlpha(), 0f) != 0) {
+                    slot.button.setAlpha(0f);
+                }
+                if (slot.button.getVisibility() != View.INVISIBLE) {
+                    slot.button.setVisibility(View.INVISIBLE);
                 }
                 if (slot.button.isClickable()) {
                     slot.button.setClickable(false);
@@ -706,29 +753,37 @@ final class LockscreenHeaderTranslationButtonController {
             needLayoutRelayout = true;
         }
 
-        if (button.getVisibility() != View.VISIBLE) {
-            button.setVisibility(View.VISIBLE);
-            needLayoutRelayout = true;
-        }
-        if (!button.isClickable()) {
-            button.setClickable(true);
-        }
-
-        float topRightAlpha = topRight.getAlpha();
-        if (Float.compare(button.getAlpha(), topRightAlpha) != 0) {
-            button.setAlpha(topRightAlpha);
+        float revealFactor = albumArt == null
+                ? 1f
+                : computeRevealFactor(
+                        albumArt.getVisibility() == View.VISIBLE,
+                        albumArt.getWidth(),
+                        albumArt.getHeight(),
+                        albumArt.getAlpha());
+        float effectiveAlpha = topRight.getAlpha() * revealFactor * clamp01(host.currentCardRevealButtonAlpha());
+        if (Float.compare(button.getAlpha(), effectiveAlpha) != 0) {
+            button.setAlpha(effectiveAlpha);
         }
         float topRightScaleX = topRight.getScaleX();
         float topRightScaleY = topRight.getScaleY();
+        float revealScale = 0.88f + (0.12f * revealFactor);
         slot.lastTopRightScaleX = topRightScaleX;
         slot.lastTopRightScaleY = topRightScaleY;
-        float desiredScaleX = topRightScaleX * slot.pressScale;
-        float desiredScaleY = topRightScaleY * slot.pressScale;
+        slot.lastRevealScale = revealScale;
+        float desiredScaleX = topRightScaleX * revealScale * slot.pressScale;
+        float desiredScaleY = topRightScaleY * revealScale * slot.pressScale;
         if (Float.compare(button.getScaleX(), desiredScaleX) != 0) {
             button.setScaleX(desiredScaleX);
         }
         if (Float.compare(button.getScaleY(), desiredScaleY) != 0) {
             button.setScaleY(desiredScaleY);
+        }
+
+        if (button.getVisibility() != View.VISIBLE) {
+            button.setVisibility(View.VISIBLE);
+        }
+        if (!button.isClickable()) {
+            button.setClickable(true);
         }
 
         syncButtonPresentation(button, slot, packageName);
@@ -750,11 +805,20 @@ final class LockscreenHeaderTranslationButtonController {
         }
 
         boolean enabled = host.isTranslationEnabled(packageName);
-        if (slot.lastPresentedEnabled == null || slot.lastPresentedEnabled != enabled) {
+        Boolean previousEnabled = slot.lastPresentedEnabled;
+        if (previousEnabled == null || previousEnabled != enabled) {
             slot.lastPresentedEnabled = enabled;
-            button.setImageAlpha(TranslationActionPresentationPolicy.imageAlpha(enabled));
-            button.setContentDescription(
-                    TranslationActionPresentationPolicy.contentDescription(enabled));
+            int targetImageAlpha = TranslationActionPresentationPolicy.imageAlpha(enabled);
+            if (previousEnabled == null || !ValueAnimator.areAnimatorsEnabled()) {
+                cancelIconAlphaAnimator(slot);
+                button.setImageAlpha(targetImageAlpha);
+            } else {
+                animateIconAlpha(button, slot, targetImageAlpha);
+            }
+        }
+        String description = host.actionDescription(packageName);
+        if (!TextUtils.equals(button.getContentDescription(), description)) {
+            button.setContentDescription(description);
         }
 
         float darkInk = host.currentCardDarkInkFraction();
@@ -779,14 +843,12 @@ final class LockscreenHeaderTranslationButtonController {
         button.setScaleType(ImageView.ScaleType.FIT_CENTER);
         button.setFocusable(true);
         button.setClickable(true);
-        button.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(RIPPLE_COLOR),
-                null,
-                new ShapeDrawable(new OvalShape())));
+        button.setBackground(null);
         attachPressFeedback(button, slot);
         button.setOnClickListener(view -> {
             String pkg = host.currentPackageName();
             debug("CLICK", "header translation button clicked, package=" + pkg);
+            host.onHeaderButtonInteraction();
             host.onTranslationToggleClicked(pkg);
             syncSlot(slot);
         });
@@ -811,19 +873,19 @@ final class LockscreenHeaderTranslationButtonController {
         cancelPressAnimator(slot);
         if (Math.abs(slot.pressScale - target) <= 0.001f) {
             slot.pressScale = target;
-            button.setScaleX(slot.lastTopRightScaleX * target);
-            button.setScaleY(slot.lastTopRightScaleY * target);
+            button.setScaleX(slot.lastTopRightScaleX * slot.lastRevealScale * target);
+            button.setScaleY(slot.lastTopRightScaleY * slot.lastRevealScale * target);
             return;
         }
         ValueAnimator animator = ValueAnimator.ofFloat(slot.pressScale, target);
         animator.setDuration(durationMs);
-        animator.setInterpolator(PRESS_INTERPOLATOR);
+        animator.setInterpolator(target < 1f ? PRESS_DOWN_INTERPOLATOR : PRESS_UP_INTERPOLATOR);
         animator.addUpdateListener(anim -> {
             Object val = anim.getAnimatedValue();
             if (val instanceof Float) {
                 slot.pressScale = (Float) val;
-                button.setScaleX(slot.lastTopRightScaleX * slot.pressScale);
-                button.setScaleY(slot.lastTopRightScaleY * slot.pressScale);
+                button.setScaleX(slot.lastTopRightScaleX * slot.lastRevealScale * slot.pressScale);
+                button.setScaleY(slot.lastTopRightScaleY * slot.lastRevealScale * slot.pressScale);
             }
         });
         slot.pressAnimator = animator;
@@ -833,6 +895,36 @@ final class LockscreenHeaderTranslationButtonController {
     private static void cancelPressAnimator(CardHeaderSlot slot) {
         ValueAnimator animator = slot.pressAnimator;
         slot.pressAnimator = null;
+        if (animator != null) {
+            animator.cancel();
+        }
+    }
+
+    private static void animateIconAlpha(ImageView button, CardHeaderSlot slot, int targetAlpha) {
+        cancelIconAlphaAnimator(slot);
+        int startAlpha = button.getImageAlpha();
+        if (startAlpha == targetAlpha) {
+            return;
+        }
+        ValueAnimator animator = ValueAnimator.ofInt(startAlpha, targetAlpha);
+        animator.setDuration(ICON_ALPHA_DURATION_MS);
+        animator.setInterpolator(ICON_ALPHA_INTERPOLATOR);
+        animator.addUpdateListener(anim -> {
+            if (slot.iconAlphaAnimator != anim) {
+                return;
+            }
+            Object val = anim.getAnimatedValue();
+            if (val instanceof Integer) {
+                button.setImageAlpha((Integer) val);
+            }
+        });
+        slot.iconAlphaAnimator = animator;
+        animator.start();
+    }
+
+    private static void cancelIconAlphaAnimator(CardHeaderSlot slot) {
+        ValueAnimator animator = slot.iconAlphaAnimator;
+        slot.iconAlphaAnimator = null;
         if (animator != null) {
             animator.cancel();
         }
@@ -922,6 +1014,63 @@ final class LockscreenHeaderTranslationButtonController {
             refTopMargin = mlp.topMargin;
         }
         return computeMirroredPlacement(refW, refH, refMarginEnd, refTopMargin, density);
+    }
+
+    void onCardArtworkReturning(LockscreenCardArtworkTransition binding, Object transition, View cover)
+            throws ReflectiveOperationException {
+        if (!(cover.getParent() instanceof RelativeLayout header)) return;
+        CardHeaderSlot slot;
+        synchronized (lock) {
+            slot = slots.get(header);
+        }
+        if (slot == null || slot.albumArt.get() != cover || slot.cardRoot.get() == null
+                || isCardStatusBar(slot.cardRoot.get())) return;
+        ImageView button = slot.button;
+        binding.excludeFromLayout(transition, cover, button != null && button.getParent() == header
+                && isHeaderTranslationButton(button) ? button : null);
+    }
+
+    void onCardTransitionEntering(LockscreenCardArtworkTransition binding, Object transition, View cover)
+            throws ReflectiveOperationException {
+        if (!(cover.getParent() instanceof RelativeLayout header)) return;
+        CardHeaderSlot slot;
+        synchronized (lock) {
+            slot = slots.get(header);
+        }
+        if (slot == null) {
+            ViewGroup cardRoot = findCardContainer(header);
+            if (cardRoot != null) {
+                slot = registerSlot(header, cardRoot);
+            }
+        }
+        if (slot == null || slot.albumArt.get() != cover || slot.cardRoot.get() == null
+                || isCardStatusBar(slot.cardRoot.get())) return;
+        ImageView button = slot.button;
+        if ((button == null || button.getParent() != header)
+                && slot.topRightIcon.get() != null
+                && host.isFeatureEnabled()) {
+            View existingTagged = header.findViewWithTag(HEADER_BUTTON_TAG);
+            if (existingTagged instanceof ImageView) {
+                button = (ImageView) existingTagged;
+                slot.button = button;
+            } else {
+                String pkg = host.currentPackageName();
+                View topRight = slot.topRightIcon.get();
+                if (topRight != null && host.userWantsButton(pkg) && host.hasTranslations()) {
+                    button = createHeaderButton(header.getContext(), slot);
+                    button.setVisibility(View.INVISIBLE);
+                    button.setAlpha(0f);
+                    button.setClickable(false);
+                    slot.button = button;
+                    header.addView(button, buildLayoutParams(header, topRight, button));
+                    syncButtonPresentation(button, slot, pkg);
+                    ensurePreDrawListener(slot);
+                }
+            }
+        }
+        if (button != null && button.getParent() == header && isHeaderTranslationButton(button)) {
+            binding.excludeViewFromLayout(transition, button);
+        }
     }
 
     private boolean isCardStatusBar(ViewGroup cardRoot) {

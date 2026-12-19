@@ -10,15 +10,30 @@ class LyricTextWindow {
     @Synchronized fun clear(){rows.clear();trackKey=""}
     @Synchronized fun retainOnlyTrack(track:String){if(trackKey!=track)clear()}
     @Synchronized fun available(track:String)=track.isNotEmpty() && trackKey==track && rows.isNotEmpty()
-    @Synchronized fun accept(text:String?,track:String) {
-        if(track.isEmpty()){clear();return}
-        if(trackKey!=track){clear();trackKey=track}
-        if(text.isNullOrBlank()){clear();return}
+    @Synchronized fun accept(text:String?,track:String): Boolean {
+        if(track.isEmpty()) {
+            val changed = rows.isNotEmpty() || trackKey.isNotEmpty()
+            clear()
+            return changed
+        }
+        var changed = false
+        if(trackKey!=track) {
+            changed = rows.isNotEmpty()
+            clear()
+            trackKey=track
+        }
+        if(text.isNullOrBlank()) {
+            val hadRows = rows.isNotEmpty()
+            clear()
+            return changed || hadRows
+        }
         val lines=text.lines().map(String::trim).filter(String::isNotEmpty)
-        if(lines.isEmpty())return
+        if(lines.isEmpty()) return changed
         val row=lines[0].take(2000) to lines.drop(1).joinToString(" ").take(2000)
+        if(rows.lastOrNull()==row) return changed
         if(rows.lastOrNull()?.first==row.first)rows.removeLast()
         rows.addLast(row);while(rows.size>5)rows.removeFirst()
+        return true
     }
     @Synchronized fun encode(title:String?,artist:String?,track:String):String? {
         if(!available(track))return null

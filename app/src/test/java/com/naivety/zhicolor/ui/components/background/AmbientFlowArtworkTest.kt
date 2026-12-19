@@ -32,7 +32,7 @@ class AmbientFlowArtworkTest {
         )
         assertTrue(
             "Light ambient flow should keep bright card luminance (${estimated.cardLuminance})",
-            estimated.cardLuminance > 0.45f,
+            estimated.cardLuminance > AdaptiveAccentPolicy.BACKDROP_DARK_INITIAL_LUMINANCE,
         )
         assertFalse(
             "Light ambient flow should resolve to light UI polarity",

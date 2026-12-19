@@ -304,4 +304,45 @@ public final class LyricTrackEntryTransitionTest {
         assertEquals(88f, sample.centerY, 0.5f);
         assertTrue(sample.groupScale < 1.02f);
     }
+
+    @Test
+    public void fastArrivalBeforeFirstLoadingSampleStillHandoffsWhenOriginIsValid() {
+        LyricTrackEntryTransition.DotSnapshot slotOrigin = new LyricTrackEntryTransition.DotSnapshot();
+        slotOrigin.valid = true;
+        slotOrigin.pivotX = 160f;
+        slotOrigin.centerY = 104f;
+        slotOrigin.groupScale = 1.0f;
+        slotOrigin.opacities[0] = 0.8f;
+        slotOrigin.opacities[1] = 0.4f;
+        slotOrigin.opacities[2] = 0.2f;
+
+        LyricTrackEntryTransition.DotsSample sample = new LyricTrackEntryTransition.DotsSample();
+
+        // 1. Loading started with an outgoing slot-dots origin, and lyrics arrive within 16ms
+        // before sampleDotsOverlay ever ran: still morphs/fades instead of resetting to IDLE.
+        LyricTrackEntryTransition withOriginReturn = new LyricTrackEntryTransition();
+        withOriginReturn.updateLoadingState(true, "pkg|next-intro", 1_000L, true, slotOrigin);
+        withOriginReturn.onLyricsArrived(0, 1_016L, true, null);
+        assertTrue(withOriginReturn.isMorphingToIntroRow());
+        assertTrue(withOriginReturn.sampleDotsOverlay(
+                1_120L, 500f, 320f, 200f, 120f, 1.0f, new float[]{0.3f, 0.3f, 0.3f}, true, sample));
+        assertTrue(Float.isFinite(sample.pivotX) && sample.pivotX > 150f);
+
+        LyricTrackEntryTransition withOriginFadeOut = new LyricTrackEntryTransition();
+        withOriginFadeOut.updateLoadingState(true, "pkg|next-plain", 1_000L, true, slotOrigin);
+        withOriginFadeOut.onLyricsArrived(-1, 1_016L, true, null);
+        assertTrue(withOriginFadeOut.isFadingOutCenter());
+
+        // 2. Loading started without origin, and a liveOrigin is passed on fast <60ms arrival.
+        LyricTrackEntryTransition lateLiveOrigin = new LyricTrackEntryTransition();
+        lateLiveOrigin.updateLoadingState(true, "pkg|fast-live", 2_000L, true, null);
+        lateLiveOrigin.onLyricsArrived(0, 2_010L, true, slotOrigin);
+        assertTrue(lateLiveOrigin.isMorphingToIntroRow());
+
+        // 3. No rendered loading frame, no origin, <60ms elapsed still resets cleanly.
+        LyricTrackEntryTransition unrenderedNoOrigin = new LyricTrackEntryTransition();
+        unrenderedNoOrigin.updateLoadingState(true, "pkg|no-dots", 3_000L, true, null);
+        unrenderedNoOrigin.onLyricsArrived(-1, 3_010L, true, null);
+        assertFalse(unrenderedNoOrigin.isActive());
+    }
 }

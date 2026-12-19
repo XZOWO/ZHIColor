@@ -1,6 +1,7 @@
 package com.naivety.zhicolor.advanced
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -101,5 +102,25 @@ class ArtworkPreparationWorkerTest {
         val thirdPrepared = callbacks.single().second
         assertNotNull(thirdPrepared)
         assertEquals(88, thirdPrepared!!.pixelTag)
+    }
+
+    @Test
+    fun visualThumbnailEquivalenceToleratesCoverResizeAndRejectsDistinctArtwork() {
+        assertTrue(ArtworkPreparationWorker.isAspectRatioCompatible(363, 363, 104, 104))
+        assertFalse(ArtworkPreparationWorker.isAspectRatioCompatible(100, 200, 200, 100))
+        assertFalse(ArtworkPreparationWorker.isAspectRatioCompatible(0, 100, 100, 100))
+
+        val count = ArtworkPreparationWorker.VISUAL_THUMB_SIZE * ArtworkPreparationWorker.VISUAL_THUMB_SIZE
+        val base = IntArray(count) { i -> (0xFF shl 24) or ((i and 0xFF) shl 16) or (0x40 shl 8) or 0x80 }
+        val slightlyResampled = IntArray(count) { i ->
+            val r = ((i and 0xFF) + 3).coerceAtMost(255)
+            (0xFF shl 24) or (r shl 16) or (0x43 shl 8) or 0x7D
+        }
+        val completelyDifferent = IntArray(count) { (0xFF shl 24) or (0x10 shl 16) or (0xE0 shl 8) or 0x10 }
+
+        assertTrue(ArtworkPreparationWorker.areThumbnailsVisuallyEquivalent(base, base.clone()))
+        assertTrue(ArtworkPreparationWorker.areThumbnailsVisuallyEquivalent(base, slightlyResampled))
+        assertFalse(ArtworkPreparationWorker.areThumbnailsVisuallyEquivalent(base, completelyDifferent))
+        assertFalse(ArtworkPreparationWorker.areThumbnailsVisuallyEquivalent(IntArray(4), base))
     }
 }

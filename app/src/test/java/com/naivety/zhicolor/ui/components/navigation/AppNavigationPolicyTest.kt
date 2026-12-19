@@ -106,4 +106,32 @@ class AppNavigationPolicyTest {
             AppNavigationPolicy.classifyCardPointerDrag(60f, 0f, slop, alreadyConsumedByChild = true),
         )
     }
+
+    @Test
+    fun liquidBottomTabDragScaleFlattensSymmetricallyOnBothDirections() {
+        val (rightSx, rightSy) = AppNavigationPolicy.computeLiquidTabDragScale(1.1f, 1.1f, 1.5f)
+        val (leftSx, leftSy) = AppNavigationPolicy.computeLiquidTabDragScale(1.1f, 1.1f, -1.5f)
+        assertEquals(rightSx, leftSx, 1e-5f)
+        assertEquals(rightSy, leftSy, 1e-5f)
+        assertTrue(rightSx > 1.1f)
+        assertTrue(rightSy < 1.1f)
+
+        val (restSx, restSy) = AppNavigationPolicy.computeLiquidTabDragScale(1f, 1f, 0f)
+        assertEquals(1f, restSx, 1e-6f)
+        assertEquals(1f, restSy, 1e-6f)
+    }
+
+    @Test
+    fun liquidBottomTabContourAlphaGatesIdleAndClampsPressProgress() {
+        assertEquals(0f, AppNavigationPolicy.computeLiquidTabContourAlpha(0.8f, active = false), 1e-6f)
+        assertEquals(0f, AppNavigationPolicy.computeLiquidTabContourAlpha(0f, active = true), 1e-6f)
+        assertEquals(0f, AppNavigationPolicy.computeLiquidTabContourAlpha(0.01f, active = true), 1e-6f)
+        assertEquals(0f, AppNavigationPolicy.computeLiquidTabContourAlpha(-0.5f, active = true), 1e-6f)
+        assertEquals(0f, AppNavigationPolicy.computeLiquidTabContourAlpha(Float.NaN, active = true), 1e-6f)
+
+        assertEquals(0.02f, AppNavigationPolicy.computeLiquidTabContourAlpha(0.02f, active = true), 1e-6f)
+        assertEquals(0.5f, AppNavigationPolicy.computeLiquidTabContourAlpha(0.5f, active = true), 1e-6f)
+        assertEquals(1f, AppNavigationPolicy.computeLiquidTabContourAlpha(1f, active = true), 1e-6f)
+        assertEquals(1f, AppNavigationPolicy.computeLiquidTabContourAlpha(1.5f, active = true), 1e-6f)
+    }
 }

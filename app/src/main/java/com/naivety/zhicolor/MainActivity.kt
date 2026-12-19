@@ -29,21 +29,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.itos.coui.backdrop.couiBackdrop
+import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.menu.ProvideCouiMenuBackdrop
+import com.itos.coui.theme.CouiTheme
 import com.naivety.zhicolor.access.AccessGateScreen
 import com.naivety.zhicolor.access.AccessViewModel
+import com.naivety.zhicolor.bridge.LyricAppearanceSettings
 import com.naivety.zhicolor.home.BackgroundMotionPolicy
 import com.naivety.zhicolor.home.HomeRepository
 import com.naivety.zhicolor.home.rememberHomeArtwork
 import com.naivety.zhicolor.home.rememberHomeAudio
 import com.naivety.zhicolor.localization.AppLanguage
 import com.naivety.zhicolor.ui.components.LocalCardBackdrop
-import com.naivety.zhicolor.ui.components.GlassOverlayHost
-import com.naivety.zhicolor.ui.components.LocalGlassOverlayActive
+import com.naivety.zhicolor.ui.components.contour.LocalAppContourHighlight
+import com.naivety.zhicolor.ui.components.contour.rememberAppContourHighlightState
+import com.naivety.zhicolor.ui.components.coui.LocalBackgroundCouiBackdrop
 import com.naivety.zhicolor.ui.components.background.AmbientFlowArtwork
 import com.naivety.zhicolor.ui.components.background.ArtworkMusicBackground
 import com.naivety.zhicolor.ui.components.background.LocalArtworkBackgroundActive
@@ -57,6 +64,7 @@ import com.naivety.zhicolor.ui.screen.HomeScreen
 import androidx.compose.ui.layout.onGloballyPositioned
 import com.naivety.zhicolor.ui.screen.LyricsScreen
 import com.naivety.zhicolor.ui.screen.ToolsScreen
+import com.naivety.zhicolor.ui.screen.rememberSettingsRevision
 import com.naivety.zhicolor.ui.theme.AdaptiveAccentPolicy
 import com.naivety.zhicolor.ui.theme.AppTheme
 import com.naivety.zhicolor.ui.theme.BackdropLuminanceSnapshot
@@ -65,8 +73,8 @@ import com.naivety.zhicolor.ui.theme.rememberCoverBackdropLuminance
 import com.naivety.zhicolor.update.UpdateFeedbackEffect
 import com.naivety.zhicolor.update.UpdateViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 class MainActivity : ComponentActivity() {
     private val access by lazy { ViewModelProvider(this)[AccessViewModel::class.java] }
@@ -130,7 +138,20 @@ private fun AppShell(updates: UpdateViewModel) {
     val playback by HomeRepository.playback.collectAsState()
     val cover by rememberHomeArtwork(playback.cover, playback.mediaAvailable)
     var displayedCover by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(playback.mediaAvailable) { if (!playback.mediaAvailable) displayedCover = null }
+    LaunchedEffect(playback.mediaAvailable, cover) {
+        if (!playback.mediaAvailable || cover == null) {
+            displayedCover = null
+        } else if (displayedCover !== cover) {
+            delay(250L)
+            if (displayedCover !== cover) {
+                displayedCover = cover
+            }
+        }
+    }
+    val context = LocalContext.current
+    val settingsRevision = rememberSettingsRevision()
+    val appearance = remember(context, settingsRevision) { LyricAppearanceSettings.load(context) }
+    val backgroundAudioReactive = appearance.backgroundAnimation
     val artworkBackgroundActive = BackgroundMotionPolicy.showArtwork(playback.mediaAvailable, cover != null)
     val backgroundTrackKey = "${playback.playerPackage}|${playback.title}|${playback.artist}"
     val routes = AppNavigationPolicy.routes
@@ -143,6 +164,7 @@ private fun AppShell(updates: UpdateViewModel) {
         mediaKey = backgroundTrackKey,
         playerPackage = playback.playerPackage.orEmpty(),
         needsBands = homeTabVisible && playback.playing,
+        captureEnabled = homeTabVisible || (artworkBackgroundActive && backgroundAudioReactive),
     )
     val scope = rememberCoroutineScope()
     var pageChange by remember { mutableStateOf<Job?>(null) }
@@ -215,41 +237,54 @@ private fun AppShell(updates: UpdateViewModel) {
         headerDarkTheme = headerDark,
         accentPalette = adaptivePalette,
     ) {
-        val surface = MiuixTheme.colorScheme.background
+        val surface = CouiTheme.colorScheme.background
         val cardBackdrop = rememberLayerBackdrop()
         val backdrop = rememberLayerBackdrop {
             drawRect(surface)
             drawContent()
         }
-        GlassOverlayHost(backdrop = backdrop) {
-            val modalActive = LocalGlassOverlayActive.current
+        val bgCouiBackdrop = rememberCouiBackdrop(diagnosticName = "artwork-bg")
+        val appContourHighlight = rememberAppContourHighlightState()
+        ProvideCouiMenuBackdrop(isolateContent = false) { windowSource ->
+            val modalActive = false
             val currentRoute = routes[pager.targetPage]
             val settledRoute = routes[pager.settledPage]
             val childPageActive = (settledRoute == "lyrics" && lyricsHasChildPage) ||
                 (settledRoute == "about" && aboutHasChildPage)
             val density = LocalDensity.current
 
-            Box(Modifier.fillMaxSize().clipToBounds().background(surface)) {
+            CompositionLocalProvider(LocalAppContourHighlight provides appContourHighlight) {
+                Box(Modifier.fillMaxSize().then(windowSource).clipToBounds().background(surface)) {
                 Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
                     Box(Modifier.fillMaxSize().layerBackdrop(cardBackdrop)) {
-                        ArtworkMusicBackground(
-                            artwork = backdropArtwork,
-                            playing = backdropPlaying,
-                            active = audio.visible,
-                            modifier = Modifier.fillMaxSize(),
-                            onArtworkReady = { readyImage ->
-                                if (artworkBackgroundActive && readyImage === cover) {
-                                    displayedCover = readyImage
-                                }
-                            },
-                            trackKey = backdropTrackKey,
-                            backgroundAudioProvider = if (artworkBackgroundActive) {
+                        val backgroundAudioProvider = remember(audio, artworkBackgroundActive, backgroundAudioReactive) {
+                            if (artworkBackgroundActive && backgroundAudioReactive) {
                                 { audio.backgroundAudio }
                             } else {
                                 null
-                            },
-                            onBackdropLuminance = { liveBackdropLuminance = it },
-                        )
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .couiBackdrop(bgCouiBackdrop)
+                                .background(surface),
+                        ) {
+                            ArtworkMusicBackground(
+                                artwork = backdropArtwork,
+                                playing = backdropPlaying,
+                                active = audio.visible,
+                                modifier = Modifier.fillMaxSize(),
+                                onArtworkReady = { readyImage ->
+                                    if (artworkBackgroundActive && readyImage === cover) {
+                                        displayedCover = readyImage
+                                    }
+                                },
+                                trackKey = backdropTrackKey,
+                                backgroundAudioProvider = backgroundAudioProvider,
+                                onBackdropLuminance = { liveBackdropLuminance = it },
+                            )
+                        }
                     }
                     HorizontalPager(
                         state = pager,
@@ -263,6 +298,7 @@ private fun AppShell(updates: UpdateViewModel) {
                     ) { index ->
                         CompositionLocalProvider(
                             LocalCardBackdrop provides cardBackdrop,
+                            LocalBackgroundCouiBackdrop provides bgCouiBackdrop,
                             LocalMainTabActive provides (index == pager.currentPage && !pager.isScrollInProgress),
                             LocalArtworkBackgroundActive provides dynamicBackdropActive,
                         ) {
@@ -318,6 +354,7 @@ private fun AppShell(updates: UpdateViewModel) {
                         )
                     }
                 }
+            }
             }
             UpdateFeedbackEffect(updates)
         }

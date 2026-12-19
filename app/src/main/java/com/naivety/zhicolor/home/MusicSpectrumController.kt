@@ -65,8 +65,24 @@ internal class MusicSpectrumController(context: Context) {
     private val routeHandler = Handler(Looper.getMainLooper())
     private var observingDevices = false
     private var outputDevices = emptySet<Int>()
-    private data class VolumeSnapshot(val index: Int?, val db: Float?, val readAtMs: Long)
-    @Volatile private var volumeSnapshot: VolumeSnapshot? = null
+    private data class AudioMetaSnapshot(
+        val index: Int?,
+        val db: Float?,
+        val deviceType: Int,
+        val reportedOutputLatencyMs: Int?,
+        val readAtMs: Long,
+    )
+    private data class PendingLoopbackPayload(
+        val bands: List<Float>,
+        val rms: Float,
+        val peak: Float,
+        val background: BackgroundAudioFrame,
+        val computeBands: Boolean,
+    )
+    @Volatile private var volumeSnapshot: AudioMetaSnapshot? = null
+    @Volatile private var suBinaryUnavailable = false
+    @Volatile private var loopbackCooldownUntilMs = 0L
+    private val silentLoopbackKeys = HashMap<Pair<String, String>, Long>()
     private val volumeExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "ZHIColor-AudioMeta").apply { isDaemon = true }
     }
@@ -90,9 +106,8 @@ internal class MusicSpectrumController(context: Context) {
         spectrumBandsNeeded = needed
     }
 
-    private fun readStreamVolumeDb(volumeIndex: Int?): Float? {
-        val manager = audioManager ?: return null
-        val index = volumeIndex ?: return null
+    private fun resolveActiveOutputDeviceType(): Int {
+        val manager = audioManager ?: return AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         val activeMediaDeviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching {
                 manager.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES)
@@ -102,7 +117,7 @@ internal class MusicSpectrumController(context: Context) {
         } else {
             null
         }
-        val deviceType = activeMediaDeviceType ?: run {
+        return activeMediaDeviceType ?: run {
             val devices = runCatching { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
             val preferredTypes = buildList {
                 add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
@@ -120,15 +135,32 @@ internal class MusicSpectrumController(context: Context) {
                 devices.any { it.type == targetType }
             } ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         }
+    }
+
+    private fun readStreamVolumeDb(volumeIndex: Int?, deviceType: Int): Float? {
+        val manager = audioManager ?: return null
+        val index = volumeIndex ?: return null
         return runCatching {
             manager.getStreamVolumeDb(AudioManager.STREAM_MUSIC, index, deviceType)
         }.getOrNull()
     }
 
-    private fun readVolumeSnapshotNow(): VolumeSnapshot {
+    private fun readOutputLatencyMs(): Int? {
+        val manager = audioManager ?: return null
+        return runCatching {
+            AudioManager::class.java
+                .getMethod("getOutputLatency", Int::class.javaPrimitiveType)
+                .invoke(manager, AudioManager.STREAM_MUSIC) as? Int
+        }.getOrNull()?.takeIf { it in 1..2_000 }
+    }
+
+    private fun readVolumeSnapshotNow(): AudioMetaSnapshot {
         val fresh = runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
-        val freshDb = readStreamVolumeDb(fresh)
-        return VolumeSnapshot(fresh, freshDb, SystemClock.elapsedRealtime()).also { volumeSnapshot = it }
+        val deviceType = resolveActiveOutputDeviceType()
+        val freshDb = readStreamVolumeDb(fresh, deviceType)
+        val latencyMs = readOutputLatencyMs()
+        return AudioMetaSnapshot(fresh, freshDb, deviceType, latencyMs, SystemClock.elapsedRealtime())
+            .also { volumeSnapshot = it }
     }
 
     private fun scheduleVolumeRefresh() {
@@ -153,12 +185,44 @@ internal class MusicSpectrumController(context: Context) {
         }
     }
 
-    private fun currentVolumeSnapshot(nowMillis: Long): VolumeSnapshot? {
+    private fun currentVolumeSnapshot(nowMillis: Long): AudioMetaSnapshot? {
         val cached = volumeSnapshot
         if (cached == null || nowMillis - cached.readAtMs >= VOLUME_CACHE_TTL_MS) {
             scheduleVolumeRefresh()
         }
         return cached
+    }
+
+    private fun resolvePlayerUid(playerPackage: String): Int? =
+        if (playerPackage.isBlank()) null
+        else runCatching { app.packageManager.getApplicationInfo(playerPackage, 0).uid }
+            .getOrNull()
+            ?.takeIf { it >= 10000 }
+
+    private fun markSilentLoopbackKey(playerPackage: String, routeKey: String) {
+        if (playerPackage.isBlank()) return
+        val expiresAt = SystemClock.elapsedRealtime() + SILENT_LOOPBACK_COOLDOWN_MS
+        synchronized(silentLoopbackKeys) {
+            silentLoopbackKeys[playerPackage to routeKey] = expiresAt
+        }
+    }
+
+    private fun canUsePrimaryLoopback(playerPackage: String, routeKey: String): Boolean {
+        if (playerPackage.isBlank() || suBinaryUnavailable) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now < loopbackCooldownUntilMs) return false
+        val key = playerPackage to routeKey
+        val cooledDown = synchronized(silentLoopbackKeys) {
+            val until = silentLoopbackKeys[key] ?: return@synchronized false
+            if (now < until) {
+                true
+            } else {
+                silentLoopbackKeys.remove(key)
+                false
+            }
+        }
+        if (cooledDown) return false
+        return resolvePlayerUid(playerPackage) != null
     }
 
     @Synchronized fun start(audioSessionId: Int, routeKey: String = "", mediaKey: String = "", playerPackage: String = "") {
@@ -188,14 +252,17 @@ internal class MusicSpectrumController(context: Context) {
             }.onSuccess { observingVolume = true }
         }
         val current = session
-        if (current == null || current.audioSessionId != target || current.routeKey != routeKey || current.playerPackage != playerPackage) {
+        val reuseLoopback = current != null &&
+            current.isLoopbackActive() &&
+            current.routeKey == routeKey &&
+            current.playerPackage == playerPackage &&
+            playerPackage.isNotBlank()
+        if (reuseLoopback) {
+            current.updateTrackContext(target, mediaKey)
+        } else if (current == null || current.audioSessionId != target || current.routeKey != routeKey || current.playerPackage != playerPackage) {
             replaceCapture(target, routeKey)
         } else if (current.mediaKey != mediaKey) {
-            if (current.isLoopbackActive()) {
-                replaceCapture(target, routeKey)
-            } else {
-                current.updateMediaKey(mediaKey)
-            }
+            current.updateTrackContext(target, mediaKey)
         }
     }
 
@@ -233,6 +300,9 @@ internal class MusicSpectrumController(context: Context) {
         val current = currentOutputDevices()
         if (current == outputDevices || requestedSession == null) return
         outputDevices = current
+        synchronized(silentLoopbackKeys) {
+            silentLoopbackKeys.clear()
+        }
         scheduleVolumeRefresh()
         routeHandler.removeCallbacks(routeChanged)
         routeHandler.postDelayed(routeChanged, 400L)
@@ -249,7 +319,7 @@ internal class MusicSpectrumController(context: Context) {
         next.start()
     }
 
-    private inner class CaptureSession(val audioSessionId: Int, val routeKey: String, @Volatile var mediaKey: String, val playerPackage: String, val retryAttempt: Int) {
+    private inner class CaptureSession(@Volatile var audioSessionId: Int, val routeKey: String, @Volatile var mediaKey: String, val playerPackage: String, val retryAttempt: Int) {
         private val handler = captureHandler
         @Volatile private var stopped = false
         private var effect: Visualizer? = null
@@ -265,13 +335,31 @@ internal class MusicSpectrumController(context: Context) {
         fun clearBackgroundHistory() = backgroundHistory.clear()
         private val spectrum = WaveformSpectrum()
         private val silencePolicy = SilentCapturePolicy()
+        private val loopbackGuard = LoopbackStartupGuard()
+        private val delayQueue = DelayedAudioFrameQueue<PendingLoopbackPayload>()
         private var loopback: RootPlaybackCapture? = null
         @Volatile private var loopbackActive = false
+        private var loopbackConnected = false
+        private var loopbackAttempted = false
+        private var lastLoopbackFrameAtMs = 0L
+        private var lastLoggedDelayMs = -1L
+        private val drainDelayedFrames = Runnable { drainPendingLoopbackFrames() }
         fun isLoopbackActive(): Boolean = loopbackActive
-        fun updateMediaKey(nextMediaKey: String) {
+        fun updateTrackContext(nextSessionId: Int, nextMediaKey: String) {
+            val sessionChanged = audioSessionId != nextSessionId
+            val previousMediaKey = mediaKey
+            audioSessionId = nextSessionId
             mediaKey = nextMediaKey
+            val trackChanged = previousMediaKey.isNotEmpty() &&
+                nextMediaKey.isNotEmpty() &&
+                previousMediaKey != nextMediaKey
+            if (!sessionChanged && !trackChanged) {
+                return
+            }
             handler.post {
                 if (stopped) return@post
+                handler.removeCallbacks(drainDelayedFrames)
+                delayQueue.clear()
                 dynamics.reset()
                 dynamicsActive = false
                 backgroundCalibrator.reset()
@@ -283,14 +371,22 @@ internal class MusicSpectrumController(context: Context) {
             }
         }
         private val loopbackTimeout = Runnable {
-            if (!loopbackActive) { loopback?.close(); loopback = null }
+            if (!stopped && !loopbackConnected) {
+                Log.w(TAG, "playback loopback handshake timed out session=$audioSessionId; falling back to visualizer")
+                loopbackCooldownUntilMs = SystemClock.elapsedRealtime() + 30_000L
+                loopback?.close()
+                loopback = null
+                if (effect == null) {
+                    startVisualizer()
+                }
+            }
         }
         private var measurementEnabled = false
         private val measurement = Visualizer.MeasurementPeakRms()
         private val staleCheck = object : Runnable {
             override fun run() {
                 if (stopped) return
-                if (!staleQuietSent && SystemClock.elapsedRealtime() - lastFrameAt > 500L) {
+                if (!staleQuietSent && delayQueue.isEmpty && SystemClock.elapsedRealtime() - lastFrameAt > 500L) {
                     val nowNanos = SystemClock.elapsedRealtimeNanos()
                     synchronized(this@MusicSpectrumController) {
                         if (session === this@CaptureSession) {
@@ -314,53 +410,63 @@ internal class MusicSpectrumController(context: Context) {
             handler.post {
                 if (stopped) return@post
                 if (volumeSnapshot == null) readVolumeSnapshotNow()
-                try {
-                    val visualizer = Visualizer(audioSessionId)
-                    effect = visualizer
-                    val range = Visualizer.getCaptureSizeRange()
-                    visualizer.captureSize = 1024.coerceIn(range[0], range[1])
-                    check(visualizer.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED) == Visualizer.SUCCESS)
-                    measurementEnabled = runCatching {
-                        visualizer.setMeasurementMode(Visualizer.MEASUREMENT_MODE_PEAK_RMS) == Visualizer.SUCCESS
-                    }.getOrDefault(false)
-                    val listener = object : Visualizer.OnDataCaptureListener {
-                        override fun onFftDataCapture(visualizer: Visualizer, fft: ByteArray, samplingRate: Int) = Unit
-                        override fun onWaveFormDataCapture(visualizer: Visualizer, waveform: ByteArray, samplingRate: Int) {
-                            if (stopped || loopbackActive) return
-                            val capturedAtNanos = SystemClock.elapsedRealtimeNanos()
-                            val computeBands = spectrumBandsNeeded
-                            val capture = spectrum.analyze(waveform, samplingRate, computeBands = computeBands)
-                            waveformRms = capture.rms
-                            val meter = readRawMeter(visualizer)
-                            val background = capture.backgroundAudio.copy(timestampNanos = capturedAtNanos)
-                            acceptFrame(capture.bands, capture.rms, meter?.first, meter?.second, "visualizer", background, waveform.size, computeBands)
-                        }
+                lastFrameAt = SystemClock.elapsedRealtime()
+                handler.postDelayed(staleCheck, 250L)
+                if (canUsePrimaryLoopback(playerPackage, routeKey)) {
+                    startLoopback(primary = true)
+                } else {
+                    startVisualizer()
+                }
+            }
+        }
+
+        private fun startVisualizer() {
+            if (stopped || effect != null || loopbackActive) return
+            try {
+                val visualizer = Visualizer(audioSessionId)
+                effect = visualizer
+                val range = Visualizer.getCaptureSizeRange()
+                visualizer.captureSize = 1024.coerceIn(range[0], range[1])
+                check(visualizer.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED) == Visualizer.SUCCESS)
+                measurementEnabled = runCatching {
+                    visualizer.setMeasurementMode(Visualizer.MEASUREMENT_MODE_PEAK_RMS) == Visualizer.SUCCESS
+                }.getOrDefault(false)
+                val listener = object : Visualizer.OnDataCaptureListener {
+                    override fun onFftDataCapture(visualizer: Visualizer, fft: ByteArray, samplingRate: Int) = Unit
+                    override fun onWaveFormDataCapture(visualizer: Visualizer, waveform: ByteArray, samplingRate: Int) {
+                        if (stopped || loopbackActive) return
+                        val capturedAtNanos = SystemClock.elapsedRealtimeNanos()
+                        val computeBands = spectrumBandsNeeded
+                        val capture = spectrum.analyze(waveform, samplingRate, computeBands = computeBands)
+                        waveformRms = capture.rms
+                        val meter = readRawMeter(visualizer)
+                        val background = capture.backgroundAudio.copy(timestampNanos = capturedAtNanos)
+                        acceptFrame(capture.bands, capture.rms, meter?.first, meter?.second, "visualizer", background, waveform.size, computeBands)
                     }
-                    check(visualizer.setDataCaptureListener(listener, minOf(60_000, Visualizer.getMaxCaptureRate()), true, false) == Visualizer.SUCCESS)
-                    check(visualizer.setEnabled(true) == Visualizer.SUCCESS)
-                    lastFrameAt = SystemClock.elapsedRealtime()
-                    handler.postDelayed(staleCheck, 250L)
-                    Log.i(TAG, "started session=$audioSessionId route=$routeKey captureSize=${visualizer.captureSize} meter=${if (measurementEnabled) "measurement" else "waveform"}")
-                } catch (error: Exception) {
-                    Log.w(TAG, "Visualization unavailable session=$audioSessionId", error)
-                    release()
-                    stopped = true
-                    synchronized(this@MusicSpectrumController) {
-                        if (session === this@CaptureSession) {
-                            session = null
-                            silence()
-                            if (!closed && requestedSession == audioSessionId && requestedRoute == routeKey && retryAttempt < 3) {
-                                val retry = Runnable {
-                                    synchronized(this@MusicSpectrumController) {
-                                        pendingRetry = null
-                                        if (!closed && session == null && requestedSession == audioSessionId && requestedRoute == routeKey) {
-                                            replaceCapture(audioSessionId, routeKey, retryAttempt + 1)
-                                        }
+                }
+                check(visualizer.setDataCaptureListener(listener, minOf(60_000, Visualizer.getMaxCaptureRate()), true, false) == Visualizer.SUCCESS)
+                check(visualizer.setEnabled(true) == Visualizer.SUCCESS)
+                lastFrameAt = SystemClock.elapsedRealtime()
+                Log.i(TAG, "started session=$audioSessionId route=$routeKey captureSize=${visualizer.captureSize} meter=${if (measurementEnabled) "measurement" else "waveform"}")
+            } catch (error: Exception) {
+                Log.w(TAG, "Visualization unavailable session=$audioSessionId", error)
+                release()
+                stopped = true
+                synchronized(this@MusicSpectrumController) {
+                    if (session === this@CaptureSession) {
+                        session = null
+                        silence()
+                        if (!closed && requestedSession == audioSessionId && requestedRoute == routeKey && retryAttempt < 3) {
+                            val retry = Runnable {
+                                synchronized(this@MusicSpectrumController) {
+                                    pendingRetry = null
+                                    if (!closed && session == null && requestedSession == audioSessionId && requestedRoute == routeKey) {
+                                        replaceCapture(audioSessionId, routeKey, retryAttempt + 1)
                                     }
                                 }
-                                pendingRetry = retry
-                                routeHandler.postDelayed(retry, 500L shl retryAttempt)
                             }
+                            pendingRetry = retry
+                            routeHandler.postDelayed(retry, 500L shl retryAttempt)
                         }
                     }
                 }
@@ -439,55 +545,143 @@ internal class MusicSpectrumController(context: Context) {
             val peak = if (computeBands) (outBands.maxOrNull() ?: 0f) else 0f
             if (peak > 0f || (!computeBands && (rms > 0.000001f || resolvedBackground.level > 0f))) signalFrames++
             if (frames % 30 == 0) Log.d(TAG, "session=$audioSessionId frames=$frames signalFrames=$signalFrames peak=$peak rawRms=$rawRms normalizedRms=$rms bgLevel=${resolvedBackground.level} loudness=$outLoudness onset=$outOnset reference=$outReference volume=$volume streamDb=$streamDb dt=$dt bands=$computeBands source=$source")
-            if (source == "visualizer" && silencePolicy.observe(rms, rawRms, dt, volume)) startLoopback()
+            if (source == "visualizer" && !loopbackAttempted && canUsePrimaryLoopback(playerPackage, routeKey) && silencePolicy.observe(rms, rawRms, dt, volume)) {
+                startLoopback(primary = false)
+            }
         }
 
-        private fun startLoopback() {
+        private fun startLoopback(primary: Boolean) {
             if (stopped || loopback != null || playerPackage.isBlank()) return
-            val uid = runCatching { app.packageManager.getApplicationInfo(playerPackage, 0).uid }.getOrNull() ?: return
-            if (uid < 10000) return
-            Log.i(TAG, "silent session=$audioSessionId; testing playback loopback uid=$uid")
-            loopback = RootPlaybackCapture(app, uid, onFrame = { values, rms, peak, background ->
+            val uid = resolvePlayerUid(playerPackage) ?: run {
+                if (primary) startVisualizer()
+                return
+            }
+            loopbackAttempted = true
+            loopbackConnected = false
+            loopbackGuard.reset()
+            lastLoopbackFrameAtMs = SystemClock.elapsedRealtime()
+            lastLoggedDelayMs = -1L
+            Log.i(TAG, "starting playback loopback session=$audioSessionId uid=$uid mode=${if (primary) "primary" else "repair"}")
+            loopback = RootPlaybackCapture(app, uid, onFrame = { values, rms, peak, background, processLatencyMs ->
                 handler.post {
-                    if (!stopped && loopback != null && (rms > 0.000001f || loopbackActive)) {
-                        if (!loopbackActive) {
-                            loopbackActive = true
+                    if (stopped || loopback == null) return@post
+                    if (!loopbackConnected) {
+                        loopbackConnected = true
+                        handler.removeCallbacks(loopbackTimeout)
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val dt = if (lastLoopbackFrameAtMs > 0L) (nowMs - lastLoopbackFrameAtMs).coerceAtLeast(0L) / 1_000f else 0.043f
+                    lastLoopbackFrameAtMs = nowMs
+                    val volSnap = currentVolumeSnapshot(nowMs)
+                    when (loopbackGuard.observe(rms, dt, volSnap?.index)) {
+                        LoopbackStartupGuard.Result.WAITING -> return@post
+                        LoopbackStartupGuard.Result.FALLBACK_TO_VISUALIZER -> {
+                            Log.w(TAG, "playback loopback silent fallback session=$audioSessionId uid=$uid; switching to visualizer")
+                            markSilentLoopbackKey(playerPackage, routeKey)
                             handler.removeCallbacks(loopbackTimeout)
-                            // Detach Visualizer immediately so effect and DuplicatingThread never coexist.
-                            releaseVisualizer()
-                            dynamics.reset()
-                            dynamicsActive = false
-                            backgroundCalibrator.reset()
-                            silence()
-                            lastFrameAt = 0L
-                            Log.i(TAG, "playback loopback active session=$audioSessionId uid=$uid")
+                            handler.removeCallbacks(drainDelayedFrames)
+                            delayQueue.clear()
+                            loopback?.close()
+                            loopback = null
+                            loopbackActive = false
+                            loopbackConnected = false
+                            if (effect == null) startVisualizer()
+                            return@post
                         }
-                        val computeBands = spectrumBandsNeeded
-                        acceptFrame(
-                            if (computeBands) values else WaveformSpectrum.ZERO_BANDS,
-                            rms,
-                            rms,
-                            peak,
-                            "uid-loopback",
-                            background,
-                            computeBands = computeBands,
-                        )
+                        LoopbackStartupGuard.Result.ACTIVE -> {
+                            val effectiveLatency = processLatencyMs.takeIf { it > 0 } ?: volSnap?.reportedOutputLatencyMs
+                            val deviceType = volSnap?.deviceType ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            val delayMs = AudioLatencyCompensationPolicy.resolveLoopbackDelayMs(deviceType, effectiveLatency)
+                            if (!loopbackActive) {
+                                loopbackActive = true
+                                handler.removeCallbacks(loopbackTimeout)
+                                // Detach Visualizer immediately so effect and DuplicatingThread never coexist.
+                                releaseVisualizer()
+                                dynamics.reset()
+                                dynamicsActive = false
+                                backgroundCalibrator.reset()
+                                silence()
+                                lastFrameAt = nowMs
+                                lastLoggedDelayMs = delayMs
+                                Log.i(TAG, "playback loopback active session=$audioSessionId uid=$uid deviceType=$deviceType procLatencyMs=$processLatencyMs appLatencyMs=${volSnap?.reportedOutputLatencyMs} delayMs=$delayMs")
+                            } else if (delayMs != lastLoggedDelayMs) {
+                                lastLoggedDelayMs = delayMs
+                                Log.d(TAG, "loopback latency sync session=$audioSessionId deviceType=$deviceType reportedMs=$effectiveLatency delayMs=$delayMs")
+                            }
+                            val computeBands = spectrumBandsNeeded
+                            val bandsToUse = if (computeBands) values else WaveformSpectrum.ZERO_BANDS
+                            if (delayMs == 0L && delayQueue.isEmpty) {
+                                acceptFrame(
+                                    bandsToUse,
+                                    rms,
+                                    rms,
+                                    peak,
+                                    "uid-loopback",
+                                    background,
+                                    computeBands = computeBands,
+                                )
+                            } else {
+                                delayQueue.enqueue(
+                                    background.timestampNanos,
+                                    delayMs,
+                                    PendingLoopbackPayload(bandsToUse, rms, peak, background, computeBands),
+                                )
+                                drainPendingLoopbackFrames()
+                            }
+                        }
                     }
                 }
-            }, onEnded = {
+            }, onEnded = { reason ->
                 handler.post {
-                    if (!stopped && loopbackActive) {
-                        loopbackActive = false
+                    handler.removeCallbacks(loopbackTimeout)
+                    if (stopped || reason == RootPlaybackCapture.EndReason.CLOSED) return@post
+                    val wasActive = loopbackActive
+                    loopback = null
+                    loopbackActive = false
+                    loopbackConnected = false
+                    handler.removeCallbacks(drainDelayedFrames)
+                    delayQueue.clear()
+                    when (reason) {
+                        RootPlaybackCapture.EndReason.SU_UNAVAILABLE -> suBinaryUnavailable = true
+                        RootPlaybackCapture.EndReason.START_FAILED ->
+                            loopbackCooldownUntilMs = SystemClock.elapsedRealtime() + 30_000L
+                        RootPlaybackCapture.EndReason.STREAM_ENDED ->
+                            loopbackCooldownUntilMs = SystemClock.elapsedRealtime() + 10_000L
+                        RootPlaybackCapture.EndReason.CLOSED -> Unit
+                    }
+                    if (wasActive) {
                         dynamics.reset()
                         dynamicsActive = false
                         backgroundCalibrator.reset()
                         silence()
-                        lastFrameAt = 0L
-                        Log.i(TAG, "playback loopback released session=$audioSessionId")
+                        lastFrameAt = SystemClock.elapsedRealtime()
                     }
+                    Log.i(TAG, "playback loopback ended ($reason) session=$audioSessionId; falling back to visualizer")
+                    if (effect == null) startVisualizer()
                 }
             }).also { it.start() }
-            handler.postDelayed(loopbackTimeout, 5_000L)
+            handler.postDelayed(loopbackTimeout, 2_500L)
+        }
+
+        private fun drainPendingLoopbackFrames() {
+            if (stopped || !loopbackActive) return
+            handler.removeCallbacks(drainDelayedFrames)
+            val ready = delayQueue.drainReady(SystemClock.elapsedRealtimeNanos())
+            for (item in ready) {
+                val alignedBackground = item.payload.background.copy(timestampNanos = item.alignedTimestampNanos)
+                acceptFrame(
+                    item.payload.bands,
+                    item.payload.rms,
+                    item.payload.rms,
+                    item.payload.peak,
+                    "uid-loopback",
+                    alignedBackground,
+                    computeBands = item.payload.computeBands,
+                )
+            }
+            delayQueue.nextDueDelayMillis(SystemClock.elapsedRealtimeNanos())?.let { nextMs ->
+                handler.postDelayed(drainDelayedFrames, nextMs.coerceAtLeast(1L))
+            }
         }
 
         private fun readRawMeter(visualizer: Visualizer): Pair<Float, Float>? {
@@ -513,9 +707,12 @@ internal class MusicSpectrumController(context: Context) {
         private fun release() {
             handler.removeCallbacks(staleCheck)
             handler.removeCallbacks(loopbackTimeout)
+            handler.removeCallbacks(drainDelayedFrames)
+            delayQueue.clear()
             loopback?.close()
             loopback = null
             loopbackActive = false
+            loopbackConnected = false
             releaseVisualizer()
             waveformRms = 0f
             Log.i(TAG, "released session=$audioSessionId frames=$frames signalFrames=$signalFrames")
@@ -526,6 +723,7 @@ internal class MusicSpectrumController(context: Context) {
         const val TAG = "ZHIColorSpectrum"
         const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
         const val VOLUME_CACHE_TTL_MS = 3_000L
+        const val SILENT_LOOPBACK_COOLDOWN_MS = 120_000L
         val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)

@@ -88,6 +88,7 @@ final class LyricsCoreAdapter {
         ParsedLyrics fallback = parsePlainLrc(content);
         if (!lines.isEmpty() && !fallback.lines.isEmpty()) {
             lines = restoreCollapsedOpeningInfoLines(lines, fallback.lines);
+            restoreRomanization(lines, fallback.lines);
         }
         if (lines.isEmpty()
                 || (!fallback.lines.isEmpty()
@@ -154,6 +155,24 @@ final class LyricsCoreAdapter {
         }
         restored.sort(Comparator.comparingLong(line -> line.startMillis));
         return restored;
+    }
+
+    // AutoParser can absorb one of several same-time rows as a translation and
+    // drop the rest. Recover only the phonetic lane of the same original line.
+    private static void restoreRomanization(List<ParsedLine> parsed, List<ParsedLine> fallback) {
+        Map<Long, ParsedLine> phonetics = new LinkedHashMap<>();
+        for (ParsedLine line : fallback) {
+            if (!line.romanization.isEmpty()) phonetics.put(line.startMillis, line);
+        }
+        if (phonetics.isEmpty()) return;
+        for (ParsedLine line : parsed) {
+            ParsedLine source = phonetics.get(line.startMillis);
+            if (source == null || !sameCleanText(source.text, line.text)) continue;
+            if (line.romanization.isEmpty()) line.romanization = source.romanization;
+            if (line.translation.isEmpty() || sameCleanText(line.translation, source.romanization)) {
+                line.translation = source.translation;
+            }
+        }
     }
 
     private static boolean sameCleanText(String left, String right) {
@@ -310,7 +329,7 @@ final class LyricsCoreAdapter {
             long endMillis = index + 1 < groups.size()
                     ? Math.max(startMillis + 80L, groups.get(index + 1).getKey())
                     : startMillis + 3_000L;
-            lines.add(new ParsedLine(
+            ParsedLine line = new ParsedLine(
                     startMillis,
                     endMillis,
                     text,
@@ -319,7 +338,9 @@ final class LyricsCoreAdapter {
                             startMillis,
                             endMillis,
                             0,
-                            text.length()))));
+                            text.length())));
+            line.romanization = lanes.firstRomanization();
+            lines.add(line);
         }
         return lines.isEmpty() ? ParsedLyrics.EMPTY : new ParsedLyrics(lines);
     }
@@ -387,6 +408,9 @@ final class LyricsCoreAdapter {
                     translation,
                     primary.syllables);
             mergedLine.copyDetailsFrom(primary);
+            if (mergedLine.romanization.isEmpty()) {
+                mergedLine.romanization = lanes.firstRomanization();
+            }
             merged.add(mergedLine);
         }
         return merged;
@@ -571,6 +595,7 @@ final class LyricsCoreAdapter {
                     translation,
                     syllables);
             result.wordTimedSource = true;
+            result.romanization = cleanLyricText(karaokeLine.getPhonetic());
             KaraokeAlignment alignment = karaokeLine.getAlignment();
             result.sourceAlignmentProvided = alignment != null
                     && alignment != KaraokeAlignment.Unspecified;
@@ -615,6 +640,7 @@ final class LyricsCoreAdapter {
         lines.sort(Comparator.comparingLong(line -> line.startMillis));
         StringBuilder text = new StringBuilder();
         StringBuilder translation = new StringBuilder();
+        StringBuilder romanization = new StringBuilder();
         ArrayList<ParsedSyllable> syllables = new ArrayList<>();
         long endMillis = lines.get(0).endMillis;
         for (ParsedLine line : lines) {
@@ -624,6 +650,10 @@ final class LyricsCoreAdapter {
             if (!line.translation.isEmpty()) {
                 if (translation.length() > 0) translation.append(' ');
                 translation.append(line.translation);
+            }
+            if (!line.romanization.isEmpty()) {
+                if (romanization.length() > 0) romanization.append(' ');
+                romanization.append(line.romanization);
             }
             for (ParsedSyllable syllable : line.syllables) {
                 syllables.add(new ParsedSyllable(syllable.startMillis, syllable.endMillis,
@@ -635,6 +665,7 @@ final class LyricsCoreAdapter {
         ParsedLine merged = new ParsedLine(lines.get(0).startMillis, endMillis,
                 text.toString(), translation.toString(), syllables);
         merged.wordTimedSource = true;
+        merged.romanization = romanization.toString();
         return merged;
     }
 
@@ -660,7 +691,8 @@ final class LyricsCoreAdapter {
         final long startMillis;
         final long endMillis;
         final String text;
-        final String translation;
+        String translation;
+        String romanization = "";
         final List<ParsedSyllable> syllables;
         ParsedLine secondaryLine;
         int sourceAlignment = 1;
@@ -668,6 +700,7 @@ final class LyricsCoreAdapter {
         boolean wordTimedSource;
 
         void copyDetailsFrom(ParsedLine source) {
+            romanization = source.romanization;
             secondaryLine = source.secondaryLine;
             sourceAlignment = source.sourceAlignment;
             sourceAlignmentProvided = source.sourceAlignmentProvided;

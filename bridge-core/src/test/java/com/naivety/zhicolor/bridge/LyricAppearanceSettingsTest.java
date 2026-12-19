@@ -228,4 +228,57 @@ public class LyricAppearanceSettingsTest {
         LyricAppearanceSettings.saveChoice(BridgeSettings.controls(context),
                 LyricAppearanceSettings.POSITION,LyricAppearanceSettings.SYSTEM_SHAPED);
     }
+
+    @Test public void immersiveControlSettingsDefaultOnFourSecondsAndClampWithinRange() {
+        PreferenceTestContext context = new PreferenceTestContext();
+        LyricAppearanceSettings defaults = LyricAppearanceSettings.load(context);
+        assertTrue(defaults.immersiveLyricControls);
+        assertTrue(defaults.immersiveHideBottomShortcuts);
+        assertFalse(defaults.immersiveHideNotificationCapsule);
+        assertTrue(defaults.lockscreenMusicNotificationTextLine);
+        assertFalse(defaults.lockscreenMusicNotificationAppIcons);
+        assertTrue(defaults.immersiveRevealOnTrackChange);
+        assertFalse(defaults.immersiveRevealOnScreenOffTrackChange);
+        assertFalse(LyricAppearanceSettings.inactive().immersiveLyricControls);
+        assertFalse(LyricAppearanceSettings.inactive().immersiveHideBottomShortcuts);
+        assertFalse(LyricAppearanceSettings.inactive().immersiveHideNotificationCapsule);
+        assertFalse(LyricAppearanceSettings.inactive().lockscreenMusicNotificationTextLine);
+        assertFalse(LyricAppearanceSettings.inactive().lockscreenMusicNotificationAppIcons);
+        assertFalse(LyricAppearanceSettings.inactive().immersiveRevealOnTrackChange);
+        assertFalse(LyricAppearanceSettings.inactive().immersiveRevealOnScreenOffTrackChange);
+        assertEquals(LyricAppearanceSettings.DEFAULT_IMMERSIVE_IDLE_DELAY_SECONDS,
+                defaults.immersiveIdleDelaySeconds);
+        assertEquals(4, defaults.immersiveIdleDelaySeconds);
+
+        assertEquals(4, LyricAppearanceSettings.clampImmersiveIdleDelaySeconds(0));
+        assertEquals(4, LyricAppearanceSettings.clampImmersiveIdleDelaySeconds(-3));
+        assertEquals(2, LyricAppearanceSettings.clampImmersiveIdleDelaySeconds(1));
+        assertEquals(15, LyricAppearanceSettings.clampImmersiveIdleDelaySeconds(99));
+
+        BridgeSettings.controls(context).edit()
+                .putBoolean(LyricAppearanceSettings.IMMERSIVE_LYRIC_CONTROLS, false)
+                .putBoolean(LyricAppearanceSettings.IMMERSIVE_HIDE_BOTTOM_SHORTCUTS, false)
+                .putBoolean(LyricAppearanceSettings.IMMERSIVE_HIDE_NOTIFICATION_CAPSULE, true)
+                .putBoolean(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_TEXT_LINE, false)
+                .putBoolean(LyricAppearanceSettings.LOCKSCREEN_MUSIC_NOTIFICATION_APP_ICONS, true)
+                .putBoolean(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_TRACK_CHANGE, false)
+                .putBoolean(LyricAppearanceSettings.IMMERSIVE_REVEAL_ON_SCREEN_OFF_TRACK_CHANGE, true)
+                .putInt(LyricAppearanceSettings.IMMERSIVE_IDLE_DELAY_SECONDS, 12)
+                .apply();
+
+        LyricAppearanceSettings updated = LyricAppearanceSettings.load(context);
+        assertFalse(updated.immersiveLyricControls);
+        assertFalse(updated.immersiveHideBottomShortcuts);
+        assertTrue(updated.immersiveHideNotificationCapsule);
+        assertFalse(updated.lockscreenMusicNotificationTextLine);
+        assertTrue(updated.lockscreenMusicNotificationAppIcons);
+        assertFalse(updated.immersiveRevealOnTrackChange);
+        assertTrue(updated.immersiveRevealOnScreenOffTrackChange);
+        assertEquals(12, updated.immersiveIdleDelaySeconds);
+
+        BridgeSettings.controls(context).edit()
+                .putInt(LyricAppearanceSettings.IMMERSIVE_IDLE_DELAY_SECONDS, 99)
+                .apply();
+        assertEquals(15, LyricAppearanceSettings.load(context).immersiveIdleDelaySeconds);
+    }
 }

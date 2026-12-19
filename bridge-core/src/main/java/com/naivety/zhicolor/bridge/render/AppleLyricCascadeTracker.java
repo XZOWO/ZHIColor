@@ -15,6 +15,7 @@ public final class AppleLyricCascadeTracker {
     private static final float START_DIRECTION_DEADZONE_PX = 0.5f;
     private static final float START_CARRY_DEADZONE_PX = 0.5f;
     private static final float TAIL_SNAP_EPSILON_PX = 0.05f;
+    private static final float MIN_VISUAL_GAP_RATIO = 0.75f;
 
     private static final class RowAnchor {
         final float startTopPx;
@@ -27,6 +28,8 @@ public final class AppleLyricCascadeTracker {
     }
 
     private final Map<Integer, RowAnchor> rowAnchors = new HashMap<>();
+    private final float[] scratchNeighbor = new float[2];
+    private int[] scratchOrder = new int[16];
     private boolean active;
     private int targetPosition = -1;
     private long startTimeMillis;
@@ -37,6 +40,10 @@ public final class AppleLyricCascadeTracker {
 
     public boolean isActive() {
         return active;
+    }
+
+    public boolean isTrackingPosition(int position) {
+        return active && position >= 0 && rowAnchors.containsKey(position);
     }
 
     public int targetPosition() {
@@ -192,23 +199,22 @@ public final class AppleLyricCascadeTracker {
             }
         }
 
-        // Pass 1: infer virtual startTopPx for any row that scrolled into view after t = 0
-        // from its nearest already-tracked same-side neighbor, so entering rows never pop or
-        // inherit an active target row's pre-expansion delta.
+        // Pass 1: infer virtual startTopPx (and carryTranslationYPx across retargets) for any
+        // row that scrolled into view after t = 0 from its nearest already-tracked same-side
+        // neighbor, so entering rows stay in lockstep with neighbors instead of popping or colliding.
         for (int i = 0; i < safeCount; i++) {
             int pos = visiblePositions[i];
             if (pos < 0 || rowAnchors.containsKey(pos)) {
                 continue;
             }
             float currentTop = Float.isFinite(visibleTopsPx[i]) ? visibleTopsPx[i] : 0f;
-            float neighborDelta = findSameSideTrackedNeighborDelta(
-                    pos, visiblePositions, visibleTopsPx, safeCount);
-            float inferredStartTop = currentTop - neighborDelta;
-            rowAnchors.put(pos, new RowAnchor(inferredStartTop, 0f));
+            findSameSideTrackedNeighbor(
+                    pos, visiblePositions, visibleTopsPx, safeCount, scratchNeighbor);
+            float inferredStartTop = currentTop - scratchNeighbor[0];
+            rowAnchors.put(pos, new RowAnchor(inferredStartTop, scratchNeighbor[1]));
         }
 
         // Pass 2: compute each visible row's exact translationY from its own actual displacement.
-        boolean anyMoved = false;
         long maxDelay = 0L;
         for (int i = 0; i < safeCount; i++) {
             int pos = visiblePositions[i];
@@ -236,8 +242,17 @@ public final class AppleLyricCascadeTracker {
                 ty = 0f;
             }
             outTranslationsYPx[i] = ty;
-            if (ty != 0f) {
+        }
+
+        // Pass 3: enforce monotonic visual row ordering so extreme carry or layout jumps
+        // can never overlap or invert adjacent lyric rows.
+        enforceMonotonicVisualOrdering(visiblePositions, visibleTopsPx, safeCount, outTranslationsYPx);
+
+        boolean anyMoved = false;
+        for (int i = 0; i < safeCount; i++) {
+            if (outTranslationsYPx[i] != 0f) {
                 anyMoved = true;
+                break;
             }
         }
 
@@ -248,14 +263,94 @@ public final class AppleLyricCascadeTracker {
         return true;
     }
 
-    private float findSameSideTrackedNeighborDelta(
+    private void enforceMonotonicVisualOrdering(
+            int[] visiblePositions,
+            float[] visibleTopsPx,
+            int safeCount,
+            float[] outTranslationsYPx) {
+        if (safeCount < 2) {
+            return;
+        }
+        if (scratchOrder.length < safeCount) {
+            scratchOrder = new int[Math.max(safeCount, scratchOrder.length * 2)];
+        }
+        int orderCount = 0;
+        for (int i = 0; i < safeCount; i++) {
+            if (visiblePositions[i] >= 0 && Float.isFinite(visibleTopsPx[i])) {
+                scratchOrder[orderCount++] = i;
+            }
+        }
+        if (orderCount < 2) {
+            return;
+        }
+        for (int i = 1; i < orderCount; i++) {
+            int key = scratchOrder[i];
+            int keyPos = visiblePositions[key];
+            float keyTop = visibleTopsPx[key];
+            int j = i - 1;
+            while (j >= 0) {
+                int cand = scratchOrder[j];
+                int candPos = visiblePositions[cand];
+                if (candPos < keyPos || (candPos == keyPos && visibleTopsPx[cand] <= keyTop)) {
+                    break;
+                }
+                scratchOrder[j + 1] = cand;
+                j--;
+            }
+            scratchOrder[j + 1] = key;
+        }
+
+        for (int k = orderCount - 2; k >= 0; k--) {
+            int ia = scratchOrder[k];
+            int ib = scratchOrder[k + 1];
+            if (visiblePositions[ia] >= visiblePositions[ib]) {
+                continue;
+            }
+            float topA = visibleTopsPx[ia];
+            float topB = visibleTopsPx[ib];
+            float layoutGap = topB - topA;
+            if (layoutGap <= 0f) {
+                continue;
+            }
+            float minGap = layoutGap * MIN_VISUAL_GAP_RATIO;
+            float tyA = outTranslationsYPx[ia];
+            float tyB = outTranslationsYPx[ib];
+            if (tyA > 0f && (topA + tyA) > (topB + tyB) - minGap) {
+                outTranslationsYPx[ia] = Math.max(0f, (topB + tyB - minGap) - topA);
+            }
+        }
+
+        for (int k = 0; k <= orderCount - 2; k++) {
+            int ia = scratchOrder[k];
+            int ib = scratchOrder[k + 1];
+            if (visiblePositions[ia] >= visiblePositions[ib]) {
+                continue;
+            }
+            float topA = visibleTopsPx[ia];
+            float topB = visibleTopsPx[ib];
+            float layoutGap = topB - topA;
+            if (layoutGap <= 0f) {
+                continue;
+            }
+            float minGap = layoutGap * MIN_VISUAL_GAP_RATIO;
+            float visA = topA + outTranslationsYPx[ia];
+            float visB = topB + outTranslationsYPx[ib];
+            if (visB < visA + minGap) {
+                outTranslationsYPx[ib] = (visA + minGap) - topB;
+            }
+        }
+    }
+
+    private void findSameSideTrackedNeighbor(
             int pos,
             int[] visiblePositions,
             float[] visibleTopsPx,
-            int count) {
+            int count,
+            float[] outDeltaAndCarry) {
         int bestPos = -1;
         int bestDistance = Integer.MAX_VALUE;
         float bestDelta = 0f;
+        float bestCarry = 0f;
         boolean belowTarget = pos > targetPosition;
         boolean aboveTarget = pos < targetPosition;
         for (int j = 0; j < count; j++) {
@@ -284,8 +379,17 @@ public final class AppleLyricCascadeTracker {
                 bestDistance = distance;
                 bestPos = candidatePos;
                 bestDelta = candidateTop - anchor.startTopPx;
+                bestCarry = Float.isFinite(anchor.carryTranslationYPx)
+                        ? anchor.carryTranslationYPx
+                        : 0f;
             }
         }
-        return bestPos >= 0 && Float.isFinite(bestDelta) ? bestDelta : 0f;
+        if (bestPos >= 0 && Float.isFinite(bestDelta)) {
+            outDeltaAndCarry[0] = bestDelta;
+            outDeltaAndCarry[1] = bestCarry;
+        } else {
+            outDeltaAndCarry[0] = 0f;
+            outDeltaAndCarry[1] = 0f;
+        }
     }
 }

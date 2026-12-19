@@ -57,6 +57,12 @@ internal object FluidCloudAudioPolicy {
             json.contains("Shape Layer 12")
     }
 
+    const val TRANSIENT_STOP_GRACE_MS = 280L
+    const val PLAYBACK_LOSS_GRACE_MS = 280L
+
+    fun shouldResetImmediatelyOnStop(interactive: Boolean, hasVisibleTargets: Boolean): Boolean =
+        !interactive || !hasVisibleTargets
+
     fun isNativePlaying(shouldPlayCount: Int, blocked: Boolean, visible: Boolean): Boolean =
         visible && !blocked && shouldPlayCount != 0
 
@@ -135,19 +141,32 @@ internal object FluidCloudAudioPolicy {
         private val scratchSlices = FloatArray(BAR_COUNT)
         private var adaptivePeakRef = DEFAULT_PEAK_REF
         private var elapsedSinceTarget = 0f
+        private var lastTargetTimeMs = -1L
 
-        fun setTarget(bands: List<Float>, loudness: Float) {
+        var lastStepChanged: Boolean = false
+            private set
+
+        fun setTarget(bands: List<Float>, loudness: Float, nowMs: Long = -1L) {
             val safeLoudness = AlbumSpectrumMotion.spectrumStrength(loudness)
             if (bands.isEmpty()) {
                 targets.fill(0f)
+                if (nowMs >= 0L) lastTargetTimeMs = nowMs
                 return
             }
             val framePeak = computeTiltedSlices(bands, scratchSlices)
             if (framePeak <= 0f && safeLoudness <= 0f) {
                 targets.fill(0f)
+                if (nowMs >= 0L) lastTargetTimeMs = nowMs
                 return
             }
-            val dt = if (elapsedSinceTarget > 0f) elapsedSinceTarget.coerceIn(0.02f, 0.25f) else 0.05f
+            val dt = if (nowMs >= 0L && lastTargetTimeMs >= 0L && nowMs >= lastTargetTimeMs) {
+                ((nowMs - lastTargetTimeMs) / 1000f).coerceIn(0.02f, 0.25f)
+            } else if (elapsedSinceTarget > 0f) {
+                elapsedSinceTarget.coerceIn(0.02f, 0.25f)
+            } else {
+                0.05f
+            }
+            if (nowMs >= 0L) lastTargetTimeMs = nowMs
             elapsedSinceTarget = 0f
             adaptivePeakRef += if (framePeak > adaptivePeakRef) {
                 (framePeak - adaptivePeakRef) * (1f - exp(-dt / PEAK_RISE_TAU))
@@ -166,25 +185,44 @@ internal object FluidCloudAudioPolicy {
             levels.fill(0f)
             adaptivePeakRef = DEFAULT_PEAK_REF
             elapsedSinceTarget = 0f
+            lastTargetTimeMs = -1L
+            lastStepChanged = false
+        }
+
+        fun isZero(): Boolean = levels.all { it == 0f } && targets.all { it == 0f }
+
+        fun needsAnimation(): Boolean {
+            for (i in 0 until BAR_COUNT) {
+                if (levels[i] != targets[i].coerceIn(0f, 1f)) return true
+            }
+            return false
         }
 
         /** Advances one frame; returns true while still animating toward targets. */
         fun step(dtSeconds: Float): Boolean {
             val dt = if (dtSeconds.isFinite()) dtSeconds.coerceIn(0f, 0.1f) else 0f
             elapsedSinceTarget = (elapsedSinceTarget + dt).coerceAtMost(0.25f)
+            var changed = false
             var moving = false
             for (i in 0 until BAR_COUNT) {
                 val target = targets[i].coerceIn(0f, 1f)
                 val current = levels[i]
                 if (dt > 0f) {
-                    var next = AlbumSpectrumMotion.stepBand(current, target, dt)
-                    if (target == 0f && next < SETTLE_EPSILON) next = 0f
-                    levels[i] = next.coerceIn(0f, 1f)
+                    var next = AlbumSpectrumMotion.stepBand(current, target, dt).coerceIn(0f, 1f)
+                    if (abs(next - target) < SETTLE_EPSILON) {
+                        next = target
+                    }
+                    if (next != current) {
+                        levels[i] = next
+                        changed = true
+                    }
                 }
-                if (target > 0f || abs(levels[i] - target) >= SETTLE_EPSILON) {
+                val finalLevel = levels[i]
+                if (abs(finalLevel - target) >= SETTLE_EPSILON || finalLevel != target) {
                     moving = true
                 }
             }
+            lastStepChanged = changed
             return moving
         }
 

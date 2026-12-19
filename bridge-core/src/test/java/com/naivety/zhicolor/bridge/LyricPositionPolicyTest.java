@@ -59,4 +59,22 @@ public final class LyricPositionPolicyTest {
         assertEquals(0, disabledFade);
         assertEquals(104, InAppLyricViewportView.resolveInAppAppleTopInsetPx(868, disabledFade, 72, 8));
     }
+
+    @Test
+    public void lastItemBottomMarginReservesFullImmersiveExpandSlackWithoutReflow() {
+        // Apple mode with expand=0 matches appleBottomInsetPx
+        assertEquals(
+                LyricPositionPolicy.appleBottomInsetPx(1650, 220, 96, 0),
+                LyricPositionPolicy.lastItemBottomMarginPx(true, 1650, 1650, 0, 220, 96));
+
+        // Apple mode pre-reserves full expanded height even before immersive expansion begins
+        assertEquals(2004, LyricPositionPolicy.lastItemBottomMarginPx(true, 1650, 1650, 670, 220, 96));
+
+        // Already expanded height keeps identical margin (zero per-frame margin mutation)
+        assertEquals(2004, LyricPositionPolicy.lastItemBottomMarginPx(true, 2320, 1650, 670, 220, 96));
+
+        // System-centered mode reserves exact expand slack when immersive is active
+        assertEquals(0, LyricPositionPolicy.lastItemBottomMarginPx(false, 1650, 1650, 0, 220, 96));
+        assertEquals(670, LyricPositionPolicy.lastItemBottomMarginPx(false, 1650, 1650, 670, 220, 96));
+    }
 }

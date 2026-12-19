@@ -31,6 +31,10 @@ public final class BridgeGateRegressionTest {
         assertFalse(inactive.systemMediaWhitelist);
         assertFalse(inactive.aodMediaSupport);
         assertFalse(inactive.emptyTitleFallback);
+        assertFalse(inactive.lockscreenLyricEntrance);
+        assertFalse(inactive.immersiveLyricControls);
+        assertFalse(inactive.immersiveRevealOnTrackChange);
+        assertFalse(inactive.lockscreenMusicNotificationTextLine);
         assertFalse(inactive.anyBackgroundEnabled());
     }
 
@@ -43,6 +47,7 @@ public final class BridgeGateRegressionTest {
         assertTrue(defaults.systemMediaWhitelist);
         assertTrue(defaults.aodMediaSupport);
         assertTrue(defaults.emptyTitleFallback);
+        assertTrue(defaults.lockscreenLyricEntrance);
 
         SharedPreferences controls = BridgeSettings.controls(context);
         controls.edit()
@@ -51,6 +56,7 @@ public final class BridgeGateRegressionTest {
                 .putBoolean(LyricAppearanceSettings.SYSTEM_MEDIA_WHITELIST, false)
                 .putBoolean(LyricAppearanceSettings.AOD_MEDIA_SUPPORT, false)
                 .putBoolean(LyricAppearanceSettings.EMPTY_TITLE_FALLBACK, false)
+                .putBoolean(LyricAppearanceSettings.LOCKSCREEN_LYRIC_ENTRANCE, false)
                 .apply();
         LyricAppearanceSettings updated = LyricAppearanceSettings.load(context);
         assertFalse(updated.cardGlowSync);
@@ -58,6 +64,7 @@ public final class BridgeGateRegressionTest {
         assertFalse(updated.systemMediaWhitelist);
         assertFalse(updated.aodMediaSupport);
         assertFalse(updated.emptyTitleFallback);
+        assertFalse(updated.lockscreenLyricEntrance);
 
         BridgeSettings.initialize(context);
         PreferenceTestContext restored = new PreferenceTestContext();
@@ -68,6 +75,7 @@ public final class BridgeGateRegressionTest {
         assertFalse(afterRestore.systemMediaWhitelist);
         assertFalse(afterRestore.aodMediaSupport);
         assertFalse(afterRestore.emptyTitleFallback);
+        assertFalse(afterRestore.lockscreenLyricEntrance);
     }
 
     @Test
@@ -124,6 +132,7 @@ public final class BridgeGateRegressionTest {
         assertFalse(uncached.systemMediaWhitelist);
         assertFalse(uncached.aodMediaSupport);
         assertFalse(uncached.emptyTitleFallback);
+        assertFalse(uncached.lockscreenLyricEntrance);
         assertTrue(context.values(BridgeSettings.CONTROL_PREFS).isEmpty());
 
         context.values(BridgeSettings.CONTROL_PREFS).put("runtime_snapshot_cached", false);
@@ -138,5 +147,90 @@ public final class BridgeGateRegressionTest {
         assertTrue(cached.appleBackground);
         assertTrue(cached.anyBackgroundEnabled());
         assertTrue(cached.systemMediaWhitelist);
+        assertTrue(cached.lockscreenLyricEntrance);
+    }
+
+    @Test
+    public void perAppAlignmentResolvesIndependentlyAndAlignsHomeCardConfig() {
+        PreferenceTestContext context = new PreferenceTestContext();
+        BridgeSettings.initialize(context);
+        SharedPreferences prefs = BridgeSettings.prefs(context);
+        LyricUiConfigRepository.save(
+                prefs,
+                LyricUiConfig.defaults().buildUpon().alignment(LyricUiConfig.ALIGN_START).build());
+
+        assertFalse(BridgeSettings.perAppAlignmentEnabled(context));
+        assertEquals(BridgeSettings.ALIGNMENT_FOLLOW_GLOBAL,
+                BridgeSettings.playerAlignmentOverride(context, "com.apple.android.music"));
+
+        BridgeSettings.setPlayerAlignment(prefs, "com.apple.android.music", LyricUiConfig.ALIGN_DEFAULT);
+        BridgeSettings.setPlayerAlignment(prefs, "com.netease.cloudmusic", LyricUiConfig.ALIGN_CENTER);
+
+        // Disabled per-app toggle keeps global alignment for every player.
+        assertEquals(LyricUiConfig.ALIGN_START, BridgeSettings.alignment(context, "com.apple.android.music"));
+        assertEquals(LyricUiConfig.ALIGN_START,
+                HomeCardLyricBridge.loadConfig(context, "com.apple.android.music").alignment);
+
+        prefs.edit().putBoolean(LyricUiSettings.KEY_PER_APP_ALIGNMENT_ENABLED, true).apply();
+        assertTrue(BridgeSettings.perAppAlignmentEnabled(context));
+        assertEquals(LyricUiConfig.ALIGN_DEFAULT, BridgeSettings.alignment(context, "com.apple.android.music"));
+        assertEquals(LyricUiConfig.ALIGN_CENTER, BridgeSettings.alignment(context, "com.netease.cloudmusic"));
+        assertEquals(LyricUiConfig.ALIGN_START, BridgeSettings.alignment(context, "com.tencent.qqmusic"));
+        assertEquals(LyricUiConfig.ALIGN_DEFAULT,
+                HomeCardLyricBridge.loadConfig(context, "com.apple.android.music").alignment);
+        assertEquals(LyricUiConfig.ALIGN_CENTER,
+                HomeCardLyricBridge.loadConfig(context, "com.netease.cloudmusic").alignment);
+        assertEquals(LyricUiConfig.ALIGN_START,
+                HomeCardLyricBridge.loadConfig(context, "com.tencent.qqmusic").alignment);
+
+        // Backup and restore preserves per-app alignment toggle and per-player overrides.
+        PreferenceTestContext restored = new PreferenceTestContext();
+        BridgeConfigBackupRepository.restoreAll(restored, BridgeConfigBackupRepository.exportAll(context));
+        assertTrue(BridgeSettings.perAppAlignmentEnabled(restored));
+        assertEquals(LyricUiConfig.ALIGN_DEFAULT, BridgeSettings.alignment(restored, "com.apple.android.music"));
+        assertEquals(LyricUiConfig.ALIGN_CENTER, BridgeSettings.alignment(restored, "com.netease.cloudmusic"));
+
+        // Clearing an app override returns that app to the global alignment.
+        BridgeSettings.followAlignmentDefault(BridgeSettings.prefs(restored), "com.netease.cloudmusic");
+        assertEquals(BridgeSettings.ALIGNMENT_FOLLOW_GLOBAL,
+                BridgeSettings.playerAlignmentOverride(restored, "com.netease.cloudmusic"));
+        assertEquals(LyricUiConfig.ALIGN_START, BridgeSettings.alignment(restored, "com.netease.cloudmusic"));
+    }
+
+    @Test
+    public void lockscreenLyricEntranceGateTracksItsOwnSwitchIndependently() {
+        Set<String> players = Collections.singleton("com.apple.android.music");
+        ZhiBridgeRuntime.setStateForTesting(false, false, false, false, true, players);
+        assertTrue(ZhiBridgeRuntime.lockscreenLyricEntranceEnabled());
+        assertFalse(ZhiBridgeRuntime.enabled());
+
+        ZhiBridgeRuntime.setStateForTesting(true, true, true, true, false, players);
+        assertFalse(ZhiBridgeRuntime.lockscreenLyricEntranceEnabled());
+        assertTrue(ZhiBridgeRuntime.enabled());
+    }
+
+    @Test
+    public void immersiveControlsStayAvailableEvenWhenLyricTakeoverMasterSwitchIsOff() {
+        PreferenceTestContext context = new PreferenceTestContext();
+        BridgeSettings.initialize(context);
+        SharedPreferences controls = BridgeSettings.controls(context);
+        controls.edit()
+                .putBoolean(BridgeSettings.MASTER, false)
+                .putBoolean(LyricAppearanceSettings.IMMERSIVE_LYRIC_CONTROLS, true)
+                .putInt(LyricAppearanceSettings.IMMERSIVE_IDLE_DELAY_SECONDS, 7)
+                .apply();
+
+        LyricAppearanceSettings settings = LyricAppearanceSettings.load(context);
+        assertFalse(settings.applePosition);
+        assertTrue(settings.immersiveLyricControls);
+        assertTrue(settings.immersiveRevealOnTrackChange);
+        assertFalse(settings.immersiveRevealOnScreenOffTrackChange);
+        assertEquals(7, settings.immersiveIdleDelaySeconds);
+
+        PreferenceTestContext restored = new PreferenceTestContext();
+        BridgeConfigBackupRepository.restoreAll(restored, BridgeConfigBackupRepository.exportAll(context));
+        LyricAppearanceSettings roundTripped = LyricAppearanceSettings.load(restored);
+        assertTrue(roundTripped.immersiveLyricControls);
+        assertEquals(7, roundTripped.immersiveIdleDelaySeconds);
     }
 }

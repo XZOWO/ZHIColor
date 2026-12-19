@@ -25,7 +25,6 @@ import java.util.function.Supplier;
 /** Local-FD renderer. Mounting, geometry, shape and official transitions belong to verified hosts. */
 public final class DynamicArtworkRenderer implements AutoCloseable, TextureView.SurfaceTextureListener {
     private static final long FADE_IN_MS = 320;
-    private static final long FADE_OUT_MS = 220;
     /**
      * Power experiment only, set with {@code adb shell setprop}: decode into an offscreen reader
      * and discard frames, leaving the native static cover on screen. Read once per session.
@@ -88,23 +87,24 @@ public final class DynamicArtworkRenderer implements AutoCloseable, TextureView.
     public boolean isPlaying() {
         requireMain();
         Session active = session;
-        return !closed && active != null && active.started && !active.retiring && active.hasPlayer();
+        return !closed && active != null && active.started && !active.paused && active.hasPlayer();
+    }
+
+    public boolean isFrozenPaused() {
+        requireMain();
+        Session active = session;
+        return !closed && active != null && active.started && active.paused && active.visible && active.hasPlayer();
     }
 
     public boolean isActive() {
         requireMain();
         Session active = session;
-        return !closed && active != null && !active.retiring && active.active.get();
+        return !closed && active != null && active.active.get();
     }
 
-    /** The first frame is on screen: false while preparing, between a handover and its next frame, and after stop. */
+    /** The first frame is on screen: false while preparing, paused, between a handover and its next frame, and after stop. */
     public boolean isShowing() {
         return isPlaying() && session.visible;
-    }
-
-    public boolean isFadingToStatic() {
-        requireMain();
-        return !closed && session != null && session.retiring;
     }
 
     /** A hidden same-song host returns through a fresh frame, without restarting its decoder. */
@@ -121,8 +121,8 @@ public final class DynamicArtworkRenderer implements AutoCloseable, TextureView.
         if (!active.decodeOnly) main.postDelayed(active.timeout, ArtworkSurfaceHandover.MAX_HOLD_MS);
     }
 
-    /** Only a settled, still-current paused song may keep its last frame while returning to static. */
-    public boolean fadeToStatic(ArtworkRenderGuard guard, Runnable completed) {
+    /** Freezes playback on the currently displayed video frame while paused on the same settled host. */
+    public boolean freezePaused(ArtworkRenderGuard guard) {
         requireMain();
         Session active = session;
         if (!isShowing() || pendingDetach != null || view.getAlpha() <= 0f || !guard.permits()) {
@@ -131,17 +131,50 @@ public final class DynamicArtworkRenderer implements AutoCloseable, TextureView.
         }
         active.guard.close();
         active.guard = guard;
-        active.retiring = true;
+        active.paused = true;
         main.removeCallbacks(active.timeout);
+        if (view.getAlpha() < 1f) {
+            animateOpacity(active, 1f, FADE_IN_MS, null);
+        } else {
+            cancelOpacity();
+        }
         MEDIA.post(() -> {
             if (!active.active.get() || !active.hasPlayer()) return;
             try {
                 if (active.paced != null) active.paced.pause();
-                else active.player.pause();
+                else if (active.player.isPlaying()) active.player.pause();
+            } catch (RuntimeException error) {
+                main.post(() -> fail(active, "pause_failed"));
             }
-            catch (RuntimeException error) { main.post(() -> fail(active, "pause_failed")); }
         });
-        animateOpacity(active, 0f, FADE_OUT_MS, completed);
+        status.accept("paused");
+        return true;
+    }
+
+    /** Resumes a paused decoder in place from the frozen frame without flashing static artwork. */
+    public boolean resumePaused(ArtworkRenderGuard guard) {
+        requireMain();
+        Session active = session;
+        if (!isFrozenPaused() || pendingDetach != null || !guard.permits()) {
+            guard.close();
+            return false;
+        }
+        active.guard.close();
+        active.guard = guard;
+        active.paused = false;
+        if (view.getAlpha() < 1f) {
+            animateOpacity(active, 1f, FADE_IN_MS, null);
+        }
+        MEDIA.post(() -> {
+            if (!active.active.get() || !active.hasPlayer()) return;
+            try {
+                if (active.paced != null) active.paced.resume();
+                else active.player.start();
+            } catch (RuntimeException error) {
+                main.post(() -> fail(active, "resume_failed"));
+            }
+        });
+        status.accept("playing");
         return true;
     }
 
@@ -320,7 +353,7 @@ public final class DynamicArtworkRenderer implements AutoCloseable, TextureView.
     }
 
     private void firstFrame(Session target) {
-        if (!current(target) || target.visible || target.retiring || !target.started || !target.rendering || !target.updated) return;
+        if (!current(target) || target.visible || target.paused || !target.started || !target.rendering || !target.updated) return;
         target.visible = true;
         main.removeCallbacks(target.timeout);
         // A handover lands on a settled surface showing the native static cover, so it fades in too.
@@ -535,7 +568,7 @@ public final class DynamicArtworkRenderer implements AutoCloseable, TextureView.
         boolean rendering;
         boolean updated;
         boolean visible;
-        boolean retiring;
+        boolean paused;
         // Media lane only; UI invalidates the session before enqueuing its release.
         MediaPlayer player;
         /** The TextureView surface the decoder renders to. */

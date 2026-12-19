@@ -7,6 +7,14 @@ dependencyResolutionManagement {
         google(); mavenCentral()
         maven("https://repo.fastmcmirror.org/content/repositories/releases/")
         maven("https://api.xposed.info/")
+        exclusiveContent {
+            forRepository {
+                maven("https://jitpack.io")
+            }
+            filter {
+                includeGroup("com.github.itoseo.coui-kit")
+            }
+        }
     }
 }
 rootProject.name = "ZHIColor"

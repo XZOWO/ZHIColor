@@ -51,6 +51,25 @@ public final class OfficialLyricDrawCoordinatorTest {
         assertFalse(OfficialLyricDrawCoordinator.shouldPreferRecentDrawFrame(true, true, true, true));
     }
 
+    @Test
+    public void hiddenOrOwnedModelNullDrawsNeverFallBackToStockColorOs() {
+        assertFalse(OfficialLyricDrawCoordinator.shouldSuppressHiddenOfficialLyricDraw(false));
+        assertTrue(OfficialLyricDrawCoordinator.shouldSuppressHiddenOfficialLyricDraw(true));
+
+        assertFalse(OfficialLyricDrawCoordinator.shouldSuppressModelNullDraw(
+                false, false, false, false, false));
+        assertTrue(OfficialLyricDrawCoordinator.shouldSuppressModelNullDraw(
+                true, false, false, false, false));
+        assertTrue(OfficialLyricDrawCoordinator.shouldSuppressModelNullDraw(
+                false, true, false, false, false));
+        assertTrue(OfficialLyricDrawCoordinator.shouldSuppressModelNullDraw(
+                false, false, false, false, true));
+        assertTrue(OfficialLyricDrawCoordinator.shouldSuppressModelNullDraw(
+                false, false, true, false, false));
+        assertFalse(OfficialLyricDrawCoordinator.shouldSuppressModelNullDraw(
+                false, false, true, true, false));
+    }
+
     private static final class FakeHost implements OfficialLyricDrawCoordinator.Host {
         boolean inspect;
         boolean reactivationPending;
